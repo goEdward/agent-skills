@@ -145,7 +145,37 @@ function searchBookmarks(profileDir, profileName, browserLabel, keywords) {
 // --- 历史检索（SQLite 运行时锁定，复制到权限收紧的临时快照） ------------
 const WEBKIT_EPOCH_DIFF_US = 11644473600000000n;  // 1601→1970 微秒差
 
-function searchHistory(profileDir, profileName, browserLabel, keywords, since, limit, sort) {
+let builtinSqlitePromise = null;
+function loadBuiltinSqlite() {
+  if (!builtinSqlitePromise) {
+    builtinSqlitePromise = import('node:sqlite').catch(() => null);
+  }
+  return builtinSqlitePromise;
+}
+
+async function querySqliteRows(dbPath, sql) {
+  const sqlite = await loadBuiltinSqlite();
+  if (sqlite?.DatabaseSync) {
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return db.prepare(sql).all().map(row => ({
+        title: row.title ?? '',
+        url: row.url ?? '',
+        visit: row.visit ?? '',
+        visit_count: Number(row.visit_count ?? 0),
+      }));
+    } finally {
+      db.close();
+    }
+  }
+  const raw = execFileSync('sqlite3', ['-separator', '\t', dbPath, sql], { encoding: 'utf-8', maxBuffer: 50 * 1024 * 1024 });
+  return raw.replace(/\r?\n$/, '').split(/\r?\n/).filter(Boolean).map(line => {
+    const [title, url, visit, visit_count] = line.split('\t');
+    return { title, url, visit, visit_count: parseInt(visit_count, 10) };
+  });
+}
+
+async function searchHistory(profileDir, profileName, browserLabel, keywords, since, limit, sort) {
   const src = path.join(profileDir, 'History');
   if (!fs.existsSync(src)) return [];
   const tmp = path.join(os.tmpdir(), `browser-history-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.sqlite`);
@@ -177,13 +207,10 @@ function searchHistory(profileDir, profileName, browserLabel, keywords, since, l
       FROM urls WHERE ${conds.join(' AND ')}
       ORDER BY ${orderBy} LIMIT ${limitClause};`;
 
-    const raw = execFileSync('sqlite3', ['-separator', '\t', tmp, sql], { encoding: 'utf-8', maxBuffer: 50 * 1024 * 1024 });
-    return raw.replace(/\r?\n$/, '').split(/\r?\n/).filter(Boolean).map(line => {
-      const [title, url, visit, visit_count] = line.split('\t');
-      return { browser: browserLabel, profile: profileName, title, url, visit, visit_count: parseInt(visit_count, 10) };
-    });
+    const rows = await querySqliteRows(tmp, sql);
+    return rows.map(row => ({ browser: browserLabel, profile: profileName, ...row }));
   } catch (e) {
-    if (e.code === 'ENOENT') die('未找到 sqlite3 命令。macOS/Linux 通常自带；Windows 可用 `winget install sqlite.sqlite` 或从 https://sqlite.org/download.html 下载后加入 PATH。');
+    if (e.code === 'ENOENT') die('未找到 sqlite3 命令且当前 Node 未内置 node:sqlite。请升级至 Node.js 22.5+ 或安装 sqlite3。');
     console.error(`[find-url] 读取 ${browserLabel} (${profileName}) 历史失败：${e.code || e.message}`);
     return [];
   } finally {
@@ -250,7 +277,7 @@ for (const browser of browsers) {
     const pDir = path.join(browser.dir, p.dir);
     if (!fs.existsSync(pDir)) continue;
     if (doBookmarks) bookmarks.push(...searchBookmarks(pDir, p.name, browser.label, args.keywords));
-    if (doHistory)   history.push(...searchHistory(pDir, p.name, browser.label, args.keywords, args.since, args.limit === 0 ? 0 : args.limit * 2, args.sort));
+    if (doHistory)   history.push(...await searchHistory(pDir, p.name, browser.label, args.keywords, args.since, args.limit === 0 ? 0 : args.limit * 2, args.sort));
   }
 }
 

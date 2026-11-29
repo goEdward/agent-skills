@@ -30,7 +30,19 @@ test('find-url --help 输出完整示例列表', () => {
   assert.match(res.stderr, /--browser edge\s+# 只查 Edge/);
 });
 
-test('find-url 正确处理含换行/制表符/NULL 标题、LIKE 通配符与 URL 脱敏', (t) => {
+async function initSqliteDb(dbPath, sql) {
+  try {
+    const sqlite = await import('node:sqlite');
+    if (sqlite?.DatabaseSync) {
+      const db = new sqlite.DatabaseSync(dbPath);
+      try { db.exec(sql); } finally { db.close(); }
+      return;
+    }
+  } catch { /* fall back to sqlite3 CLI */ }
+  execFileSync('sqlite3', [dbPath, sql]);
+}
+
+test('find-url 正确处理含换行/制表符/NULL 标题、LIKE 通配符与 URL 脱敏', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'web-access-find-url-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
 
@@ -54,13 +66,13 @@ test('find-url 正确处理含换行/制表符/NULL 标题、LIKE 通配符与 U
 
   const dbPath = path.join(profileDir, 'History');
   const nowWebkitUs = BigInt(Date.now()) * 1000n + 11644473600000000n;
-  execFileSync('sqlite3', [dbPath, `
+  await initSqliteDb(dbPath, `
     CREATE TABLE urls (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER, last_visit_time INTEGER);
     INSERT INTO urls (url, title, visit_count, last_visit_time) VALUES
       ('https://notes.example/foo_bar?access_token=hist-secret&p=2', '多行' || char(10) || '制表' || char(9) || '标题', 5, ${nowWebkitUs}),
       ('https://notes.example/fooxbar', '不应命中下划线通配符', 2, ${nowWebkitUs - 1000000n}),
       ('https://nulltitle.example/alpha_only', NULL, 1, ${nowWebkitUs - 2000000n});
-  `]);
+  `);
 
   const env = makeTestEnv(home);
 
