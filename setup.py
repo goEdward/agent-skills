@@ -37,6 +37,7 @@ LOCAL_VIEWS_DIR = REPO_ROOT / ".local-views"
 MAINTAINER_ONLY_SKILLS = {"sync-skills"}
 
 ANTIGRAVITY_CONFIG_DIR = Path.home() / ".gemini" / "config"
+ANTIGRAVITY_SKILLS_DIR = ANTIGRAVITY_CONFIG_DIR / "skills"
 ANTIGRAVITY_SKILLS_JSON = ANTIGRAVITY_CONFIG_DIR / "skills.json"
 ANTIGRAVITY_RULES_DIR = ANTIGRAVITY_CONFIG_DIR / "rules"
 ANTIGRAVITY_PLUGINS_DIR = ANTIGRAVITY_CONFIG_DIR / "plugins"
@@ -398,31 +399,17 @@ def normalize_entry_path(raw_path: str) -> str:
     return Path(raw_path).expanduser().resolve().as_posix()
 
 
-def mount_antigravity_skills(
-    selected_skills: list[dict[str, Any]],
-    excluded_names: list[str],
-    dry_run: bool,
-    uninstall: bool,
-    quiet: bool = False,
-) -> dict[str, Any]:
-    report: dict[str, Any] = {
-        "configFile": str(ANTIGRAVITY_SKILLS_JSON),
-        "selected": [s["name"] for s in selected_skills],
-        "excluded": excluded_names,
-        "legacyPluginConflicts": [],
-    }
-    if not quiet:
-        print(f"\n[antigravity:skills] Config file: {ANTIGRAVITY_SKILLS_JSON}")
-
-    config = load_json_or_empty(ANTIGRAVITY_SKILLS_JSON)
-    entries: list[dict[str, Any]] = list(config.get("entries", []))
-
-    main_portable = to_portable_path(SKILLS_DIR)
+def cleanup_legacy_antigravity_skills_json(dry_run: bool, quiet: bool) -> None:
+    """Remove stale entries previously written to ~/.gemini/config/skills.json (Antigravity discovers ~/.gemini/config/skills/*)."""
+    if not ANTIGRAVITY_SKILLS_JSON.is_file():
+        return
+    try:
+        config = load_json_or_empty(ANTIGRAVITY_SKILLS_JSON)
+    except Exception:
+        return
+    entries = list(config.get("entries", []))
     main_norm = SKILLS_DIR.resolve().as_posix()
-    view_dir = LOCAL_VIEWS_DIR / "antigravity"
-    view_portable = to_portable_path(view_dir)
-    view_norm = view_dir.resolve().as_posix()
-
+    view_norm = (LOCAL_VIEWS_DIR / "antigravity").resolve().as_posix()
     preserved = [
         e
         for e in entries
@@ -430,67 +417,53 @@ def mount_antigravity_skills(
         and isinstance(e.get("path"), str)
         and normalize_entry_path(e["path"]) not in (main_norm, view_norm)
     ]
-
-    if uninstall:
+    if len(preserved) == len(entries):
+        return
+    if not quiet:
+        print(f"  Cleaning legacy repo entries from {ANTIGRAVITY_SKILLS_JSON}")
+    if dry_run:
+        return
+    other_keys = {k for k in config if k != "entries"}
+    if not preserved and not other_keys:
+        ANTIGRAVITY_SKILLS_JSON.unlink(missing_ok=True)
+    else:
         config["entries"] = preserved
-        if not quiet:
-            print(f"  Removing {main_portable} from skills.json")
-        if not dry_run:
-            if view_dir.exists():
-                shutil.rmtree(view_dir)
-            if ANTIGRAVITY_SKILLS_JSON.parent.exists():
-                ANTIGRAVITY_SKILLS_JSON.write_text(
-                    json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-                )
-        return report
-
-    overrides = [s for s in selected_skills if "antigravity" in s["overrides"]]
-    override_names = [s["name"] for s in overrides]
-    main_excludes = sorted(set(excluded_names) | set(override_names))
-
-    new_entries = list(preserved)
-    if overrides:
-        if not quiet:
-            print(f"  Building merged override views for: {', '.join(override_names)}")
-        if not dry_run:
-            if view_dir.exists():
-                shutil.rmtree(view_dir)
-            view_dir.mkdir(parents=True, exist_ok=True)
-            for s in overrides:
-                build_agent_override_view(s, "antigravity", dry_run=False)
-        new_entries.append({"path": view_portable})
-    elif view_dir.exists() and not dry_run:
-        shutil.rmtree(view_dir)
-
-    non_override_selected = [s for s in selected_skills if "antigravity" not in s["overrides"]]
-    if non_override_selected:
-        main_entry: dict[str, Any] = {"path": main_portable}
-        if main_excludes:
-            main_entry["exclude"] = main_excludes
-        new_entries.append(main_entry)
-        if not quiet:
-            excl_note = f" (exclude: {', '.join(main_excludes)})" if main_excludes else ""
-            print(f"  Registered entry: {main_portable}{excl_note}")
-
-    if overrides and not quiet:
-        print(f"  Registered override view: {view_portable}")
-
-    for s in selected_skills:
-        legacy_plugin = ANTIGRAVITY_PLUGINS_DIR / s["name"]
-        if legacy_plugin.is_dir():
-            report["legacyPluginConflicts"].append(str(legacy_plugin))
-            if not quiet:
-                print(
-                    f"  NOTE     legacy Antigravity plugin also exists at {legacy_plugin}; "
-                    f"disable/uninstall it in Customizations to avoid duplicates."
-                )
-
-    config["entries"] = new_entries
-    if not dry_run:
-        ANTIGRAVITY_SKILLS_JSON.parent.mkdir(parents=True, exist_ok=True)
         ANTIGRAVITY_SKILLS_JSON.write_text(
             json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+
+
+def mount_antigravity_skills(
+    selected_skills: list[dict[str, Any]],
+    excluded_names: list[str],
+    dry_run: bool,
+    force: bool,
+    uninstall: bool,
+    quiet: bool = False,
+) -> dict[str, Any]:
+    report = mount_link_based_agent(
+        "antigravity",
+        ANTIGRAVITY_SKILLS_DIR,
+        selected_skills,
+        dry_run=dry_run,
+        force=force,
+        uninstall=uninstall,
+        quiet=quiet,
+    )
+    report["excluded"] = excluded_names
+    report["legacyPluginConflicts"] = []
+    cleanup_legacy_antigravity_skills_json(dry_run=dry_run, quiet=quiet)
+
+    if not uninstall:
+        for s in selected_skills:
+            legacy_plugin = ANTIGRAVITY_PLUGINS_DIR / s["name"]
+            if legacy_plugin.is_dir():
+                report["legacyPluginConflicts"].append(str(legacy_plugin))
+                if not quiet:
+                    print(
+                        f"  NOTE     legacy Antigravity plugin also exists at {legacy_plugin}; "
+                        f"disable/uninstall it in Customizations to avoid duplicates."
+                    )
     return report
 
 
@@ -711,41 +684,22 @@ def run_verify(
     has_openpyxl = importlib.util.find_spec("openpyxl") is not None
     node_ok, node_ver = check_node_version()
 
-    # Antigravity mount check
-    agy_entries: list[dict[str, Any]] = []
-    if ANTIGRAVITY_SKILLS_JSON.is_file():
-        try:
-            agy_entries = list(load_json_or_empty(ANTIGRAVITY_SKILLS_JSON).get("entries", []))
-        except Exception as exc:
-            errors.append(f"Failed to parse {ANTIGRAVITY_SKILLS_JSON}: {exc}")
-
-    def is_mounted_in_antigravity(skill: dict[str, Any]) -> bool:
-        name = skill["name"]
-        has_override = "antigravity" in skill["overrides"]
-        expected_root = (
-            (LOCAL_VIEWS_DIR / "antigravity").resolve().as_posix()
-            if has_override
-            else SKILLS_DIR.resolve().as_posix()
-        )
-        for entry in agy_entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                continue
-            if normalize_entry_path(entry["path"]) == expected_root:
-                excluded = set(entry.get("exclude", []) or [])
-                if name not in excluded:
-                    skill_md = Path(expected_root) / name / "SKILL.md"
-                    return skill_md.is_file()
-        return False
-
     for skill in selected_skills:
         name = skill["name"]
         item: dict[str, Any] = {"skill": name, "mounts": {}, "runtime": {}, "secrets": None}
 
         if agent in ("all", "antigravity"):
-            ok = is_mounted_in_antigravity(skill)
-            item["mounts"]["antigravity"] = "ok" if ok else "missing"
-            if not ok:
-                errors.append(f"[antigravity] {name} is not mounted in {ANTIGRAVITY_SKILLS_JSON}")
+            dst = ANTIGRAVITY_SKILLS_DIR / name
+            if points_into_repo(dst) and (dst / "SKILL.md").is_file():
+                item["mounts"]["antigravity"] = "ok"
+            elif dst.exists():
+                item["mounts"]["antigravity"] = "conflict_non_managed"
+                warnings.append(
+                    f"[antigravity] {name} at {dst} is an existing non-managed folder (not linked to repo)"
+                )
+            else:
+                item["mounts"]["antigravity"] = "missing"
+                errors.append(f"[antigravity] {name} is missing from {ANTIGRAVITY_SKILLS_DIR}")
             if (ANTIGRAVITY_PLUGINS_DIR / name).is_dir():
                 warnings.append(
                     f"[antigravity] legacy plugin exists for '{name}' at {ANTIGRAVITY_PLUGINS_DIR / name}"
@@ -821,22 +775,7 @@ def run_verify(
 
 
 def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
-    agy_mounted = False
-    if ANTIGRAVITY_SKILLS_JSON.is_file():
-        try:
-            cfg = load_json_or_empty(ANTIGRAVITY_SKILLS_JSON)
-            norms = {
-                normalize_entry_path(e["path"])
-                for e in cfg.get("entries", [])
-                if isinstance(e, dict) and isinstance(e.get("path"), str)
-            }
-            agy_mounted = (
-                SKILLS_DIR.resolve().as_posix() in norms
-                or (LOCAL_VIEWS_DIR / "antigravity").resolve().as_posix() in norms
-            )
-        except Exception:
-            agy_mounted = False
-
+    agy_links = [s["name"] for s in all_skills if points_into_repo(ANTIGRAVITY_SKILLS_DIR / s["name"])]
     rule_sources = collect_antigravity_rule_sources(all_skills, include_maintainer_rules=True)
     agy_rules_ok = sum(1 for fname, _ in rule_sources if (ANTIGRAVITY_RULES_DIR / fname).exists())
     codex_links = [s["name"] for s in all_skills if points_into_repo(CODEX_SKILLS_DIR / s["name"])]
@@ -860,7 +799,8 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
                 for s in all_skills
             ],
             "antigravity": {
-                "mounted": agy_mounted,
+                "mountedCount": len(agy_links),
+                "totalSkills": len(all_skills),
                 "rulesInstalled": agy_rules_ok,
                 "rulesTotal": len(rule_sources),
             },
@@ -883,7 +823,7 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
         print(f"  - {s['name']} (agent overrides: {ov}{extra})")
 
     print(
-        f"\nAntigravity: skills={'MOUNTED' if agy_mounted else 'MISSING'}, "
+        f"\nAntigravity: skills={len(agy_links)}/{len(all_skills)} mounted ({ANTIGRAVITY_SKILLS_DIR}), "
         f"rules={agy_rules_ok}/{len(rule_sources)} installed ({ANTIGRAVITY_RULES_DIR})"
     )
     print(
@@ -989,6 +929,7 @@ def main() -> int:
                 selected_skills,
                 excluded_names,
                 dry_run=args.dry_run,
+                force=args.force,
                 uninstall=args.uninstall,
                 quiet=quiet,
             )

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_SECRETS_FILE = Path.home() / ".config" / "agent-secrets" / "sync-skills.env"
-ANTIGRAVITY_SKILLS_JSON = Path.home() / ".gemini" / "config" / "skills.json"
+ANTIGRAVITY_SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
 ANTIGRAVITY_RULE_FILE = Path.home() / ".gemini" / "config" / "rules" / "skills-management.md"
 CODEX_SKILLS_DIR = Path.home() / ".codex" / "skills"
 CODEX_AGENTS_MD = Path.home() / ".codex" / "AGENTS.md"
@@ -387,20 +387,16 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     issues: list[str] = []
     notices: list[str] = []
 
+    agy_sync_link = ANTIGRAVITY_SKILLS_DIR / "sync-skills"
     agy_skills_ok = False
-    if ANTIGRAVITY_SKILLS_JSON.is_file():
+    if agy_sync_link.exists() or agy_sync_link.is_symlink():
         try:
-            cfg = json.loads(ANTIGRAVITY_SKILLS_JSON.read_text(encoding="utf-8"))
-            norms = {
-                Path(e["path"]).expanduser().resolve().as_posix()
-                for e in cfg.get("entries", [])
-                if isinstance(e, dict) and isinstance(e.get("path"), str)
-            }
-            agy_skills_ok = skills_dir.resolve().as_posix() in norms
-        except Exception:
+            agy_sync_link.resolve().relative_to(repo.resolve())
+            agy_skills_ok = (agy_sync_link / "SKILL.md").is_file()
+        except (OSError, ValueError):
             agy_skills_ok = False
     if not agy_skills_ok:
-        issues.append(f"Antigravity skills.json does not register {skills_dir}")
+        issues.append(f"Antigravity skill mount ({agy_sync_link}) is missing or does not point into {repo}")
 
     agy_rule_status = "missing"
     if ANTIGRAVITY_RULE_FILE.is_symlink():
