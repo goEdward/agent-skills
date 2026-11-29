@@ -36,7 +36,11 @@ export function buildWindowsProxyCommandLine(execPath, scriptPath, { browser = n
 }
 
 function tryStartProxyViaWindowsWmi(browser, logPath) {
-  if (process.platform !== 'win32' || process.env.WEB_ACCESS_DISABLE_WMI_DETACH === '1') {
+  if (
+    process.platform !== 'win32'
+    || process.env.WEB_ACCESS_DISABLE_WMI_DETACH === '1'
+    || process.env.TEST_ROOT
+  ) {
     return false;
   }
   // Win32_Process.Create spawns under WmiPrvSE.exe so the proxy survives parent Windows Job Object teardown

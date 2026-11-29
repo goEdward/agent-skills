@@ -116,7 +116,7 @@ async function fixture(t) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   function spawnProxy() {
-    const child = spawn(process.execPath, ['--import', path.join(scripts, 'preload.mjs'), path.join(scripts, 'cdp-proxy.mjs')], { env, stdio: 'ignore' });
+    const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(scripts, 'preload.mjs')).href, path.join(scripts, 'cdp-proxy.mjs')], { env, stdio: 'ignore' });
     children.push(child); return child;
   }
   const wait = async predicate => {

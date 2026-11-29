@@ -328,6 +328,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
 
     py_bin = find_python_for_tests()
     node_bin = find_node_for_tests()
+    py_env = {**os.environ, "PYTHONUTF8": "1"}
     results: list[dict[str, Any]] = []
     all_ok = True
 
@@ -369,6 +370,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
             proc = subprocess.run(
                 [py_bin, str(selftest)],
                 cwd=str(sdir),
+                env=py_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -376,14 +378,14 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
             )
             ok = proc.returncode == 0
             all_ok = all_ok and ok
+            tail_lines = (proc.stderr or proc.stdout).strip().splitlines()
             results.append(
                 {
                     "skill": name,
                     "runner": "selftest.py",
                     "ok": ok,
-                    "summary": (proc.stderr or proc.stdout).strip().splitlines()[-1]
-                    if (proc.stderr or proc.stdout).strip()
-                    else f"exit {proc.returncode}",
+                    "summary": tail_lines[-1] if tail_lines else f"exit {proc.returncode}",
+                    "details": "\n".join(tail_lines[-40:]) if not ok else "",
                 }
             )
 
@@ -393,6 +395,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
             proc = subprocess.run(
                 [py_bin, "-m", "unittest", "discover", "-s", "tests"],
                 cwd=str(sdir),
+                env=py_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -407,6 +410,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
                     "runner": "unittest",
                     "ok": ok,
                     "summary": tail[-1] if tail else f"exit {proc.returncode}",
+                    "details": "\n".join(tail[-40:]) if not ok else "",
                 }
             )
 
@@ -421,6 +425,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
                         "runner": "node --test",
                         "ok": False,
                         "summary": "node not found on PATH",
+                        "details": "",
                     }
                 )
             else:
@@ -442,6 +447,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
                         "runner": "node --test",
                         "ok": ok,
                         "summary": pass_line or f"exit {proc.returncode}",
+                        "details": "\n".join(lines[-50:]) if not ok else "",
                     }
                 )
 
@@ -1161,6 +1167,9 @@ def cmd_audit(
                 for item in test_res["results"]:
                     tag = "PASS" if item["ok"] else "FAIL"
                     print(f"  {tag}  {item['skill']} ({item['runner']}): {item['summary']}")
+                    if not item["ok"] and item.get("details"):
+                        for dline in item["details"].splitlines():
+                            print(f"        {dline}")
             else:
                 print("Test gate: no code-bearing skill changes detected.")
         if res["ok"]:
