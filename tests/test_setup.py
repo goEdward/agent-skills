@@ -262,6 +262,123 @@ class SetupAntigravityMountTests(unittest.TestCase):
         remaining = json.loads(self.fake_agy_skills_json.read_text(encoding="utf-8"))
         self.assertEqual(remaining["entries"], [{"path": str(other_dir)}])
 
+    def test_broken_windows_junction_and_extended_prefix_detected_as_repo_link(self) -> None:
+        self.assertEqual(
+            self.setup.strip_win_extended_prefix(r"\\?\C:\Users\alice\agent-skills"),
+            r"C:\Users\alice\agent-skills",
+        )
+        self.assertEqual(
+            self.setup.strip_win_extended_prefix(r"\\?\UNC\server\share\agent-skills"),
+            r"\\server\share\agent-skills",
+        )
+
+        broken_link = self.fake_agy_skills / "deleted-skill"
+        fake_stat = mock.MagicMock()
+        fake_stat.st_mode = 0o040755
+        fake_stat.st_file_attributes = 0x400
+        extended_target = "\\\\?\\" + str(self.fake_skills_dir / "deleted-skill")
+        real_lstat = os.lstat
+        real_readlink = os.readlink
+
+        def fake_lstat(p, *args, **kwargs):
+            if Path(p) == broken_link:
+                return fake_stat
+            return real_lstat(p, *args, **kwargs)
+
+        def fake_readlink(p, *args, **kwargs):
+            if Path(p) == broken_link:
+                return extended_target
+            return real_readlink(p, *args, **kwargs)
+
+        with mock.patch.object(self.setup.platform, "system", return_value="Windows"), \
+             mock.patch.object(Path, "is_symlink", return_value=False), \
+             mock.patch.object(Path, "exists", return_value=False), \
+             mock.patch.object(self.setup.os, "lstat", side_effect=fake_lstat), \
+             mock.patch.object(self.setup.os, "readlink", side_effect=fake_readlink):
+            self.assertTrue(self.setup.is_reparse_or_symlink(broken_link))
+            self.assertTrue(self.setup.points_into_repo(broken_link))
+
+    def test_safe_rmtree_does_not_traverse_symlink_target(self) -> None:
+        target_dir = self.root / "real-scripts"
+        target_dir.mkdir(parents=True)
+        sentinel = target_dir / "keep.py"
+        sentinel.write_text("# must survive\n", encoding="utf-8")
+
+        view_dir = self.fake_local_views / "antigravity" / "beta-override"
+        view_dir.mkdir(parents=True)
+        (view_dir / "SKILL.md").write_text("copied\n", encoding="utf-8")
+        self.setup.create_dir_link(target_dir, view_dir / "scripts", dry_run=False)
+
+        self.setup.safe_rmtree(view_dir)
+        self.assertFalse(self.setup.path_entry_exists(view_dir))
+        self.assertTrue(target_dir.is_dir())
+        self.assertTrue(sentinel.is_file())
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "# must survive\n")
+
+    def test_windows_copied_rules_pruned_and_uninstalled_preserving_user_rules(self) -> None:
+        skill_rule_dir = self.fake_skills_dir / "beta-override" / "agents" / "antigravity" / "rules"
+        skill_rule_dir.mkdir(parents=True, exist_ok=True)
+        skill_rule_src = skill_rule_dir / "beta-routing.md"
+        skill_rule_src.write_text("# beta routing\n", encoding="utf-8")
+        mgmt_rule_src = self.fake_rules_dir / "skills-management.md"
+        mgmt_rule_src.write_text("# Personal Skill Management Rule\n", encoding="utf-8")
+
+        self.fake_agy_rules.mkdir(parents=True, exist_ok=True)
+        (self.fake_agy_rules / "skills-management.md").write_text(
+            "# Personal Skill Management Rule\n", encoding="utf-8"
+        )
+        (self.fake_agy_rules / "beta-routing.md").write_text("# beta routing\n", encoding="utf-8")
+        user_rule = self.fake_agy_rules / "custom-user-rule.md"
+        user_rule.write_text("# user private rule\n", encoding="utf-8")
+
+        all_skills = self.setup.discover_skills()
+        selected, _ = self.setup.select_skills(all_skills, maintainer_mode=False, only_arg=None)
+
+        # Switching to consumer mode prunes copied maintainer rule but keeps skill rule and user rule
+        prune_report = self.setup.sync_antigravity_rules(
+            selected, include_maintainer_rules=False, dry_run=False, uninstall=False, quiet=True
+        )
+        self.assertIn("skills-management.md", prune_report["removed"])
+        self.assertFalse((self.fake_agy_rules / "skills-management.md").exists())
+        self.assertTrue((self.fake_agy_rules / "beta-routing.md").exists())
+        self.assertTrue(user_rule.is_file())
+
+        # Replace beta-routing.md with a plain copy (simulating Windows fallback) and verify uninstall removes it
+        (self.fake_agy_rules / "beta-routing.md").unlink()
+        (self.fake_agy_rules / "beta-routing.md").write_text("# beta routing\n", encoding="utf-8")
+
+        uninstall_report = self.setup.sync_antigravity_rules(
+            selected, include_maintainer_rules=False, dry_run=False, uninstall=True, quiet=True
+        )
+        self.assertIn("beta-routing.md", uninstall_report["removed"])
+        self.assertFalse((self.fake_agy_rules / "beta-routing.md").exists())
+        self.assertTrue(user_rule.is_file())
+
+    def test_status_json_includes_claude_code_status(self) -> None:
+        all_skills = self.setup.discover_skills()
+
+        buf1 = io.StringIO()
+        with redirect_stdout(buf1):
+            self.setup.print_status(all_skills, as_json=True)
+        payload1 = json.loads(buf1.getvalue())
+        self.assertEqual(payload1["claude"], {"installed": False, "mountedCount": 0, "totalSkills": 2})
+
+        self.fake_claude.mkdir(parents=True)
+        self.setup.mount_link_based_agent(
+            "claude",
+            self.fake_claude / "skills",
+            all_skills,
+            dry_run=False,
+            force=False,
+            uninstall=False,
+            quiet=True,
+        )
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            self.setup.print_status(all_skills, as_json=True)
+        payload2 = json.loads(buf2.getvalue())
+        self.assertEqual(payload2["claude"], {"installed": True, "mountedCount": 2, "totalSkills": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,8 +22,11 @@ ANTIGRAVITY_CONFIG_DIR = Path.home() / ".gemini" / "config"
 ANTIGRAVITY_SKILLS_DIR = ANTIGRAVITY_CONFIG_DIR / "skills"
 ANTIGRAVITY_SKILLS_JSON = ANTIGRAVITY_CONFIG_DIR / "skills.json"
 ANTIGRAVITY_RULE_FILE = ANTIGRAVITY_CONFIG_DIR / "rules" / "skills-management.md"
-CODEX_SKILLS_DIR = Path.home() / ".codex" / "skills"
-CODEX_AGENTS_MD = Path.home() / ".codex" / "AGENTS.md"
+CODEX_DIR = Path.home() / ".codex"
+CODEX_SKILLS_DIR = CODEX_DIR / "skills"
+CODEX_AGENTS_MD = CODEX_DIR / "AGENTS.md"
+CLAUDE_DIR = Path.home() / ".claude"
+CLAUDE_SKILLS_DIR = CLAUDE_DIR / "skills"
 MANAGED_BLOCK_START = "<!-- agent-skills:start -->"
 MANAGED_BLOCK_END = "<!-- agent-skills:end -->"
 
@@ -519,6 +522,17 @@ def inspect_antigravity_skills_json(repo: Path) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def is_skill_mounted_to_repo(link_path: Path, repo: Path) -> bool:
+    """Return True if link_path exists, resolves inside repo, and contains SKILL.md."""
+    if not (link_path.exists() or link_path.is_symlink()):
+        return False
+    try:
+        link_path.resolve().relative_to(repo.resolve())
+        return (link_path / "SKILL.md").is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     """Check global rules, agent mounts, setup.py --verify, and local secrets config."""
     rule_src = repo / "rules" / "skills-management.md"
@@ -526,13 +540,7 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     notices: list[str] = []
 
     agy_sync_link = ANTIGRAVITY_SKILLS_DIR / "sync-skills"
-    agy_skills_ok = False
-    if agy_sync_link.exists() or agy_sync_link.is_symlink():
-        try:
-            agy_sync_link.resolve().relative_to(repo.resolve())
-            agy_skills_ok = (agy_sync_link / "SKILL.md").is_file()
-        except (OSError, ValueError):
-            agy_skills_ok = False
+    agy_skills_ok = is_skill_mounted_to_repo(agy_sync_link, repo)
     if not agy_skills_ok:
         issues.append(f"Antigravity skill mount ({agy_sync_link}) is missing or does not point into {repo}")
 
@@ -560,17 +568,12 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             f"Antigravity global rule (~/.gemini/config/rules/skills-management.md) is {agy_rule_status}"
         )
 
-    codex_dir_exists = (Path.home() / ".codex").exists()
+    codex_dir_exists = CODEX_DIR.exists()
     codex_rule_status = "not_installed"
     codex_sync_mounted = False
     if codex_dir_exists:
         sync_link = CODEX_SKILLS_DIR / "sync-skills"
-        if sync_link.exists() or sync_link.is_symlink():
-            try:
-                sync_link.resolve().relative_to(repo.resolve())
-                codex_sync_mounted = True
-            except (OSError, ValueError):
-                codex_sync_mounted = False
+        codex_sync_mounted = is_skill_mounted_to_repo(sync_link, repo)
         if not codex_sync_mounted:
             issues.append("Codex skill mount (~/.codex/skills/sync-skills) is missing or points elsewhere")
 
@@ -597,6 +600,14 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             codex_rule_status = "missing"
         if codex_rule_status != "ok":
             issues.append(f"Codex global rule block in ~/.codex/AGENTS.md is {codex_rule_status}")
+
+    claude_dir_exists = CLAUDE_DIR.exists()
+    claude_sync_mounted = False
+    if claude_dir_exists:
+        claude_sync_link = CLAUDE_SKILLS_DIR / "sync-skills"
+        claude_sync_mounted = is_skill_mounted_to_repo(claude_sync_link, repo)
+        if not claude_sync_mounted:
+            issues.append("Claude Code skill mount (~/.claude/skills/sync-skills) is missing or points elsewhere")
 
     # Integrate setup.py --maintainer --verify --json if available
     setup_verify: dict[str, Any] | None = None
@@ -649,6 +660,10 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             "installed": codex_dir_exists,
             "syncSkillMounted": codex_sync_mounted,
             "globalRule": codex_rule_status,
+        },
+        "claude": {
+            "installed": claude_dir_exists,
+            "syncSkillMounted": claude_sync_mounted,
         },
         "localSecrets": {
             "exists": DEFAULT_SECRETS_FILE.is_file(),
@@ -1041,6 +1056,10 @@ def cmd_doctor(repo: Path, local_env: dict[str, str], as_json: bool) -> int:
             )
         else:
             print("Codex:       not installed (skipped)")
+        if res["claude"]["installed"]:
+            print(f"Claude Code: skills={'OK' if res['claude']['syncSkillMounted'] else 'MISSING'}")
+        else:
+            print("Claude Code: not installed (skipped)")
         print(
             f"Secrets:     {'loaded' if res['localSecrets']['exists'] else 'not configured'} "
             f"(custom redact terms: {res['localSecrets']['customRedactTermCount']})"

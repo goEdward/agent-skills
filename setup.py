@@ -142,10 +142,45 @@ def select_skills(
     return selected, excluded_names
 
 
+def path_entry_exists(path: Path) -> bool:
+    """Return True if any filesystem entry exists at path, including broken symlinks/junctions."""
+    if path.is_symlink() or path.exists():
+        return True
+    try:
+        os.lstat(path)
+        return True
+    except OSError:
+        return False
+
+
+def strip_win_extended_prefix(raw: str) -> str:
+    """Strip Windows extended-length path prefixes (\\\\?\\ and \\\\?\\UNC\\)."""
+    if raw.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + raw[8:]
+    if raw.startswith("\\\\?\\"):
+        return raw[4:]
+    return raw
+
+
+def path_is_within(candidate: Path, root: Path) -> bool:
+    """Cross-platform check whether candidate is equal to or inside root."""
+    try:
+        candidate.relative_to(root)
+        return True
+    except ValueError:
+        pass
+    if platform.system() == "Windows":
+        cand_norm = os.path.normcase(os.path.normpath(strip_win_extended_prefix(str(candidate))))
+        root_norm = os.path.normcase(os.path.normpath(strip_win_extended_prefix(str(root))))
+        prefix = root_norm.rstrip("\\/") + os.sep
+        return cand_norm == root_norm or cand_norm.startswith(prefix)
+    return False
+
+
 def is_reparse_or_symlink(path: Path) -> bool:
     if path.is_symlink():
         return True
-    if platform.system() == "Windows" and path.exists():
+    if platform.system() == "Windows":
         try:
             st = os.lstat(path)
             return bool(getattr(st, "st_file_attributes", 0) & 0x400)
@@ -157,23 +192,48 @@ def is_reparse_or_symlink(path: Path) -> bool:
 def points_into_repo(path: Path) -> bool:
     if not is_reparse_or_symlink(path):
         return False
+    repo_resolved = REPO_ROOT.resolve()
     try:
         target = path.resolve()
-        target.relative_to(REPO_ROOT.resolve())
-        return True
-    except (OSError, ValueError):
-        try:
-            raw = os.readlink(path)
-            return str(REPO_ROOT) in raw
-        except OSError:
-            return False
+        if path_is_within(target, repo_resolved):
+            return True
+    except OSError:
+        pass
+    try:
+        raw = strip_win_extended_prefix(os.readlink(path))
+        raw_path = Path(raw)
+        if not raw_path.is_absolute():
+            raw_path = path.parent / raw_path
+        if path_is_within(raw_path, repo_resolved) or path_is_within(raw_path, REPO_ROOT):
+            return True
+        return path_is_within(raw_path.resolve(), repo_resolved)
+    except OSError:
+        return False
 
 
 def remove_link(path: Path) -> None:
-    if platform.system() == "Windows" and path.is_dir() and not path.is_symlink():
-        os.rmdir(path)
-    else:
+    if platform.system() == "Windows" and not path.is_symlink():
+        try:
+            os.rmdir(path)
+            return
+        except OSError:
+            pass
+    path.unlink()
+
+
+def safe_rmtree(path: Path) -> None:
+    """Recursively remove a directory tree without traversing symlinks or Windows junctions."""
+    if not path_entry_exists(path):
+        return
+    if is_reparse_or_symlink(path):
+        remove_link(path)
+        return
+    if not path.is_dir():
         path.unlink()
+        return
+    for child in list(path.iterdir()):
+        safe_rmtree(child)
+    path.rmdir()
 
 
 def create_dir_link(src: Path, dst: Path, dry_run: bool) -> None:
@@ -195,8 +255,11 @@ def create_dir_link(src: Path, dst: Path, dry_run: bool) -> None:
 
 def link_or_copy_file(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() or dst.is_symlink():
-        dst.unlink()
+    if path_entry_exists(dst):
+        if is_reparse_or_symlink(dst):
+            remove_link(dst)
+        else:
+            dst.unlink()
     if platform.system() == "Windows":
         try:
             os.symlink(src, dst)
@@ -241,11 +304,8 @@ def build_agent_override_view(skill: dict[str, Any], agent_name: str, dry_run: b
     if dry_run:
         return view_skill_dir
 
-    if view_skill_dir.exists() or view_skill_dir.is_symlink():
-        if is_reparse_or_symlink(view_skill_dir):
-            remove_link(view_skill_dir)
-        else:
-            shutil.rmtree(view_skill_dir)
+    if path_entry_exists(view_skill_dir):
+        safe_rmtree(view_skill_dir)
     view_skill_dir.mkdir(parents=True, exist_ok=True)
 
     root: Path = skill["root"]
@@ -305,8 +365,8 @@ def mount_link_based_agent(
                         print(f"  Removing link: {child.name}")
                     if not dry_run:
                         remove_link(child)
-        if view_agent_root.exists() and not dry_run:
-            shutil.rmtree(view_agent_root)
+        if path_entry_exists(view_agent_root) and not dry_run:
+            safe_rmtree(view_agent_root)
         return report
 
     desired_names = {s["name"] for s in selected_skills}
@@ -329,7 +389,7 @@ def mount_link_based_agent(
             src_label = src.relative_to(REPO_ROOT).as_posix()
         dst = target_dir / name
 
-        if dst.exists() or dst.is_symlink():
+        if path_entry_exists(dst):
             if points_into_repo(dst):
                 try:
                     if not dry_run and dst.resolve() == src.resolve():
@@ -350,12 +410,7 @@ def mount_link_based_agent(
                 if not quiet:
                     print(f"  Replacing (--force) {name} -> {src_label}")
                 if not dry_run:
-                    if is_reparse_or_symlink(dst):
-                        remove_link(dst)
-                    elif dst.is_dir():
-                        shutil.rmtree(dst)
-                    else:
-                        dst.unlink()
+                    safe_rmtree(dst)
                 create_dir_link(src, dst, dry_run=dry_run)
             else:
                 report["skippedConflicts"].append(str(dst))
@@ -564,6 +619,42 @@ def collect_antigravity_rule_sources(
     return sources
 
 
+def collect_all_repo_antigravity_rules() -> dict[str, Path]:
+    """Return every Antigravity rule filename managed by this repo (maintainer + all skills)."""
+    rules: dict[str, Path] = {}
+    if RULES_DIR.is_dir():
+        for md in sorted(RULES_DIR.glob("*.md")):
+            if md.is_file():
+                rules[md.name] = md
+    if SKILLS_DIR.is_dir():
+        for sub in sorted(SKILLS_DIR.iterdir()):
+            rules_sub = sub / "agents" / "antigravity" / "rules"
+            if rules_sub.is_dir():
+                for md in sorted(rules_sub.glob("*.md")):
+                    if md.is_file():
+                        rules[md.name] = md
+    return rules
+
+
+def is_managed_antigravity_rule(child: Path, repo_rules: dict[str, Path]) -> bool:
+    """Return True if child in ~/.gemini/config/rules is managed by this repo (link or Windows copy fallback)."""
+    if points_into_repo(child):
+        return True
+    src = repo_rules.get(child.name)
+    if src is None or not child.is_file():
+        return False
+    try:
+        child_text = child.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        src_text = src.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    except OSError:
+        return False
+    if child_text == src_text:
+        return True
+    if child.name == SKILL_MGMT_RULE_SRC.name and "# Personal Skill Management Rule" in child_text:
+        return True
+    return False
+
+
 def sync_antigravity_rules(
     selected_skills: list[dict[str, Any]],
     *,
@@ -579,14 +670,15 @@ def sync_antigravity_rules(
         selected_skills, include_maintainer_rules=include_maintainer_rules
     )
     desired_names = {fname for fname, _ in sources}
+    all_repo_rules = collect_all_repo_antigravity_rules()
 
     if uninstall:
         if ANTIGRAVITY_RULES_DIR.is_dir():
             for child in sorted(ANTIGRAVITY_RULES_DIR.iterdir()):
-                if points_into_repo(child):
+                if is_managed_antigravity_rule(child, all_repo_rules):
                     report["removed"].append(child.name)
                     if not quiet:
-                        print(f"  Removing rule link: {child.name}")
+                        print(f"  Removing managed rule: {child.name}")
                     if not dry_run:
                         child.unlink()
         return report
@@ -594,13 +686,13 @@ def sync_antigravity_rules(
     if not dry_run:
         ANTIGRAVITY_RULES_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Prune managed rule links from this repo that are no longer desired (e.g., switching to --user)
+    # Prune managed rule links/copies from this repo that are no longer desired (e.g., switching to --user)
     if ANTIGRAVITY_RULES_DIR.is_dir():
         for child in sorted(ANTIGRAVITY_RULES_DIR.iterdir()):
-            if child.name not in desired_names and points_into_repo(child):
+            if child.name not in desired_names and is_managed_antigravity_rule(child, all_repo_rules):
                 report["removed"].append(child.name)
                 if not quiet:
-                    print(f"  Pruning unselected rule link: {child.name}")
+                    print(f"  Pruning unselected rule: {child.name}")
                 if not dry_run:
                     child.unlink()
 
@@ -870,6 +962,12 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
         CODEX_AGENTS_MD.is_file()
         and MANAGED_BLOCK_START in CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
     )
+    claude_installed = CLAUDE_DIR.exists()
+    claude_links = (
+        [s["name"] for s in all_skills if points_into_repo(CLAUDE_SKILLS_DIR / s["name"])]
+        if claude_installed
+        else []
+    )
 
     if as_json:
         payload = {
@@ -898,6 +996,11 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
                 "totalSkills": len(all_skills),
                 "maintainerRuleInstalled": codex_rule_ok,
             },
+            "claude": {
+                "installed": claude_installed,
+                "mountedCount": len(claude_links),
+                "totalSkills": len(all_skills),
+            },
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
@@ -923,10 +1026,7 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
         f"Codex:       skills={len(codex_links)}/{len(all_skills)} mounted, "
         f"maintainerRule={'INSTALLED' if codex_rule_ok else 'NOT INSTALLED'} ({CODEX_AGENTS_MD})"
     )
-    if CLAUDE_DIR.exists():
-        claude_links = [
-            s["name"] for s in all_skills if points_into_repo(CLAUDE_SKILLS_DIR / s["name"])
-        ]
+    if claude_installed:
         print(f"Claude Code: skills={len(claude_links)}/{len(all_skills)} mounted ({CLAUDE_SKILLS_DIR})")
     else:
         print("Claude Code: not installed (skipped)")

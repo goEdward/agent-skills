@@ -61,14 +61,16 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
             "ANTIGRAVITY_SKILLS_DIR": self.fake_agy_skills,
             "ANTIGRAVITY_SKILLS_JSON": self.fake_agy_skills_json,
             "ANTIGRAVITY_RULE_FILE": self.fake_agy_rule,
+            "CODEX_DIR": self.fake_home / ".codex",
             "CODEX_SKILLS_DIR": self.fake_home / ".codex" / "skills",
             "CODEX_AGENTS_MD": self.fake_home / ".codex" / "AGENTS.md",
+            "CLAUDE_DIR": self.fake_home / ".claude",
+            "CLAUDE_SKILLS_DIR": self.fake_home / ".claude" / "skills",
         }.items():
             self.stack.enter_context(mock.patch.object(self.sync_tool, attr, value))
 
-    def _link_sync_skill(self) -> None:
-        src = self.fake_repo / "skills" / "sync-skills"
-        dst = self.fake_agy_skills / "sync-skills"
+    def _link_dir(self, src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
         if platform.system() == "Windows":
             res = subprocess.run(
                 ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
@@ -78,6 +80,11 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
             if res.returncode == 0:
                 return
         os.symlink(src, dst, target_is_directory=True)
+
+    def _link_sync_skill(self) -> None:
+        src = self.fake_repo / "skills" / "sync-skills"
+        dst = self.fake_agy_skills / "sync-skills"
+        self._link_dir(src, dst)
 
     def test_doctor_passes_with_direct_mount_and_no_skills_json(self) -> None:
         self._link_sync_skill()
@@ -138,6 +145,28 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
             self.assertEqual(warnings2, [])
         finally:
             os.chdir(prev_cwd)
+
+    def test_doctor_reports_claude_code_mount_status(self) -> None:
+        self._link_sync_skill()
+
+        res_no_claude = self.sync_tool.run_doctor(self.fake_repo, {})
+        self.assertTrue(res_no_claude["ok"], res_no_claude)
+        self.assertEqual(res_no_claude["claude"], {"installed": False, "syncSkillMounted": False})
+
+        claude_dir = self.fake_home / ".claude"
+        claude_dir.mkdir(parents=True)
+        res_missing = self.sync_tool.run_doctor(self.fake_repo, {})
+        self.assertFalse(res_missing["ok"])
+        self.assertEqual(res_missing["claude"], {"installed": True, "syncSkillMounted": False})
+        self.assertTrue(any("Claude Code skill mount" in i for i in res_missing["issues"]))
+
+        self._link_dir(
+            self.fake_repo / "skills" / "sync-skills",
+            claude_dir / "skills" / "sync-skills",
+        )
+        res_ok = self.sync_tool.run_doctor(self.fake_repo, {})
+        self.assertTrue(res_ok["ok"], res_ok)
+        self.assertEqual(res_ok["claude"], {"installed": True, "syncSkillMounted": True})
 
 
 if __name__ == "__main__":

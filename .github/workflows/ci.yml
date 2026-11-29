@@ -1,0 +1,89 @@
+name: Cross-Platform CI (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install optional Python test dependencies (openpyxl)
+        run: python -m pip install --upgrade pip openpyxl
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run full privacy/portability audit + all skill unit tests
+        run: python skills/sync-skills/scripts/sync_tool.py audit --all --with-tests
+
+      - name: End-to-end test setup.py (consumer mode, non-overwrite secrets, maintainer mode, uninstall)
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          home = Path.home()
+          (home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+          (home / ".codex").mkdir(parents=True, exist_ok=True)
+          codex_agents = home / ".codex" / "AGENTS.md"
+          codex_agents.write_text("User custom rule line.\n", encoding="utf-8")
+
+          def run_py(*args):
+              print(f"\n$ python {' '.join(args)}", flush=True)
+              res = subprocess.run([sys.executable, *args], text=True, encoding="utf-8", errors="replace")
+              if res.returncode != 0:
+                  sys.exit(res.returncode)
+
+          # 1. Default clean consumer mode (must NOT install sync-skills or maintainer rules)
+          run_py("setup.py", "--init-secrets")
+          assert not (home / ".gemini" / "config" / "skills" / "sync-skills").exists(), "consumer mode must not mount sync-skills"
+          assert not (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "consumer mode must not install maintainer rule"
+          assert "agent-skills:start" not in codex_agents.read_text(encoding="utf-8"), "consumer mode must not edit Codex AGENTS.md"
+          run_py("setup.py", "--verify", "--json")
+
+          # 2. Verify --init-secrets NEVER overwrites existing local secret files
+          secret_db = home / ".config" / "agent-secrets" / "amazon-ads-optimizer" / "products.json"
+          assert secret_db.is_file(), "products.json should be initialized from template"
+          sentinel = json.dumps({"products": [{"key": "sentinel-keep", "asin": "B0TEST0001"}]}, indent=2) + "\n"
+          secret_db.write_text(sentinel, encoding="utf-8")
+          run_py("setup.py", "--init-secrets")
+          assert secret_db.read_text(encoding="utf-8") == sentinel, "--init-secrets overwrote existing local secret file!"
+
+          # 3. Maintainer mode + doctor check
+          run_py("setup.py", "--maintainer")
+          assert (home / ".gemini" / "config" / "skills" / "sync-skills").exists(), "maintainer mode must mount sync-skills"
+          assert (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "maintainer mode must install global rule"
+          codex_text = codex_agents.read_text(encoding="utf-8")
+          assert "User custom rule line." in codex_text and "agent-skills:start" in codex_text
+          run_py("setup.py", "--maintainer", "--verify", "--json")
+          run_py("skills/sync-skills/scripts/sync_tool.py", "doctor")
+
+          # 4. Uninstall cleanly without harming user custom rules or local secret files
+          run_py("setup.py", "--maintainer", "--uninstall")
+          assert secret_db.read_text(encoding="utf-8") == sentinel, "uninstall must never delete local secrets"
+          assert "User custom rule line." in codex_agents.read_text(encoding="utf-8")
+          assert "agent-skills:start" not in codex_agents.read_text(encoding="utf-8")
+          print("\nAll end-to-end setup.py assertions PASSED.")
