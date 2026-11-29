@@ -35,7 +35,7 @@ python3 <skill-dir>/scripts/sync_tool.py doctor
 
 ## 场景 A：推送本地 Skill 修改到 GitHub（默认流程）
 
-严格按以下 5 步执行，**不得跳过安检或未经确认直接 `git push`**：
+严格按以下 6 步执行，**不得跳过安检或未经确认直接 `git push`**：
 
 ### Step 1：检查仓库状态
 ```bash
@@ -75,6 +75,17 @@ python3 <skill-dir>/scripts/sync_tool.py commit-push -m "<commit-message>"
 - 脚本内置安检 + 测试门禁 + `pull --rebase` + `push`，遇 TLS/HTTP2 抖动会自动回退 `HTTP/1.1` 重试；
 - 若 `pull --rebase` 遇到冲突，严禁 `--force`，停止并协助合并；
 - 如涉及新增/删除 Skill、规则变更或 `agents/<agent>/SKILL.md` 变更，运行 `python3 <repo>/setup.py --maintainer` 刷新本机挂载。
+
+### Step 6：云端双系统 CI 验绿闭环（仅代码/配置改动时）
+推送成功后运行：
+
+```bash
+python3 <skill-dir>/scripts/sync_tool.py watch-ci
+```
+- **纯改 `.md` 文档**：脚本自动跳过等待（无需浪费 40 秒），可直接汇报完成。
+- **未安装 `gh` CLI**：脚本自动降级输出 GitHub Actions 网页链接，提示用户自行查看。
+- **macOS 与 Windows 双绿**：直接向用户汇报双系统 CI 全部通过并收工。
+- **任一系统红灯**：脚本会自动拉取 `--log-failed` 报错堆栈。请分析根因、按四端一致原则（macOS + Windows × Antigravity + Codex）修复并通过本地测试，**向用户说明修复内容并征得同意后再推**；最多连续闭环修复 **2 轮**，若 2 轮后仍未通过则停止并向用户汇报未解阻塞，严禁死循环。
 
 ## 场景 B：从 GitHub 拉取最新 Skill 到本机（严禁覆盖本地隐私文件）
 

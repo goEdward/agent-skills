@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,22 @@ SYNTHETIC_ASIN_PATTERNS = [
 ]
 
 CRLF_ALLOWED_SUFFIXES = {".ps1", ".bat", ".cmd"}
+
+CI_WATCH_SUFFIXES = {
+    ".py",
+    ".mjs",
+    ".js",
+    ".cjs",
+    ".ps1",
+    ".command",
+    ".sh",
+    ".bat",
+    ".cmd",
+    ".json",
+    ".yml",
+    ".yaml",
+}
+CI_WATCH_FILENAMES = {".gitattributes", ".gitignore"}
 
 # Cross-agent & cross-OS portability heuristics (emit warnings, never false-block valid guarded code)
 SHARED_SKILL_AGENT_SPECIFIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -281,6 +298,36 @@ def find_node_for_tests() -> str | None:
         if extra.is_file():
             return str(extra)
     return None
+
+
+def find_gh_cli() -> str | None:
+    found = shutil.which("gh")
+    if found:
+        return found
+    for extra in (Path("/opt/homebrew/bin/gh"), Path("/usr/local/bin/gh")):
+        if extra.is_file():
+            return str(extra)
+    return None
+
+
+def files_need_ci_watch(file_paths: list[str]) -> bool:
+    """Return True if any changed file affects code, config, or workflows (skip pure-Markdown edits)."""
+    for rel in file_paths:
+        p = Path(rel)
+        if p.name in CI_WATCH_FILENAMES or p.suffix.lower() in CI_WATCH_SUFFIXES:
+            return True
+    return False
+
+
+def remote_to_actions_url(remote_url: str) -> str:
+    url = remote_url.strip()
+    if url.startswith("git@github.com:"):
+        slug = url[len("git@github.com:") :].removesuffix(".git")
+        return f"https://github.com/{slug}/actions"
+    if "github.com/" in url:
+        clean = url.removesuffix(".git").rstrip("/")
+        return f"{clean}/actions"
+    return ""
 
 
 def detect_changed_skills_with_code(repo: Path) -> list[str]:
@@ -1020,6 +1067,8 @@ def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> 
             for m in EMAIL_RE.finditer(line):
                 email = m.group(0).lower()
                 domain = m.group(1).lower()
+                if email.startswith("git@"):
+                    continue
                 if domain not in SAFE_EMAIL_DOMAINS and email not in allowed_emails:
                     errors.append(f"[email] {rel}:{line_no}: possible personal email detected")
 
@@ -1300,6 +1349,179 @@ def cmd_commit_push(
     return push_res.returncode
 
 
+def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool) -> int:
+    """Watch GitHub Actions cross-platform CI for the latest commit and return failed logs on failure."""
+    sha_res = run_git(repo, ["rev-parse", commit_ref or "HEAD"])
+    if sha_res.returncode != 0 or not sha_res.stdout.strip():
+        print("ERROR: Could not resolve commit SHA.", file=sys.stderr)
+        return 1
+    sha = sha_res.stdout.strip()
+    short_sha = sha[:7]
+
+    remote_url = run_git(repo, ["remote", "get-url", "origin"]).stdout.strip()
+    actions_url = remote_to_actions_url(remote_url)
+
+    # Skip CI wait when only docs (.md) changed unless --force is given
+    changed_res = run_git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha])
+    changed_files = [ln.strip() for ln in changed_res.stdout.splitlines() if ln.strip()]
+    if not force and changed_files and not files_need_ci_watch(changed_files):
+        payload = {
+            "status": "skipped_docs_only",
+            "ok": True,
+            "commit": short_sha,
+            "actionsUrl": actions_url,
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"Only docs changed in {short_sha}; skipping CI watch (pass --force to wait anyway).")
+            if actions_url:
+                print(f"Actions: {actions_url}")
+        return 0
+
+    gh_bin = find_gh_cli()
+    if not gh_bin:
+        payload = {
+            "status": "gh_unavailable",
+            "ok": True,
+            "commit": short_sha,
+            "actionsUrl": actions_url,
+            "note": "gh CLI not installed; inspect CI manually at actionsUrl",
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print("gh CLI not found; skipping live CI watch.")
+            if actions_url:
+                print(f"Check CI manually: {actions_url}")
+        return 0
+
+    def gh_run(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [gh_bin, *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+
+    # Wait up to 25s for GitHub Actions to create the workflow run for this commit
+    run_info: dict[str, Any] | None = None
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        try:
+            res = gh_run(
+                ["run", "list", "--commit", sha, "--limit", "1", "--json", "databaseId,url,status,conclusion"],
+                timeout=15,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                items = json.loads(res.stdout)
+                if items:
+                    run_info = items[0]
+                    break
+        except Exception:
+            pass
+        time.sleep(2)
+
+    if not run_info:
+        payload = {
+            "status": "run_not_found",
+            "ok": True,
+            "commit": short_sha,
+            "actionsUrl": actions_url,
+            "note": "No GitHub Actions run appeared within 25s; check actionsUrl manually.",
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"No Actions run detected for {short_sha} within 25s.")
+            if actions_url:
+                print(f"Check manually: {actions_url}")
+        return 0
+
+    run_id = str(run_info["databaseId"])
+    run_url = run_info.get("url") or actions_url
+    if not as_json:
+        print(f"Watching GitHub Actions run {run_id} ({run_url}) ...")
+
+    # Watch with 1 automatic retry if API connection resets mid-stream
+    for attempt in range(2):
+        try:
+            wres = subprocess.run(
+                [gh_bin, "run", "watch", run_id, "--exit-status"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
+            if wres.returncode == 0:
+                break
+        except subprocess.TimeoutExpired:
+            print(f"WARNING: Timed out waiting for CI run {run_id}. Check: {run_url}", file=sys.stderr)
+            return 1
+        except Exception:
+            pass
+
+        # Re-check actual status in case gh watch dropped due to transient network reset
+        try:
+            vcheck = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs"], timeout=20)
+            if vcheck.returncode == 0 and vcheck.stdout.strip():
+                cur = json.loads(vcheck.stdout)
+                if cur.get("status") == "completed":
+                    break
+        except Exception:
+            pass
+        if attempt == 0:
+            time.sleep(2)
+
+    final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs"], timeout=20)
+    if final_res.returncode != 0 or not final_res.stdout.strip():
+        print(f"WARNING: Could not fetch final CI status for run {run_id}. Check: {run_url}", file=sys.stderr)
+        return 1
+
+    final = json.loads(final_res.stdout)
+    conclusion = final.get("conclusion")
+    jobs = [
+        {"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion")}
+        for j in final.get("jobs", [])
+    ]
+    ok = conclusion == "success"
+    failed_log_tail = ""
+    if not ok:
+        lres = gh_run(["run", "view", run_id, "--log-failed"], timeout=30)
+        raw_log = (lres.stdout or lres.stderr or "").strip().splitlines()
+        failed_log_tail = "\n".join(raw_log[-80:])
+
+    payload = {
+        "status": final.get("status"),
+        "conclusion": conclusion,
+        "ok": ok,
+        "commit": short_sha,
+        "runId": run_id,
+        "url": final.get("url") or run_url,
+        "jobs": jobs,
+        "failedLogTail": failed_log_tail,
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        for j in jobs:
+            mark = "PASS" if j["conclusion"] == "success" else "FAIL"
+            print(f"  {mark}  {j['name']} ({j['conclusion'] or j['status']})")
+        if ok:
+            print(f"CI PASSED on all platforms ({payload['url']}).")
+        else:
+            print(f"CI FAILED ({conclusion}): {payload['url']}")
+            if failed_log_tail:
+                print("\n--- Failed log tail ---")
+                print(failed_log_tail)
+    return 0 if ok else 1
+
+
 def main() -> int:
     configure_utf8_output()
     parser = argparse.ArgumentParser(
@@ -1333,6 +1555,11 @@ def main() -> int:
     p_push.add_argument("--no-push", action="store_true", help="Only commit locally without pushing")
     p_push.add_argument("--skip-tests", action="store_true", help="Skip pre-commit skill unit tests")
 
+    p_watch = sub.add_parser("watch-ci", help="Watch GitHub Actions macOS & Windows CI for the pushed commit")
+    p_watch.add_argument("--commit", help="Commit ref or SHA (default: HEAD)")
+    p_watch.add_argument("--force", action="store_true", help="Watch CI even for docs-only commits")
+    p_watch.add_argument("--json", action="store_true", help="Output JSON")
+
     args = parser.parse_args()
     local_env = load_local_env()
     repo = resolve_repo_dir(args.repo, local_env)
@@ -1353,6 +1580,8 @@ def main() -> int:
         return cmd_commit_push(
             repo, local_env, message=args.message, no_push=args.no_push, skip_tests=args.skip_tests
         )
+    if args.command == "watch-ci":
+        return cmd_watch_ci(repo, commit_ref=args.commit, force=args.force, as_json=args.json)
     return 1
 
 

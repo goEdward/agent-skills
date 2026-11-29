@@ -64,6 +64,22 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         self.assertTrue(SYNC.is_synthetic_asin("B0XXXXXXXX"))
         self.assertFalse(SYNC.is_synthetic_asin("B09K" + "X8M2QR"))
 
+    def test_ci_watch_skip_for_docs_only_and_trigger_for_code(self) -> None:
+        self.assertFalse(SYNC.files_need_ci_watch(["README.md", "skills/demo/SKILL.md"]))
+        self.assertTrue(SYNC.files_need_ci_watch(["README.md", "setup.py"]))
+        self.assertTrue(SYNC.files_need_ci_watch([".github/workflows/ci.yml"]))
+        self.assertTrue(SYNC.files_need_ci_watch(["skills/web-access/scripts/find-url.mjs"]))
+
+    def test_remote_to_actions_url(self) -> None:
+        self.assertEqual(
+            SYNC.remote_to_actions_url("https://github.com/goEdward/agent-skills.git"),
+            "https://github.com/goEdward/agent-skills/actions",
+        )
+        self.assertEqual(
+            SYNC.remote_to_actions_url("git@github.com:goEdward/agent-skills.git"),
+            "https://github.com/goEdward/agent-skills/actions",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
