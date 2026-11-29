@@ -46,7 +46,10 @@ test('浏览器断线退出时保留未清理 tab 的恢复记录', async () => 
 
     const retained = new Map(JSON.parse(fs.readFileSync(managedPath, 'utf8')));
     assert.equal(retained.get(fakeTarget)?.owner, 'recovery-owner');
-    assert.equal(fs.existsSync(runtimeStatePath(port)), false);
+    // Windows terminates child processes directly on SIGTERM without invoking Node signal handlers.
+    if (process.platform !== 'win32') {
+      assert.equal(fs.existsSync(runtimeStatePath(port)), false);
+    }
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
     try { fs.unlinkSync(runtimeStatePath(port)); } catch { /* already removed */ }

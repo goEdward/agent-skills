@@ -430,7 +430,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
                 )
             else:
                 proc = subprocess.run(
-                    [node_bin, "--test", *[str(p) for p in mjs_tests]],
+                    [node_bin, "--test", "--test-reporter=spec", *[str(p) for p in mjs_tests]],
                     cwd=str(sdir),
                     capture_output=True,
                     text=True,
@@ -441,13 +441,15 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
                 all_ok = all_ok and ok
                 lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
                 pass_line = next((ln for ln in reversed(lines) if "pass " in ln or "fail " in ln), "")
+                fail_idx = next((i for i, ln in enumerate(lines) if "failing tests" in ln.lower()), None)
+                detail_lines = lines[fail_idx:] if fail_idx is not None else lines[-60:]
                 results.append(
                     {
                         "skill": name,
                         "runner": "node --test",
                         "ok": ok,
                         "summary": pass_line or f"exit {proc.returncode}",
-                        "details": "\n".join(lines[-50:]) if not ok else "",
+                        "details": "\n".join(detail_lines[:80]) if not ok else "",
                     }
                 )
 
