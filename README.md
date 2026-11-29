@@ -19,18 +19,19 @@
 
 ### 给 AI 的标准安装 / 更新协议（AI Agents: Follow Strictly）
 
-当你受用户委托安装或更新本仓库时，**严格按以下 4 步执行**，不要手写软链接或手动改写 `skills.json`：
+当你受用户委托安装或更新本仓库时，**严格按以下 4 步执行**，不要手写软链接或手动改写各 Agent 内部配置：
 
 1. **获取或更新仓库到本地目录**（如 `~/agent-skills` 或用户指定路径 `<dir>`）：
    - 已有 Git：首次执行 `git clone https://github.com/goEdward/agent-skills.git "<dir>"`；更新执行 `git -C "<dir>" pull --ff-only`。
    - 无 Git 环境兜底：下载仓库 ZIP（`https://github.com/goEdward/agent-skills/archive/refs/heads/main.zip`）解压至 `<dir>`。
-2. **始终通过 `setup.py` 执行挂载**（默认就是干净的使用者模式，不会安装 `sync-skills` 或维护者规则）：
+2. **始终通过 `setup.py` 执行挂载**（统一以符号链接 / Windows 目录联接挂载到 `~/.gemini/config/skills/`、`~/.codex/skills/` 等目录；默认就是干净的使用者模式，不会安装 `sync-skills` 或维护者规则）：
    - macOS / Linux：`python3 "<dir>/setup.py" --init-secrets`（只装部分时加 `--only listing-generation,amazon-st-search-terms`）
    - Windows：`py -3 "<dir>\setup.py" --init-secrets`（无 `py` 时用 `python`）
    - 若用户本机已有同名非托管目录导致 `SKIP`，**不要擅自加 `--force` 强删**，先检查旧目录是否有未迁移的隐私文件并向用户确认。
-3. **运行安装后结构化校验**：
+3. **运行安装后结构化校验与冲突引导**：
    - `python3 "<dir>/setup.py" --verify --json`（如指定了 `--only`，带相同 `--only` 参数）。
    - 向用户清晰汇报：已挂载的 Skill、缺少的运行时依赖（如 `openpyxl` 或 Node.js 22+）、以及需要用户自行填写的本地配置文件路径。
+   - **Antigravity 旧插件去重**：若校验输出中出现 `legacy plugin exists for '<name>'`（说明 `~/.gemini/config/plugins/<name>` 存在同名旧插件，会导致 `/` 菜单出现重复项），**不要手动修改 `~/.gemini/config/config.json` 或直接删除插件目录**，而是向用户输出直达链接 `[<name>](customization://<name>)`，引导用户在 Customizations 页面一键关闭或卸载旧插件。
 4. **🔒 本地隐私文件永不覆盖红线（CRITICAL）**：
    - `~/.config/agent-secrets/**` 与 `~/.web-access/**` 属于用户本机私有数据，位于 Git 仓库之外。
    - **更新或重装时，绝对禁止删除、清空或用仓库内 `templates/` 覆盖任何已存在的本地隐私/配置文件**。
