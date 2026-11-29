@@ -55,8 +55,13 @@ python3 <skill-dir>/scripts/sync_tool.py audit --with-tests
 
 **若任一项阻断失败（exit code != 0）**：立即停止，列出具体文件与行号协助修复并重跑，直到全部通过。
 
-### Step 3：AI 二次语义脱敏审查
-阅读本次 `git diff`（及新增文件内容），对照 `references/security-checklist.md` 做二次语义复核（检查真实店铺名、品牌内部词、客户资料、个人姓名、硬编码工具名/本机路径）。
+### Step 3：AI 二次语义脱敏与四端一致性审查
+阅读本次 `git diff`（及新增文件内容），对照 `references/security-checklist.md` 做两项必须复核：
+1. **隐私脱敏复核**：是否混入真实店铺名、品牌内部词、客户资料、个人真实姓名、内部接口域名或私密业务 SOP？
+2. **四端一致性复核（macOS / Windows × Antigravity / Codex）**：
+   - 本次修复是否同时兼顾了 **macOS 与 Windows**（路径分隔、临时目录、进程生命周期、Python/Node 启动器、UTF-8 编码）？
+   - 本次修复是否同时兼顾了 **Antigravity 与 Codex**（触发词 `/` 与 `$`、挂载路径、以及带 `agents/` 覆写层的双端对应文件是否同步修改）？
+   - 若 `audit` 输出了 `[cross-agent-sync]`、`[cross-agent-leak]` 或 `[cross-os]` 告警，必须逐条核实并补齐另一端修复后再进入下一步。
 
 ### Step 4：向用户汇报并请求推送确认
 清晰列出：目标 GitHub 仓库与分支、变更文件清单、建议的 Commit Message、以及规则体检 + 隐私安检 + 测试门禁结果，**等待用户明确同意**。

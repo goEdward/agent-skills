@@ -64,16 +64,6 @@ def configure_utf8_output() -> None:
                 pass
 
 
-def to_portable_path(path: Path) -> str:
-    resolved = path.resolve()
-    home = Path.home().resolve()
-    try:
-        rel = resolved.relative_to(home)
-        return "~/" + rel.as_posix()
-    except ValueError:
-        return resolved.as_posix()
-
-
 def strip_frontmatter(md_text: str) -> str:
     lines = md_text.splitlines()
     if lines and lines[0].strip() == "---":
@@ -395,34 +385,122 @@ def load_json_or_empty(path: Path) -> dict[str, Any]:
     return data
 
 
-def normalize_entry_path(raw_path: str) -> str:
-    return Path(raw_path).expanduser().resolve().as_posix()
+def is_tilde_path(raw_path: str) -> bool:
+    """Return True if raw_path uses a leading '~' segment (which Antigravity does not expand)."""
+    stripped = raw_path.strip()
+    return stripped == "~" or stripped.startswith("~/") or stripped.startswith("~\\")
 
 
-def cleanup_legacy_antigravity_skills_json(dry_run: bool, quiet: bool) -> None:
+def resolve_antigravity_entry_path(raw_path: str, *, expand_tilde: bool = False) -> Path | None:
+    """Resolve an entry path from ~/.gemini/config/skills.json.
+
+    By default (expand_tilde=False), follows Antigravity's actual resolution rules:
+    - '~' paths are NOT expanded (returns None so verification never treats them as valid).
+    - Relative paths resolve against ANTIGRAVITY_CONFIG_DIR (~/.gemini/config/), not process CWD.
+    - Absolute paths resolve directly.
+
+    When expand_tilde=True (for matching/cleaning legacy repo entries only), both '~/...' and
+    '~\\...' expand against Path.home() across macOS, Linux, and Windows.
+    """
+    stripped = raw_path.strip()
+    if not stripped:
+        return None
+    if is_tilde_path(stripped):
+        if not expand_tilde:
+            return None
+        if stripped == "~":
+            return Path.home().resolve()
+        rel_part = stripped[2:].replace("\\", "/")
+        return (Path.home() / Path(rel_part)).resolve()
+    candidate = Path(stripped)
+    if candidate.is_absolute():
+        return candidate.resolve()
+    return (ANTIGRAVITY_CONFIG_DIR / candidate).resolve()
+
+
+def is_repo_legacy_skills_json_entry(raw_path: str) -> bool:
+    """Return True if a legacy skills.json path points to this repo's skills/ or .local-views/antigravity."""
+    resolved = resolve_antigravity_entry_path(raw_path, expand_tilde=True)
+    if resolved is None:
+        return False
+    repo_targets = {
+        SKILLS_DIR.resolve(),
+        (LOCAL_VIEWS_DIR / "antigravity").resolve(),
+    }
+    return resolved in repo_targets
+
+
+def inspect_antigravity_skills_json() -> tuple[list[str], list[str]]:
+    """Check ~/.gemini/config/skills.json for invalid '~' paths or stale legacy repo entries.
+
+    Never uses expanduser() to pass '~' paths as valid, because Antigravity does not expand '~'.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not ANTIGRAVITY_SKILLS_JSON.is_file():
+        return errors, warnings
+    try:
+        config = load_json_or_empty(ANTIGRAVITY_SKILLS_JSON)
+    except Exception as exc:
+        errors.append(f"[antigravity] Failed to parse {ANTIGRAVITY_SKILLS_JSON}: {exc}")
+        return errors, warnings
+
+    repo_targets = {
+        SKILLS_DIR.resolve(),
+        (LOCAL_VIEWS_DIR / "antigravity").resolve(),
+    }
+    for entry in config.get("entries", []):
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        raw = entry["path"]
+        if is_tilde_path(raw):
+            if is_repo_legacy_skills_json_entry(raw):
+                errors.append(
+                    f"[antigravity] {ANTIGRAVITY_SKILLS_JSON} contains legacy tilde repo path '{raw}' "
+                    f"(Antigravity does not expand '~'; re-run setup.py to clean legacy skills.json "
+                    f"and use direct mounts in {ANTIGRAVITY_SKILLS_DIR})"
+                )
+            else:
+                errors.append(
+                    f"[antigravity] {ANTIGRAVITY_SKILLS_JSON} contains unsupported tilde path '{raw}' "
+                    f"(Antigravity does not expand '~'; replace it with an absolute path or remove it)"
+                )
+            continue
+        resolved = resolve_antigravity_entry_path(raw, expand_tilde=False)
+        if resolved is not None and resolved in repo_targets:
+            warnings.append(
+                f"[antigravity] {ANTIGRAVITY_SKILLS_JSON} still contains legacy repo entry '{raw}' "
+                f"(re-run setup.py to clean it and avoid duplicate loading with {ANTIGRAVITY_SKILLS_DIR})"
+            )
+    return errors, warnings
+
+
+def cleanup_legacy_antigravity_skills_json(dry_run: bool, quiet: bool) -> list[str]:
     """Remove stale entries previously written to ~/.gemini/config/skills.json (Antigravity discovers ~/.gemini/config/skills/*)."""
     if not ANTIGRAVITY_SKILLS_JSON.is_file():
-        return
+        return []
     try:
         config = load_json_or_empty(ANTIGRAVITY_SKILLS_JSON)
     except Exception:
-        return
+        return []
     entries = list(config.get("entries", []))
-    main_norm = SKILLS_DIR.resolve().as_posix()
-    view_norm = (LOCAL_VIEWS_DIR / "antigravity").resolve().as_posix()
-    preserved = [
-        e
-        for e in entries
-        if isinstance(e, dict)
-        and isinstance(e.get("path"), str)
-        and normalize_entry_path(e["path"]) not in (main_norm, view_norm)
-    ]
-    if len(preserved) == len(entries):
-        return
+    preserved: list[Any] = []
+    removed_paths: list[str] = []
+    for entry in entries:
+        if (
+            isinstance(entry, dict)
+            and isinstance(entry.get("path"), str)
+            and is_repo_legacy_skills_json_entry(entry["path"])
+        ):
+            removed_paths.append(entry["path"])
+        else:
+            preserved.append(entry)
+    if not removed_paths:
+        return []
     if not quiet:
-        print(f"  Cleaning legacy repo entries from {ANTIGRAVITY_SKILLS_JSON}")
+        print(f"  Cleaning {len(removed_paths)} legacy repo entry(s) from {ANTIGRAVITY_SKILLS_JSON}")
     if dry_run:
-        return
+        return removed_paths
     other_keys = {k for k in config if k != "entries"}
     if not preserved and not other_keys:
         ANTIGRAVITY_SKILLS_JSON.unlink(missing_ok=True)
@@ -431,6 +509,7 @@ def cleanup_legacy_antigravity_skills_json(dry_run: bool, quiet: bool) -> None:
         ANTIGRAVITY_SKILLS_JSON.write_text(
             json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+    return removed_paths
 
 
 def mount_antigravity_skills(
@@ -452,7 +531,9 @@ def mount_antigravity_skills(
     )
     report["excluded"] = excluded_names
     report["legacyPluginConflicts"] = []
-    cleanup_legacy_antigravity_skills_json(dry_run=dry_run, quiet=quiet)
+    report["cleanedLegacySkillsJson"] = cleanup_legacy_antigravity_skills_json(
+        dry_run=dry_run, quiet=quiet
+    )
 
     if not uninstall:
         for s in selected_skills:
@@ -684,6 +765,11 @@ def run_verify(
     has_openpyxl = importlib.util.find_spec("openpyxl") is not None
     node_ok, node_ver = check_node_version()
 
+    if agent in ("all", "antigravity"):
+        legacy_errors, legacy_warnings = inspect_antigravity_skills_json()
+        errors.extend(legacy_errors)
+        warnings.extend(legacy_warnings)
+
     for skill in selected_skills:
         name = skill["name"]
         item: dict[str, Any] = {"skill": name, "mounts": {}, "runtime": {}, "secrets": None}
@@ -776,6 +862,7 @@ def run_verify(
 
 def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
     agy_links = [s["name"] for s in all_skills if points_into_repo(ANTIGRAVITY_SKILLS_DIR / s["name"])]
+    agy_legacy_errors, agy_legacy_warnings = inspect_antigravity_skills_json()
     rule_sources = collect_antigravity_rule_sources(all_skills, include_maintainer_rules=True)
     agy_rules_ok = sum(1 for fname, _ in rule_sources if (ANTIGRAVITY_RULES_DIR / fname).exists())
     codex_links = [s["name"] for s in all_skills if points_into_repo(CODEX_SKILLS_DIR / s["name"])]
@@ -803,6 +890,8 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
                 "totalSkills": len(all_skills),
                 "rulesInstalled": agy_rules_ok,
                 "rulesTotal": len(rule_sources),
+                "legacySkillsJsonErrors": agy_legacy_errors,
+                "legacySkillsJsonWarnings": agy_legacy_warnings,
             },
             "codex": {
                 "mountedCount": len(codex_links),
@@ -826,6 +915,10 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
         f"\nAntigravity: skills={len(agy_links)}/{len(all_skills)} mounted ({ANTIGRAVITY_SKILLS_DIR}), "
         f"rules={agy_rules_ok}/{len(rule_sources)} installed ({ANTIGRAVITY_RULES_DIR})"
     )
+    for err in agy_legacy_errors:
+        print(f"  ERROR    {err}")
+    for warn in agy_legacy_warnings:
+        print(f"  WARN     {warn}")
     print(
         f"Codex:       skills={len(codex_links)}/{len(all_skills)} mounted, "
         f"maintainerRule={'INSTALLED' if codex_rule_ok else 'NOT INSTALLED'} ({CODEX_AGENTS_MD})"

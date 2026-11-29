@@ -18,11 +18,13 @@
   - `agents/{antigravity,codex,claude}/`：仅当某个 Agent 必须有差异化指令时，才在对应子目录中放置专属 `SKILL.md`
   - `platforms/{mac,win}/`：仅当需要系统专属辅助脚本或说明时使用
 
-## 2. 跨 Agent / 跨系统编写规范
+## 2. 跨 Agent / 跨系统编写与同步修复规范
 
+- **一处问题，四端同步修复（macOS / Windows × Antigravity / Codex）**：修复任何 Skill 问题或新增能力时，必须同时评估并修复 macOS 与 Windows、Antigravity 与 Codex 两端，禁止只修当前正在使用的那台电脑或那一个客户端。
+- **双端覆写层成对核查**：凡修改带 `agents/<agent>/` 覆写层的 Skill（如 `web-access`），改动通用 `SKILL.md` / `references/*` 或任一客户端覆写文件时，必须逐一核对另一客户端对应文件是否需要同步更新，避免双端漂移。
 - **Frontmatter 必填**：每个 `SKILL.md` 顶部必须包含 YAML frontmatter，且 `name` 必须与 `<skill-name>` 目录名完全一致，`description` 不能为空。
-- **工具无关表述**：通用 `SKILL.md` 正文只描述目标与命令（例如 `python3 scripts/foo.py`），不硬编码特定 Agent 的私有工具名。
-- **路径无关**：脚本中必须通过 `Path(__file__).resolve()` 定位仓库，通过 `pathlib.Path.home()` 定位用户目录，严禁硬编码 `/Users/<username>/`、`C:\Users\<username>\` 或假定仓库一定在某一固定目录。
+- **工具无关表述**：通用 `SKILL.md` 正文只描述目标与命令（例如 `python3 scripts/foo.py`），不硬编码特定 Agent 的私有工具名（私有路由仅放在 `agents/<agent>/`）。
+- **路径与系统无关**：脚本中必须通过 `Path(__file__).resolve()` 定位仓库，通过 `pathlib.Path.home()` / `os.tmpdir()` 定位目录，严禁硬编码 `/Users/<username>/`、`C:\Users\<username>\` 或未做平台判断的单系统命令（如 `open -a`、`pbcopy`、`powershell.exe`）。
 - **行尾符**：保持 LF 换行符（`.ps1` / `.bat` / `.cmd` 除外）。
 
 ## 3. Public 仓库安全底线

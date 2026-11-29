@@ -227,7 +227,7 @@ async function discoverChromePort() {
     const inspectScheme = expected === 'edge' ? 'edge' : 'chrome';
     throw new Error(
       `${src}的浏览器是 "${expected}"，但没连上。Agent 处理顺序：` +
-      `(1) 先用系统命令打开 ${expected}（按平台选择，如 macOS 的 open -a），稍等后重试请求；` +
+      `(1) 先用系统命令打开 ${expected}（按平台选择，如 macOS 的 open -a、Windows 的 Start-Process），稍等后重试请求；` + // audit:ignore
       `(2) 若仍失败，说明远程调试开关没启用 —— 告知用户在地址栏访问 ${inspectScheme}://inspect/#remote-debugging 勾选 "Allow remote debugging for this browser instance"。`
     );
   }

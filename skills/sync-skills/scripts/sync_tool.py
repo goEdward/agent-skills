@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_SECRETS_FILE = Path.home() / ".config" / "agent-secrets" / "sync-skills.env"
-ANTIGRAVITY_SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
-ANTIGRAVITY_RULE_FILE = Path.home() / ".gemini" / "config" / "rules" / "skills-management.md"
+ANTIGRAVITY_CONFIG_DIR = Path.home() / ".gemini" / "config"
+ANTIGRAVITY_SKILLS_DIR = ANTIGRAVITY_CONFIG_DIR / "skills"
+ANTIGRAVITY_SKILLS_JSON = ANTIGRAVITY_CONFIG_DIR / "skills.json"
+ANTIGRAVITY_RULE_FILE = ANTIGRAVITY_CONFIG_DIR / "rules" / "skills-management.md"
 CODEX_SKILLS_DIR = Path.home() / ".codex" / "skills"
 CODEX_AGENTS_MD = Path.home() / ".codex" / "AGENTS.md"
 MANAGED_BLOCK_START = "<!-- agent-skills:start -->"
@@ -93,6 +95,27 @@ SYNTHETIC_ASIN_PATTERNS = [
 ]
 
 CRLF_ALLOWED_SUFFIXES = {".ps1", ".bat", ".cmd"}
+
+# Cross-agent & cross-OS portability heuristics (emit warnings, never false-block valid guarded code)
+SHARED_SKILL_AGENT_SPECIFIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Antigravity-only tool 'run_command'", re.compile(r"`run_command`")),
+    ("Antigravity-only tool 'browsermcp'", re.compile(r"`browsermcp`")),
+    ("Antigravity-only config path '~/.gemini/'", re.compile(r"~/\.gemini/")),
+    ("Codex-only config path '~/.codex/'", re.compile(r"~/\.codex/")),
+]
+
+SINGLE_OS_SCRIPT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("macOS-only command 'open -a'", re.compile(r"\bopen\s+-a\b")),
+    ("macOS-only command 'pbcopy'/'pbpaste'", re.compile(r"\bpb(?:copy|paste)\b")),
+    ("macOS-only command 'osascript'", re.compile(r"\bosascript\b")),
+    ("Windows-only command 'powershell.exe'", re.compile(r"\bpowershell\.exe\b", re.IGNORECASE)),
+    ("Windows-only command 'cmd /c'", re.compile(r"""['"]cmd['"],\s*['"]/c['"]|\bcmd\s+/c\b""", re.IGNORECASE)),
+    ("POSIX-only '/tmp/' path literal", re.compile(r"""['"]/tmp/""")),
+]
+
+OS_BRANCH_GUARD_RE = re.compile(
+    r"\b(?:process\.platform|os\.platform|platform\.system|sys\.platform|os\.name)\b"
+)
 
 HTTP1_FALLBACK_TRIGGERS = (
     "ssl_error_syscall",
@@ -273,6 +296,21 @@ def detect_changed_skills_with_code(repo: Path) -> list[str]:
     return sorted(touched)
 
 
+def detect_changed_root_tests(repo: Path) -> bool:
+    """Return True if setup.py or repo-root tests/ changed in working tree."""
+    status = run_git(repo, ["status", "--porcelain=v1", "-uall"])
+    for line in status.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        rel = line[3:].strip()
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip()
+        parts = Path(rel).parts
+        if rel == "setup.py" or (parts and parts[0] == "tests"):
+            return True
+    return False
+
+
 def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: bool = False) -> dict[str, Any]:
     """Run bundled tests (selftest.py, unittest, node --test) for selected or changed skills."""
     skills_root = repo / "skills"
@@ -289,6 +327,33 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
     node_bin = find_node_for_tests()
     results: list[dict[str, Any]] = []
     all_ok = True
+
+    root_tests_dir = repo / "tests"
+    if (
+        skill_names is None
+        and root_tests_dir.is_dir()
+        and list(root_tests_dir.glob("test_*.py"))
+        and (run_all or detect_changed_root_tests(repo))
+    ):
+        proc = subprocess.run(
+            [py_bin, "-m", "unittest", "discover", "-s", "tests"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        ok = proc.returncode == 0
+        all_ok = all_ok and ok
+        tail = (proc.stderr or proc.stdout).strip().splitlines()
+        results.append(
+            {
+                "skill": "repo-root",
+                "runner": "unittest",
+                "ok": ok,
+                "summary": tail[-1] if tail else f"exit {proc.returncode}",
+            }
+        )
 
     for name in targets:
         sdir = skills_root / name
@@ -380,10 +445,83 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
     return {"ok": all_ok, "targets": targets, "results": results}
 
 
+def is_tilde_path(raw_path: str) -> bool:
+    """Return True if raw_path uses a leading '~' segment (which Antigravity does not expand)."""
+    stripped = raw_path.strip()
+    return stripped == "~" or stripped.startswith("~/") or stripped.startswith("~\\")
+
+
+def resolve_antigravity_entry_path(raw_path: str, *, expand_tilde: bool = False) -> Path | None:
+    """Resolve an entry path from ~/.gemini/config/skills.json using Antigravity's actual rules.
+
+    - When expand_tilde=False, '~' paths are NOT expanded (returns None).
+    - Relative paths resolve against ANTIGRAVITY_CONFIG_DIR (~/.gemini/config/), not process CWD.
+    """
+    stripped = raw_path.strip()
+    if not stripped:
+        return None
+    if is_tilde_path(stripped):
+        if not expand_tilde:
+            return None
+        if stripped == "~":
+            return Path.home().resolve()
+        rel_part = stripped[2:].replace("\\", "/")
+        return (Path.home() / Path(rel_part)).resolve()
+    candidate = Path(stripped)
+    if candidate.is_absolute():
+        return candidate.resolve()
+    return (ANTIGRAVITY_CONFIG_DIR / candidate).resolve()
+
+
+def inspect_antigravity_skills_json(repo: Path) -> tuple[list[str], list[str]]:
+    """Inspect ~/.gemini/config/skills.json without letting expanduser() pass '~' paths."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not ANTIGRAVITY_SKILLS_JSON.is_file():
+        return errors, warnings
+    try:
+        raw_text = ANTIGRAVITY_SKILLS_JSON.read_text(encoding="utf-8")
+        config = json.loads(raw_text) if raw_text.strip() else {"entries": []}
+        if not isinstance(config, dict):
+            raise ValueError(f"Expected JSON object in {ANTIGRAVITY_SKILLS_JSON}")
+    except Exception as exc:
+        errors.append(f"[antigravity] Failed to parse {ANTIGRAVITY_SKILLS_JSON}: {exc}")
+        return errors, warnings
+
+    repo_targets = {
+        (repo / "skills").resolve(),
+        (repo / ".local-views" / "antigravity").resolve(),
+    }
+    for entry in config.get("entries", []):
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        raw = entry["path"]
+        if is_tilde_path(raw):
+            expanded = resolve_antigravity_entry_path(raw, expand_tilde=True)
+            if expanded is not None and expanded in repo_targets:
+                errors.append(
+                    f"[antigravity] {ANTIGRAVITY_SKILLS_JSON} contains legacy tilde repo path '{raw}' "
+                    f"(Antigravity does not expand '~'; re-run setup.py to clean legacy skills.json "
+                    f"and use direct mounts in {ANTIGRAVITY_SKILLS_DIR})"
+                )
+            else:
+                errors.append(
+                    f"[antigravity] {ANTIGRAVITY_SKILLS_JSON} contains unsupported tilde path '{raw}' "
+                    f"(Antigravity does not expand '~'; replace it with an absolute path or remove it)"
+                )
+            continue
+        resolved = resolve_antigravity_entry_path(raw, expand_tilde=False)
+        if resolved is not None and resolved in repo_targets:
+            warnings.append(
+                f"[antigravity] {ANTIGRAVITY_SKILLS_JSON} still contains legacy repo entry '{raw}' "
+                f"(re-run setup.py to clean it and avoid duplicate loading with {ANTIGRAVITY_SKILLS_DIR})"
+            )
+    return errors, warnings
+
+
 def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     """Check global rules, agent mounts, setup.py --verify, and local secrets config."""
     rule_src = repo / "rules" / "skills-management.md"
-    skills_dir = repo / "skills"
     issues: list[str] = []
     notices: list[str] = []
 
@@ -397,6 +535,10 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             agy_skills_ok = False
     if not agy_skills_ok:
         issues.append(f"Antigravity skill mount ({agy_sync_link}) is missing or does not point into {repo}")
+
+    agy_legacy_errors, agy_legacy_warnings = inspect_antigravity_skills_json(repo)
+    issues.extend(agy_legacy_errors)
+    notices.extend(agy_legacy_warnings)
 
     agy_rule_status = "missing"
     if ANTIGRAVITY_RULE_FILE.is_symlink():
@@ -471,10 +613,11 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             try:
                 setup_verify = json.loads(vproc.stdout)
                 for err in setup_verify.get("errors", []):
-                    if err not in issues:
+                    if err not in issues and f"setup.py verify: {err}" not in issues:
                         issues.append(f"setup.py verify: {err}")
                 for warn in setup_verify.get("warnings", []):
-                    notices.append(warn)
+                    if warn not in notices:
+                        notices.append(warn)
             except json.JSONDecodeError:
                 pass
 
@@ -496,7 +639,12 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
         "ok": len(issues) == 0,
         "repo": str(repo),
         "platform": platform.system(),
-        "antigravity": {"skillsMounted": agy_skills_ok, "globalRule": agy_rule_status},
+        "antigravity": {
+            "skillsMounted": agy_skills_ok,
+            "globalRule": agy_rule_status,
+            "legacySkillsJsonErrors": agy_legacy_errors,
+            "legacySkillsJsonWarnings": agy_legacy_warnings,
+        },
         "codex": {
             "installed": codex_dir_exists,
             "syncSkillMounted": codex_sync_mounted,
@@ -693,6 +841,104 @@ def audit_skills_structure(repo: Path) -> list[str]:
     return errors
 
 
+def check_cross_agent_override_drift(repo: Path, changed_files: list[Path]) -> list[str]:
+    """Warn when editing a shared SKILL.md/reference or one agent override without touching its counterpart."""
+    warnings: list[str] = []
+    changed_rels = {p.relative_to(repo).as_posix() for p in changed_files}
+
+    for rel in sorted(changed_rels):
+        parts = Path(rel).parts
+        if len(parts) < 3 or parts[0] != "skills":
+            continue
+        skill_name = parts[1]
+        skill_dir = repo / "skills" / skill_name
+        agents_dir = skill_dir / "agents"
+        if not agents_dir.is_dir():
+            continue
+
+        # Case 1: Edited shared skills/<skill>/SKILL.md or skills/<skill>/references/<sub...>
+        if parts[2] == "SKILL.md" or parts[2] == "references":
+            sub_rel = Path(*parts[2:]).as_posix()
+            for agent_sub in sorted(agents_dir.iterdir()):
+                if not agent_sub.is_dir():
+                    continue
+                counterpart = agent_sub / sub_rel
+                if counterpart.is_file():
+                    cp_rel = counterpart.relative_to(repo).as_posix()
+                    if cp_rel not in changed_rels:
+                        warnings.append(
+                            f"[cross-agent-sync] {rel} changed, but counterpart override {cp_rel} was not modified — verify if both agents need this fix"
+                        )
+
+        # Case 2: Edited skills/<skill>/agents/<agent>/(SKILL.md|references/...)
+        elif parts[2] == "agents" and len(parts) >= 5 and parts[4] in ("SKILL.md", "references"):
+            edited_agent = parts[3]
+            sub_rel = Path(*parts[4:]).as_posix()
+            # Check shared base
+            shared_counterpart = skill_dir / sub_rel
+            if shared_counterpart.is_file():
+                shared_rel = shared_counterpart.relative_to(repo).as_posix()
+                if shared_rel not in changed_rels:
+                    warnings.append(
+                        f"[cross-agent-sync] {rel} changed, but shared counterpart {shared_rel} was not modified — verify if other agents need this fix"
+                    )
+            # Check sibling agent overrides
+            for agent_sub in sorted(agents_dir.iterdir()):
+                if not agent_sub.is_dir() or agent_sub.name == edited_agent:
+                    continue
+                sibling = agent_sub / sub_rel
+                if sibling.is_file():
+                    sib_rel = sibling.relative_to(repo).as_posix()
+                    if sib_rel not in changed_rels:
+                        warnings.append(
+                            f"[cross-agent-sync] {rel} changed, but sibling override {sib_rel} was not modified — verify if both agents need this fix"
+                        )
+    return sorted(set(warnings))
+
+
+def check_portability_warnings(rel: str, text: str) -> list[str]:
+    """Check shared SKILL.md for single-agent leaks and shared scripts for unguarded single-OS calls."""
+    warnings: list[str] = []
+    parts = Path(rel).parts
+    if len(parts) < 3 or parts[0] != "skills":
+        return warnings
+    skill_name = parts[1]
+
+    # 1. Shared SKILL.md (not inside agents/<agent>/) should avoid single-agent-only tool/path hardcoding
+    # Exempt sync-skills itself (which explicitly documents both Antigravity and Codex setup paths)
+    # and skills that intentionally maintain separate agents/<agent>/SKILL.md overrides.
+    if parts[2] == "SKILL.md" and skill_name != "sync-skills":
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if "audit:ignore" in line:
+                continue
+            for label, pat in SHARED_SKILL_AGENT_SPECIFIC_PATTERNS:
+                if pat.search(line):
+                    warnings.append(
+                        f"[cross-agent-leak] {rel}:{line_no}: shared SKILL.md mentions {label} (move agent-specific wording into agents/<agent>/ or generalize)"
+                    )
+
+    # 2. Shared production scripts (exclude tests) should guard single-OS commands with platform checks
+    if (
+        parts[2] == "scripts"
+        and len(parts) >= 4
+        and Path(rel).suffix.lower() in {".py", ".mjs", ".js"}
+        and ".test." not in Path(rel).name
+        and not Path(rel).name.startswith("test_")
+        and Path(rel).name != "selftest.py"
+    ):
+        has_os_guard = bool(OS_BRANCH_GUARD_RE.search(text))
+        if not has_os_guard:
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                if "audit:ignore" in line or line.lstrip().startswith(("#", "//")):
+                    continue
+                for label, pat in SINGLE_OS_SCRIPT_PATTERNS:
+                    if pat.search(line):
+                        warnings.append(
+                            f"[cross-os] {rel}:{line_no}: {label} used without OS platform check (guard with process.platform / platform.system() for Win+Mac)"
+                        )
+    return warnings
+
+
 def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -700,6 +946,8 @@ def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> 
     errors.extend(audit_skills_structure(repo))
 
     files = list_files_for_audit(repo, scan_all=scan_all)
+    if not scan_all:
+        warnings.extend(check_cross_agent_override_drift(repo, files))
     allowed_emails = {
         e.strip().lower() for e in local_env.get("ALLOWED_EMAILS", "").split(",") if e.strip()
     }
@@ -723,6 +971,7 @@ def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> 
             warnings.append(f"[line-ending] {rel}: contains CRLF (expected LF)")
 
         text = raw.decode("utf-8", errors="replace")
+        warnings.extend(check_portability_warnings(rel, text))
         for line_no, line in enumerate(text.splitlines(), start=1):
             if "audit:ignore" in line:
                 continue

@@ -14,7 +14,9 @@
 3. **业务机密**
    - 是否有未脱敏的店铺名、品牌内部代号、客户名单、SKU 内部编号、采购价/利润率数据或未公开的运营策略？
 
-4. **跨平台 / 跨 Agent 质量检查**
-   - 通用 `SKILL.md` 是否避免写死单一 Agent 的私有工具名？
-   - 通用脚本是否避免硬编码 `/` 或 `\` 拼接（应使用 `pathlib.Path`）？
+4. **跨平台 / 跨 Agent 四端一致性检查（macOS + Windows × Antigravity + Codex）**
+   - 修复或新增逻辑是否同时考虑了 **macOS 与 Windows**（路径、临时目录、编码、子进程脱离、脚本启动器）？
+   - 通用 `SKILL.md` 是否避免写死单一 Agent 的私有工具名（如 `run_command`、`browsermcp`）或单一客户端路径（`~/.gemini/`、`~/.codex/`）？
+   - 如果修改了带 `agents/antigravity/` 或 `agents/codex/` 覆写层的 Skill，是否已核对并同步修复了另一端的对应 `SKILL.md` 与 `references/*`？
+   - 通用脚本是否避免硬编码 `/`、`\` 或未加平台分支判断的单系统命令（`open -a`、`pbcopy`、`powershell.exe`）？
    - 新增或修改的 `SKILL.md` 的 frontmatter `name` 是否与文件夹名完全一致？
