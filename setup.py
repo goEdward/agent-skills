@@ -5,9 +5,9 @@ Supports macOS, Windows, and Linux using only the Python 3 standard library.
 Works regardless of which local directory the GitHub repository is cloned into.
 
 Modes:
-  - Default (clean consumer): installs business skills only; NEVER installs sync-skills or maintainer
-    sync rules (skills-management.md / Codex AGENTS.md).
-  - --maintainer: installs all skills including sync-skills plus maintainer global sync rules.
+  - Default (clean consumer): installs business skills only; NEVER installs maintainer-only skills
+    (sync-skills, skill-auditor) or maintainer sync rules (skills-management.md / Codex AGENTS.md).
+  - --maintainer: installs all skills including sync-skills & skill-auditor plus maintainer global sync rules.
   - --only a,b: mount only the specified skill names (maintainer sync rules are installed ONLY if
     sync-skills is explicitly included in --only or --maintainer is set).
   - --init-secrets: create missing local secret files from templates (STRICTLY NEVER overwrites existing files).
@@ -34,7 +34,7 @@ RULES_DIR = REPO_ROOT / "rules"
 SKILL_MGMT_RULE_SRC = RULES_DIR / "skills-management.md"
 LOCAL_VIEWS_DIR = REPO_ROOT / ".local-views"
 
-MAINTAINER_ONLY_SKILLS = {"sync-skills"}
+MAINTAINER_ONLY_SKILLS = {"sync-skills", "skill-auditor"}
 
 ANTIGRAVITY_CONFIG_DIR = Path.home() / ".gemini" / "config"
 ANTIGRAVITY_SKILLS_DIR = ANTIGRAVITY_CONFIG_DIR / "skills"
@@ -121,7 +121,7 @@ def select_skills(
     maintainer_mode: bool,
     only_arg: str | None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Filter skills according to --maintainer and --only. Default excludes sync-skills."""
+    """Filter skills according to --maintainer and --only. Default excludes maintainer-only skills."""
     by_name = {s["name"]: s for s in all_skills}
     if only_arg:
         requested = [item.strip() for item in only_arg.split(",") if item.strip()]

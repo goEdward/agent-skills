@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Unit tests for skills/skill-auditor/scripts/auditor.py (macOS, Windows, Linux)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+AUDITOR_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "auditor.py"
+
+
+def run_auditor(*args: str, repo: Path, ledger: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(AUDITOR_SCRIPT), "--repo", str(repo), "--ledger", str(ledger), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def create_synthetic_repo(root: Path) -> Path:
+    (root / ".git").mkdir(parents=True, exist_ok=True)
+    skill = root / "skills" / "demo-skill"
+    (skill / "scripts").mkdir(parents=True, exist_ok=True)
+    (skill / "references" / "site-patterns").mkdir(parents=True, exist_ok=True)
+    (skill / "agents" / "antigravity" / "references").mkdir(parents=True, exist_ok=True)
+    (skill / "tests").mkdir(parents=True, exist_ok=True)
+
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "description: Demo skill for testing auditor.\n"
+        "---\n\n"
+        "# Demo Skill\n\n"
+        "See [core rules](references/core.md) and [missing](references/missing.md).\n"
+        "Run `scripts/engine.py` with `--real-flag` and `--ghost-flag`.\n",
+        encoding="utf-8",
+    )
+    (skill / "references" / "core.md").write_text(
+        "# Core Rules\n\n## Validation\nFollow [secondary](secondary.md) strictly.\n"
+        "```bash\n# shell comment not a heading\necho ok\n```\n",
+        encoding="utf-8",
+    )
+    (skill / "references" / "secondary.md").write_text(
+        "# Secondary Rules\n\n## Priority\nKeep budget safe.\n",
+        encoding="utf-8",
+    )
+    (skill / "references" / "orphan.md").write_text(
+        "# Forgotten Rule\n\nNever referenced anywhere.\n",
+        encoding="utf-8",
+    )
+    (skill / "references" / "site-patterns" / "example-site.md").write_text(
+        "# Site Pattern\n\nDynamically loaded by domain.\n",
+        encoding="utf-8",
+    )
+    (skill / "agents" / "antigravity" / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: Antigravity override.\n---\n\n# Override\n",
+        encoding="utf-8",
+    )
+    (skill / "agents" / "antigravity" / "references" / "core.md").write_text(
+        "# Core Rules (Antigravity)\n\n## Validation\nOverride details.\n",
+        encoding="utf-8",
+    )
+
+    # Python script with multiple functions, swallowed exception, deep nesting, long function, and TODO
+    long_body = "\n".join(f"    total += {i}" for i in range(130))
+    py_code = (
+        "#!/usr/bin/env python3\n"
+        "import argparse\n\n"
+        "def tested_helper(x):\n"
+        "    return x + 1\n\n"
+        "def risky_loader(items):\n"
+        "    # TODO: tighten error handling\n"
+        "    for a in items:\n"
+        "        if a:\n"
+        "            for b in a:\n"
+        "                if b:\n"
+        "                    try:\n"
+        "                        if b > 0:\n"
+        "                            return b\n"
+        "                    except Exception:\n"
+        "                        pass\n"
+        "    return 0\n\n"
+        "def giant_processor(n):\n"
+        "    total = n\n"
+        f"{long_body}\n"
+        "    return total\n\n"
+        "def main():\n"
+        "    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--real-flag', action='store_true')\n"
+        "    return p.parse_args()\n"
+    )
+    (skill / "scripts" / "engine.py").write_text(py_code, encoding="utf-8")
+
+    js_code = (
+        "export async function fetchPage(url) {\n"
+        "  try {\n"
+        "    return url;\n"
+        "  } catch (err) {}\n"
+        "}\n\n"
+        "export function helperCalc(v) {\n"
+        "  // FIXME: check boundary\n"
+        "  const a = v + 1;\n"
+        "  const b = a + 2;\n"
+        "  const c = b + 3;\n"
+        "  const d = c + 4;\n"
+        "  const e = d + 5;\n"
+        "  const f = e + 6;\n"
+        "  const g = f + 7;\n"
+        "  const h = g + 8;\n"
+        "  const i = h + 9;\n"
+        "  const j = i + 10;\n"
+        "  const k = j + 11;\n"
+        "  const l = k + 12;\n"
+        "  const m = l + 13;\n"
+        "  return m;\n"
+        "}\n"
+    )
+    (skill / "scripts" / "browser.mjs").write_text(js_code, encoding="utf-8")
+
+    (skill / "tests" / "test_engine.py").write_text(
+        "def test_smoke():\n    assert tested_helper(1) == 2\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+class AuditorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = create_synthetic_repo(Path(self._tmp.name) / "repo")
+        self.ledger = Path(self._tmp.name) / "ledger.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_overview_and_map_detect_l1_warnings(self) -> None:
+        ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
+        self.assertEqual(ov.returncode, 0, ov.stderr)
+        ov_data = json.loads(ov.stdout)
+        self.assertEqual(len(ov_data["skills"]), 1)
+        row = ov_data["skills"][0]
+        self.assertEqual(row["skill"], "demo-skill")
+        self.assertEqual(row["scripts"], 2)
+        self.assertGreaterEqual(row["l1Warnings"], 3)
+
+        mp = run_auditor("map", "demo-skill", "--json", repo=self.repo, ledger=self.ledger)
+        self.assertEqual(mp.returncode, 0, mp.stderr)
+        mp_data = json.loads(mp.stdout)
+        warnings_blob = "\n".join(mp_data["l1Warnings"])
+        self.assertIn("references/missing.md", warnings_blob)
+        self.assertIn("references/orphan.md", warnings_blob)
+        self.assertIn("--ghost-flag", warnings_blob)
+        self.assertNotIn("--real-flag", warnings_blob)
+        self.assertNotIn("site-patterns/example-site.md", warnings_blob)
+
+    def test_outline_python_ast_blocks_and_hotspots(self) -> None:
+        res = run_auditor(
+            "outline",
+            "demo-skill",
+            "scripts/engine.py",
+            "--chunk-lines",
+            "60",
+            "--json",
+            repo=self.repo,
+            ledger=self.ledger,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+
+        # Ensure AST blocks cover entire file contiguously without splitting any function
+        blocks = data["blocks"]
+        self.assertGreaterEqual(len(blocks), 2)
+        self.assertEqual(blocks[0]["start"], 1)
+        self.assertEqual(blocks[-1]["end"], data["totalLines"])
+        for i in range(len(blocks) - 1):
+            self.assertEqual(blocks[i]["end"] + 1, blocks[i + 1]["start"])
+        for sym in data["symbols"]:
+            containing = [b for b in blocks if b["start"] <= sym["start"] and sym["end"] <= b["end"]]
+            self.assertEqual(len(containing), 1, f"Symbol {sym['name']} was split across blocks")
+
+        hotspot_kinds = {h["kind"] for h in data["hotspots"]}
+        self.assertIn("swallowed-exception", hotspot_kinds)
+        self.assertIn("long-function", hotspot_kinds)
+        self.assertIn("deep-nesting", hotspot_kinds)
+        self.assertIn("todo-marker", hotspot_kinds)
+        self.assertIn("giant_processor", data["untestedFunctionsSample"])
+        self.assertNotIn("tested_helper", data["untestedFunctionsSample"])
+
+    def test_outline_js_empty_catch_and_todo(self) -> None:
+        res = run_auditor(
+            "outline",
+            "demo-skill",
+            "scripts/browser.mjs",
+            "--json",
+            repo=self.repo,
+            ledger=self.ledger,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        hotspot_kinds = {h["kind"] for h in data["hotspots"]}
+        self.assertIn("empty-catch", hotspot_kinds)
+        self.assertIn("todo-marker", hotspot_kinds)
+        self.assertIn("helperCalc", data["untestedFunctionsSample"])
+
+    def test_rules_map_pairs_and_orphans(self) -> None:
+        res = run_auditor("rules-map", "demo-skill", "--json", repo=self.repo, ledger=self.ledger)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+
+        self.assertEqual(data["orphans"], ["references/orphan.md"])
+        self.assertEqual(
+            data["brokenReferences"],
+            [{"source": "SKILL.md", "brokenRef": "references/missing.md"}],
+        )
+        pairs = {p["pair"] for p in data["recommendedPairs"]}
+        self.assertIn("SKILL.md <-> references/core.md", pairs)
+        self.assertIn("SKILL.md <-> agents/antigravity/SKILL.md", pairs)
+        self.assertIn("references/core.md <-> agents/antigravity/references/core.md", pairs)
+        self.assertIn("references/core.md <-> references/secondary.md", pairs)
+        core_doc = next(d for d in data["docs"] if d["path"] == "references/core.md")
+        heading_titles = [h["title"] for h in core_doc["headings"]]
+        self.assertNotIn("shell comment not a heading", heading_titles)
+
+    def test_ledger_hash_fresh_to_stale_and_deferred_resolve(self) -> None:
+        out_before = json.loads(
+            run_auditor("outline", "demo-skill", "scripts/engine.py", "--chunk-lines", "60", "--json", repo=self.repo, ledger=self.ledger).stdout
+        )
+        b1 = out_before["blocks"][0]
+        line_range = f"{b1['start']}-{b1['end']}"
+
+        rec = run_auditor(
+            "ledger",
+            "record",
+            "--skill",
+            "demo-skill",
+            "--kind",
+            "script-block",
+            "--target",
+            "scripts/engine.py:B1",
+            "--status",
+            "fixed",
+            "--files",
+            "skills/demo-skill/scripts/engine.py",
+            "--lines",
+            line_range,
+            "--note",
+            "Tightened exception handling in B1",
+            repo=self.repo,
+            ledger=self.ledger,
+        )
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+
+        # Immediately fresh in outline and ledger show
+        out_fresh = json.loads(
+            run_auditor("outline", "demo-skill", "scripts/engine.py", "--chunk-lines", "60", "--json", repo=self.repo, ledger=self.ledger).stdout
+        )
+        self.assertEqual(out_fresh["blocks"][0]["ledgerState"], "fresh")
+
+        # Edit line inside B1 -> automatically turns stale
+        engine_path = self.repo / "skills" / "demo-skill" / "scripts" / "engine.py"
+        original = engine_path.read_text(encoding="utf-8")
+        engine_path.write_text(original.replace("return x + 1", "return x + 2"), encoding="utf-8")
+
+        out_stale = json.loads(
+            run_auditor("outline", "demo-skill", "scripts/engine.py", "--chunk-lines", "60", "--json", repo=self.repo, ledger=self.ledger).stdout
+        )
+        self.assertEqual(out_stale["blocks"][0]["ledgerState"], "stale")
+
+        # Deferred item lifecycle
+        rec_def = run_auditor(
+            "ledger",
+            "record",
+            "--skill",
+            "demo-skill",
+            "--kind",
+            "lens",
+            "--target",
+            "D3",
+            "--status",
+            "deferred",
+            "--severity",
+            "P1",
+            "--deferred-id",
+            "D-99",
+            "--note",
+            "Follow up on retry backoff",
+            repo=self.repo,
+            ledger=self.ledger,
+        )
+        self.assertEqual(rec_def.returncode, 0, rec_def.stderr)
+        shown = json.loads(run_auditor("ledger", "show", "demo-skill", "--json", repo=self.repo, ledger=self.ledger).stdout)
+        self.assertEqual(len(shown["demo-skill"]["openDeferred"]), 1)
+        self.assertEqual(shown["demo-skill"]["openDeferred"][0]["id"], "D-99")
+
+        resolved = run_auditor(
+            "ledger", "resolve", "--skill", "demo-skill", "--id", "D-99", repo=self.repo, ledger=self.ledger
+        )
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        shown_after = json.loads(run_auditor("ledger", "show", "demo-skill", "--json", repo=self.repo, ledger=self.ledger).stdout)
+        self.assertEqual(len(shown_after["demo-skill"]["openDeferred"]), 0)
+
+    def test_ledger_privacy_guardrail_blocks_sensitive_notes(self) -> None:
+        bad_notes = [
+            "/Users/" + "alice/private/file.py",
+            "C:\\Users\\" + "alice\\Documents\\secret.txt",
+            "leaked " + "ghp_" + "synthetic12345",
+            "contact " + "person" + "@corp-private.invalid",
+        ]
+        for bad in bad_notes:
+            res = run_auditor(
+                "ledger",
+                "record",
+                "--skill",
+                "demo-skill",
+                "--kind",
+                "lens",
+                "--target",
+                "D4",
+                "--status",
+                "clean",
+                "--note",
+                bad,
+                repo=self.repo,
+                ledger=self.ledger,
+            )
+            self.assertNotEqual(res.returncode, 0, f"Expected privacy guardrail to block: {bad}")
+            self.assertIn("blocked for public repo safety", res.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

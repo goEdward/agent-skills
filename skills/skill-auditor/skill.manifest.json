@@ -1,0 +1,20 @@
+{
+  "name": "skill-auditor",
+  "version": "1.0.0",
+  "description": "Quota-aware, sliced manual auditor for skills (0-token AST script outlining, multi-rule pair mapping, P0/P1 evidence reports, and hash-tracked ledger).",
+  "maintainerOnly": true,
+  "manualInvocationOnly": true,
+  "agents": [
+    "antigravity",
+    "codex",
+    "claude"
+  ],
+  "platforms": [
+    "mac",
+    "win",
+    "linux"
+  ],
+  "entry": "SKILL.md",
+  "repository": "https://github.com/goEdward/agent-skills",
+  "sourcePath": "skills/skill-auditor"
+}

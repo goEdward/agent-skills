@@ -57,9 +57,10 @@ jobs:
               if res.returncode != 0:
                   sys.exit(res.returncode)
 
-          # 1. Default clean consumer mode (must NOT install sync-skills or maintainer rules)
+          # 1. Default clean consumer mode (must NOT install maintainer-only skills or maintainer rules)
           run_py("setup.py", "--init-secrets")
           assert not (home / ".gemini" / "config" / "skills" / "sync-skills").exists(), "consumer mode must not mount sync-skills"
+          assert not (home / ".gemini" / "config" / "skills" / "skill-auditor").exists(), "consumer mode must not mount skill-auditor"
           assert not (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "consumer mode must not install maintainer rule"
           assert "agent-skills:start" not in codex_agents.read_text(encoding="utf-8"), "consumer mode must not edit Codex AGENTS.md"
           run_py("setup.py", "--verify", "--json")
@@ -75,6 +76,7 @@ jobs:
           # 3. Maintainer mode + doctor check
           run_py("setup.py", "--maintainer")
           assert (home / ".gemini" / "config" / "skills" / "sync-skills").exists(), "maintainer mode must mount sync-skills"
+          assert (home / ".gemini" / "config" / "skills" / "skill-auditor").exists(), "maintainer mode must mount skill-auditor"
           assert (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "maintainer mode must install global rule"
           codex_text = codex_agents.read_text(encoding="utf-8")
           assert "User custom rule line." in codex_text and "agent-skills:start" in codex_text

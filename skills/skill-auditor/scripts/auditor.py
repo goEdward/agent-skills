@@ -1,0 +1,1078 @@
+#!/usr/bin/env python3
+"""Zero-token skill auditor helper: repo overview, skill map, AST script slicer,
+rule-file dependency/pair map, hotspot radar, and hash-tracked audit ledger.
+
+Pure Python 3 standard library implementation for macOS, Windows, and Linux.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SKILL_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LEDGER_PATH = SKILL_ROOT / "ledger.json"
+
+MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+BACKTICK_PATH_RE = re.compile(
+    r"`((?:scripts|references|templates|platforms|agents)/[A-Za-z0-9_./-]+)`"
+)
+CLI_FLAG_RE = re.compile(r"`(--[a-z][a-z0-9-]{2,})`")
+HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
+JS_DECL_RE = re.compile(
+    r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+([A-Za-z_$][A-Za-z0-9_$]*)|class\s+([A-Za-z_$][A-Za-z0-9_$]*))\b"
+)
+JS_EMPTY_CATCH_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:/\*[^*]*\*/\s*)?\}")
+TODO_RE = re.compile(r"\b(?:TODO|FIXME|HACK|XXX)\b")
+
+# Privacy guardrail for ledger notes (public repo safety)
+LEDGER_FORBIDDEN_PATTERNS = [
+    ("hardcoded macOS user path", re.compile(r"/Users/[A-Za-z0-9._-]+/")),
+    ("hardcoded Windows user path", re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+[\\/]")),
+    ("secret token pattern", re.compile(r"\b(?:sk-|ghp_|gho_|github_pat_|AKIA|AIza)")),
+    ("possible personal email", re.compile(r"\b[A-Za-z0-9._%+-]+@(?!example\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+]
+
+EXAMPLE_PATH_MARKERS = ("<", ">", "*", "foo", "bar", "example", "demo", "...")
+
+
+def configure_utf8_output() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8")
+            except (OSError, ValueError):
+                pass
+
+
+def resolve_repo_dir(cli_repo: str | None) -> Path:
+    if cli_repo:
+        return Path(cli_repo).expanduser().resolve()
+    cur = Path(__file__).resolve().parent
+    for parent in [cur, *cur.parents]:
+        if (parent / ".git").exists() and (parent / "skills").is_dir():
+            return parent
+    return SKILL_ROOT.parent.parent
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough cross-lingual (CJK + English) token estimate without external tokenizers."""
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - cjk
+    return max(1, int(cjk * 0.75 + other / 3.8))
+
+
+def sha256_short(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def hash_file_or_range(file_path: Path, line_range: str | None = None) -> str | None:
+    if not file_path.is_file():
+        return None
+    text = file_path.read_text(encoding="utf-8", errors="replace")
+    if line_range:
+        m = re.fullmatch(r"(\d+)-(\d+)", line_range.strip())
+        if m:
+            start, end = int(m.group(1)), int(m.group(2))
+            lines = text.splitlines()
+            snippet = "\n".join(lines[max(0, start - 1) : end])
+            return sha256_short(snippet.encode("utf-8"))
+    return sha256_short(text.encode("utf-8"))
+
+
+def compute_target_hash(repo: Path, files: list[str], line_range: str | None = None) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        full = repo / rel
+        digest = hash_file_or_range(full, line_range if len(files) == 1 else None) or "MISSING"
+        h.update(f"{rel}:{digest}\n".encode("utf-8"))
+    return h.hexdigest()[:12]
+
+
+def parse_frontmatter(md_text: str) -> dict[str, str]:
+    lines = md_text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return {}
+    result: dict[str, str] = {}
+    cur_key: str | None = None
+    buf: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur_key, buf
+        if cur_key is not None and buf:
+            result[cur_key] = " ".join(x.strip() for x in buf if x.strip())
+        cur_key = None
+        buf = []
+
+    for line in lines[1:end_idx]:
+        if cur_key is not None and (line.startswith(" ") or line.startswith("\t")):
+            buf.append(line)
+            continue
+        flush()
+        if not line.strip() or line.strip().startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        k, v = k.strip(), v.strip()
+        if v in (">", ">-", "|", "|-"):
+            cur_key = k
+            result[k] = ""
+        else:
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                v = v[1:-1]
+            result[k] = v
+    flush()
+    return result
+
+
+def is_test_script(path: Path) -> bool:
+    name = path.name
+    return ".test." in name or name.startswith("test_") or name == "selftest.py"
+
+
+def load_ledger(ledger_path: Path) -> dict[str, Any]:
+    if not ledger_path.is_file():
+        return {"schemaVersion": 1, "skills": {}}
+    try:
+        data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("skills"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"schemaVersion": 1, "skills": {}}
+
+
+def save_ledger(ledger_path: Path, data: dict[str, Any]) -> None:
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ledger_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(ledger_path)
+
+
+def evaluate_ledger_entries(repo: Path, ledger: dict[str, Any], skill_name: str) -> dict[str, Any]:
+    skill_data = ledger.get("skills", {}).get(skill_name, {})
+    entries = skill_data.get("entries", {})
+    deferred = skill_data.get("deferred", [])
+    fresh: list[dict[str, Any]] = []
+    stale: list[dict[str, Any]] = []
+    for key, entry in sorted(entries.items()):
+        files = entry.get("files", [])
+        line_range = entry.get("lines")
+        recorded_hash = entry.get("hash", "")
+        current_hash = compute_target_hash(repo, files, line_range) if files else recorded_hash
+        item = {
+            "key": key,
+            "kind": entry.get("kind"),
+            "target": entry.get("target"),
+            "status": entry.get("status"),
+            "auditedAt": entry.get("auditedAt"),
+            "files": files,
+            "lines": line_range,
+            "note": entry.get("note", ""),
+            "recordedHash": recorded_hash,
+            "currentHash": current_hash,
+            "fresh": bool(recorded_hash) and recorded_hash == current_hash,
+        }
+        if item["fresh"]:
+            fresh.append(item)
+        else:
+            stale.append(item)
+    open_deferred = [d for d in deferred if d.get("status", "open") == "open"]
+    return {"fresh": fresh, "stale": stale, "openDeferred": open_deferred}
+
+
+def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], list[str]]:
+    """Extract (resolved_relative_refs, broken_refs) from a Markdown file inside skill_dir."""
+    text = doc_path.read_text(encoding="utf-8", errors="replace")
+    resolved: set[str] = set()
+    broken: set[str] = set()
+    doc_dir = doc_path.parent
+
+    # Strip fenced code blocks to avoid false positives from example snippets
+    in_fence = False
+    clean_lines: list[str] = []
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            clean_lines.append(line)
+    clean_text = "\n".join(clean_lines)
+
+    candidates: list[tuple[str, bool]] = []
+    for m in MD_LINK_RE.finditer(clean_text):
+        raw = m.group(1).split("#", 1)[0].split("?", 1)[0].strip()
+        if raw and not raw.startswith(("http://", "https://", "mailto:", "customization://")):
+            candidates.append((raw, True))
+    for m in BACKTICK_PATH_RE.finditer(clean_text):
+        raw = m.group(1).rstrip(".,:;")
+        candidates.append((raw, False))
+
+    for raw, is_md_link in candidates:
+        if any(marker in raw for marker in EXAMPLE_PATH_MARKERS):
+            continue
+        if raw.endswith("/"):
+            target_dir = (doc_dir / raw).resolve() if is_md_link else (skill_dir / raw).resolve()
+            if target_dir.is_dir():
+                try:
+                    resolved.add(target_dir.relative_to(skill_dir).as_posix() + "/")
+                except ValueError:
+                    pass
+            elif is_md_link:
+                broken.add(raw)
+            continue
+
+        # Try relative to doc_dir first, then skill_dir
+        target = None
+        for cand in (doc_dir / raw, skill_dir / raw):
+            if cand.exists():
+                target = cand.resolve()
+                break
+        if target is not None:
+            try:
+                resolved.add(target.relative_to(skill_dir).as_posix())
+            except ValueError:
+                pass
+        else:
+            # Also check if inside agents/<agent>/ referring to shared skill_dir file
+            if is_md_link or "/" in raw:
+                broken.add(raw)
+
+    return sorted(resolved), sorted(broken)
+
+
+def collect_test_corpus(skill_dir: Path) -> str:
+    parts: list[str] = []
+    for p in skill_dir.rglob("*"):
+        if p.is_file() and is_test_script(p) and "__pycache__" not in p.parts:
+            parts.append(p.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(parts)
+
+
+def max_ast_nesting(node: ast.AST, depth: int = 0) -> int:
+    nest_types = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try)
+    cur = depth + 1 if isinstance(node, nest_types) else depth
+    best = cur
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        best = max(best, max_ast_nesting(child, cur))
+    return best
+
+
+def analyze_python_script(script_path: Path, test_corpus: str, chunk_lines: int = 500) -> dict[str, Any]:
+    text = script_path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    total_lines = len(lines)
+    hotspots: list[dict[str, Any]] = []
+    symbols: list[dict[str, Any]] = []
+
+    try:
+        tree = ast.parse(text, filename=str(script_path))
+    except SyntaxError as exc:
+        return {
+            "totalLines": total_lines,
+            "parseError": f"SyntaxError at line {exc.lineno}: {exc.msg}",
+            "symbols": [],
+            "blocks": [],
+            "hotspots": [{"kind": "syntax-error", "line": exc.lineno or 1, "detail": str(exc.msg)}],
+        }
+
+    # Find swallowed exceptions across entire AST
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            is_bare_or_broad = node.type is None or (
+                isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"}
+            )
+            is_pass_only = len(node.body) == 1 and isinstance(node.body[0], ast.Pass)
+            if is_pass_only and is_bare_or_broad:
+                hotspots.append(
+                    {
+                        "kind": "swallowed-exception",
+                        "line": node.lineno,
+                        "detail": "broad except ...: pass",
+                    }
+                )
+
+    for idx, line in enumerate(lines, start=1):
+        if TODO_RE.search(line):
+            hotspots.append({"kind": "todo-marker", "line": idx, "detail": line.strip()[:80]})
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            start = node.lineno
+            end = getattr(node, "end_lineno", start)
+            length = end - start + 1
+            nesting = max_ast_nesting(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else 0
+            kind = "class" if isinstance(node, ast.ClassDef) else "func"
+            in_tests = bool(test_corpus) and (node.name in test_corpus)
+            sym = {
+                "name": node.name,
+                "kind": kind,
+                "start": start,
+                "end": end,
+                "lines": length,
+                "nesting": nesting,
+                "mentionedInTests": in_tests,
+            }
+            symbols.append(sym)
+            if length > 120:
+                hotspots.append(
+                    {
+                        "kind": "long-function",
+                        "line": start,
+                        "detail": f"{node.name}() is {length} lines (L{start}-L{end})",
+                    }
+                )
+            if nesting >= 5:
+                hotspots.append(
+                    {
+                        "kind": "deep-nesting",
+                        "line": start,
+                        "detail": f"{node.name}() nesting depth={nesting}",
+                    }
+                )
+
+    blocks = build_blocks_from_symbols(lines, symbols, hotspots, chunk_lines=chunk_lines)
+    untested_funcs = [
+        s["name"]
+        for s in symbols
+        if s["kind"] == "func"
+        and not s["name"].startswith("_")
+        and s["name"] != "main"
+        and not s["mentionedInTests"]
+        and s["lines"] >= 15
+    ]
+    return {
+        "totalLines": total_lines,
+        "symbolCount": len(symbols),
+        "symbols": symbols,
+        "blocks": blocks,
+        "hotspots": sorted(hotspots, key=lambda x: x["line"]),
+        "untestedFunctionsSample": untested_funcs[:20],
+        "untestedFunctionCount": len(untested_funcs),
+    }
+
+
+def analyze_js_script(script_path: Path, test_corpus: str, chunk_lines: int = 500) -> dict[str, Any]:
+    text = script_path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    total_lines = len(lines)
+    hotspots: list[dict[str, Any]] = []
+    starts: list[tuple[str, str, int]] = []
+
+    for idx, line in enumerate(lines, start=1):
+        m = JS_DECL_RE.match(line)
+        if m:
+            name = m.group(1) or m.group(2)
+            kind = "class" if m.group(2) else "func"
+            starts.append((name, kind, idx))
+        if JS_EMPTY_CATCH_RE.search(line):
+            hotspots.append({"kind": "empty-catch", "line": idx, "detail": line.strip()[:80]})
+        if TODO_RE.search(line):
+            hotspots.append({"kind": "todo-marker", "line": idx, "detail": line.strip()[:80]})
+
+    symbols: list[dict[str, Any]] = []
+    for i, (name, kind, start) in enumerate(starts):
+        end = (starts[i + 1][2] - 1) if i + 1 < len(starts) else total_lines
+        length = max(1, end - start + 1)
+        symbols.append(
+            {
+                "name": name,
+                "kind": kind,
+                "start": start,
+                "end": end,
+                "lines": length,
+                "nesting": 0,
+                "mentionedInTests": bool(test_corpus) and (name in test_corpus),
+            }
+        )
+        if length > 140:
+            hotspots.append(
+                {
+                    "kind": "long-function",
+                    "line": start,
+                    "detail": f"{name}() spans ~{length} lines (L{start}-L{end})",
+                }
+            )
+
+    blocks = build_blocks_from_symbols(lines, symbols, hotspots, chunk_lines=chunk_lines)
+    untested = [
+        s["name"]
+        for s in symbols
+        if s["kind"] == "func" and s["name"] != "main" and not s["mentionedInTests"] and s["lines"] >= 15
+    ]
+    return {
+        "totalLines": total_lines,
+        "symbolCount": len(symbols),
+        "symbols": symbols,
+        "blocks": blocks,
+        "hotspots": sorted(hotspots, key=lambda x: x["line"]),
+        "untestedFunctionsSample": untested[:20],
+        "untestedFunctionCount": len(untested),
+    }
+
+
+def build_blocks_from_symbols(
+    lines: list[str],
+    symbols: list[dict[str, Any]],
+    hotspots: list[dict[str, Any]],
+    *,
+    chunk_lines: int = 500,
+) -> list[dict[str, Any]]:
+    """Group consecutive top-level symbols into reviewable blocks without splitting a symbol."""
+    total_lines = len(lines)
+    if total_lines == 0:
+        return []
+
+    if not symbols:
+        blocks: list[dict[str, Any]] = []
+        idx = 1
+        for start in range(1, total_lines + 1, chunk_lines):
+            end = min(total_lines, start + chunk_lines - 1)
+            snippet = "\n".join(lines[start - 1 : end])
+            block_hotspots = [h for h in hotspots if start <= h["line"] <= end]
+            blocks.append(
+                {
+                    "id": f"B{idx}",
+                    "start": start,
+                    "end": end,
+                    "lines": end - start + 1,
+                    "symbols": [],
+                    "hotspotCount": len(block_hotspots),
+                    "hash": sha256_short(snippet.encode("utf-8")),
+                }
+            )
+            idx += 1
+        return blocks
+
+    blocks = []
+    cur_start = 1
+    cur_end = 0
+    cur_syms: list[str] = []
+
+    def emit(b_start: int, b_end: int, b_syms: list[str]) -> None:
+        snippet = "\n".join(lines[b_start - 1 : b_end])
+        b_hot = [h for h in hotspots if b_start <= h["line"] <= b_end]
+        blocks.append(
+            {
+                "id": f"B{len(blocks) + 1}",
+                "start": b_start,
+                "end": b_end,
+                "lines": b_end - b_start + 1,
+                "symbols": b_syms,
+                "hotspotCount": len(b_hot),
+                "hash": sha256_short(snippet.encode("utf-8")),
+            }
+        )
+
+    for sym in symbols:
+        sym_end = sym["end"]
+        proposed_len = sym_end - cur_start + 1
+        if cur_syms and proposed_len > chunk_lines and (cur_end - cur_start + 1) >= int(chunk_lines * 0.45):
+            emit(cur_start, cur_end, cur_syms)
+            cur_start = cur_end + 1
+            cur_syms = []
+        cur_end = max(cur_end, sym_end)
+        cur_syms.append(sym["name"])
+
+    if cur_end < total_lines:
+        cur_end = total_lines
+    if cur_start <= total_lines:
+        emit(cur_start, cur_end, cur_syms)
+
+    return blocks
+
+
+def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict[str, Any]:
+    """Analyze SKILL.md and all references/**/*.md for structure, orphans, broken refs, drift, and conflict pairs."""
+    skill_name = skill_dir.name
+    doc_files: list[Path] = []
+    main_md = skill_dir / "SKILL.md"
+    if main_md.is_file():
+        doc_files.append(main_md)
+    refs_dir = skill_dir / "references"
+    if refs_dir.is_dir():
+        doc_files.extend(sorted(p for p in refs_dir.rglob("*.md") if p.is_file()))
+    agents_dir = skill_dir / "agents"
+    if agents_dir.is_dir():
+        for ag in sorted(agents_dir.iterdir()):
+            if not ag.is_dir():
+                continue
+            ov_md = ag / "SKILL.md"
+            if ov_md.is_file():
+                doc_files.append(ov_md)
+            ov_refs = ag / "references"
+            if ov_refs.is_dir():
+                doc_files.extend(sorted(p for p in ov_refs.rglob("*.md") if p.is_file()))
+
+    # Build code/json corpus for flag drift checks
+    code_corpus_parts: list[str] = []
+    for sub in ("scripts", "references"):
+        d = skill_dir / sub
+        if not d.is_dir():
+            continue
+        for p in d.rglob("*"):
+            if p.is_file() and p.suffix.lower() in {".py", ".mjs", ".js", ".json"} and "__pycache__" not in p.parts:
+                code_corpus_parts.append(p.read_text(encoding="utf-8", errors="replace"))
+    code_corpus = "\n".join(code_corpus_parts)
+
+    docs_info: list[dict[str, Any]] = []
+    referenced_by: dict[str, set[str]] = {}
+    all_broken: list[dict[str, str]] = []
+    suspected_flag_drift: list[dict[str, str]] = []
+
+    for doc in doc_files:
+        rel = doc.relative_to(skill_dir).as_posix()
+        repo_rel = doc.relative_to(repo).as_posix()
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        headings = []
+        in_fence = False
+        for idx, ln in enumerate(lines, start=1):
+            if ln.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            hm = HEADING_RE.match(ln)
+            if hm and len(hm.group(1)) <= 2:
+                headings.append({"line": idx, "level": len(hm.group(1)), "title": hm.group(2)})
+        resolved_refs, broken_refs = extract_doc_references(skill_dir, doc)
+        for target in resolved_refs:
+            referenced_by.setdefault(target, set()).add(rel)
+        for b in broken_refs:
+            all_broken.append({"source": rel, "brokenRef": b})
+
+        if code_corpus:
+            flags = sorted(set(CLI_FLAG_RE.findall(text)))
+            for fl in flags:
+                if fl not in code_corpus and fl not in {"--help", "--version", "--json", "--all", "--only", "--user", "--maintainer", "--verify", "--init-secrets", "--force", "--dry-run", "--flag", "--option", "--example"}:
+                    suspected_flag_drift.append({"doc": rel, "flag": fl})
+
+        docs_info.append(
+            {
+                "path": rel,
+                "repoPath": repo_rel,
+                "lines": len(lines),
+                "estTokens": estimate_tokens(text),
+                "hash": sha256_short(text.encode("utf-8")),
+                "headings": headings[:15],
+                "references": resolved_refs,
+            }
+        )
+
+    # Identify orphan reference files (exclude dynamic site-patterns/)
+    orphans: list[str] = []
+    for info in docs_info:
+        rel = info["path"]
+        if not rel.startswith("references/"):
+            continue
+        if rel.startswith("references/site-patterns/"):
+            info["dynamicLoaded"] = True
+            continue
+        if rel not in referenced_by and not any(rel.startswith(r) for r in referenced_by if r.endswith("/")):
+            orphans.append(rel)
+            info["orphan"] = True
+
+    # Recommend high-value pairs to audit for contradictions / duplication
+    ledger_eval = evaluate_ledger_entries(repo, ledger, skill_name)
+    fresh_keys = {e["key"] for e in ledger_eval["fresh"]}
+    stale_keys = {e["key"] for e in ledger_eval["stale"]}
+
+    pairs: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def add_pair(a_rel: str, b_rel: str, reason: str) -> None:
+        key_tuple = tuple(sorted((a_rel, b_rel)))
+        if key_tuple in seen_pairs or a_rel == b_rel:
+            return
+        seen_pairs.add(key_tuple)
+        a_repo = (skill_dir / a_rel).relative_to(repo).as_posix()
+        b_repo = (skill_dir / b_rel).relative_to(repo).as_posix()
+        pair_key = f"rule-pair:{a_rel}<->{b_rel}"
+        pair_key_spaced = f"rule-pair:{a_rel} <-> {b_rel}"
+        pair_key_rev = f"rule-pair:{b_rel}<->{a_rel}"
+        pair_key_rev_spaced = f"rule-pair:{b_rel} <-> {a_rel}"
+        candidate_keys = {pair_key, pair_key_spaced, pair_key_rev, pair_key_rev_spaced}
+        if candidate_keys & fresh_keys:
+            state = "fresh"
+        elif candidate_keys & stale_keys:
+            state = "stale"
+        else:
+            state = "unreviewed"
+        pairs.append(
+            {
+                "pair": f"{a_rel} <-> {b_rel}",
+                "files": [a_repo, b_repo],
+                "reason": reason,
+                "hash": compute_target_hash(repo, [a_repo, b_repo]),
+                "ledgerState": state,
+            }
+        )
+
+    # Pair 1: Shared SKILL.md <-> each agent override SKILL.md (highest drift risk)
+    for info in docs_info:
+        rel = info["path"]
+        if rel.startswith("agents/") and rel.endswith("/SKILL.md"):
+            if (skill_dir / "SKILL.md").is_file():
+                add_pair("SKILL.md", rel, "shared-vs-agent-override sync")
+
+    # Pair 2: SKILL.md <-> each directly referenced core reference doc (excluding dynamic site-patterns/)
+    main_info = next((d for d in docs_info if d["path"] == "SKILL.md"), None)
+    if main_info:
+        for ref in main_info["references"]:
+            if ref.startswith("references/") and not ref.startswith("references/site-patterns/") and ref.endswith(".md"):
+                add_pair("SKILL.md", ref, "entrypoint-to-reference consistency")
+
+    # Pair 3: Shared reference doc <-> agent override reference counterpart
+    for info in docs_info:
+        rel = info["path"]
+        if rel.startswith("agents/") and "/references/" in rel and "/site-patterns/" not in rel:
+            parts = Path(rel).parts
+            if len(parts) >= 3:
+                base_rel = Path(*parts[2:]).as_posix()
+                if (skill_dir / base_rel).is_file():
+                    add_pair(base_rel, rel, "shared-vs-agent-override sync")
+
+    # Pair 4: Peer reference docs that cross-reference each other
+    ref_docs = [d for d in docs_info if d["path"].startswith("references/") and not d.get("dynamicLoaded")]
+    for info in ref_docs:
+        for ref in info["references"]:
+            if ref.startswith("references/") and not ref.startswith("references/site-patterns/") and ref.endswith(".md"):
+                add_pair(info["path"], ref, "cross-referenced rule pair")
+
+    return {
+        "skill": skill_name,
+        "docCount": len(docs_info),
+        "totalEstTokens": sum(d["estTokens"] for d in docs_info),
+        "docs": docs_info,
+        "orphans": orphans,
+        "brokenReferences": all_broken,
+        "suspectedFlagDrift": suspected_flag_drift,
+        "recommendedPairs": pairs[:16],
+    }
+
+
+def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict[str, Any]:
+    skill_dir = repo / "skills" / skill_name
+    if not skill_dir.is_dir():
+        raise SystemExit(f"ERROR: Skill not found: skills/{skill_name}")
+
+    test_corpus = collect_test_corpus(skill_dir)
+    main_md = skill_dir / "SKILL.md"
+    fm = parse_frontmatter(main_md.read_text(encoding="utf-8", errors="replace")) if main_md.is_file() else {}
+    main_text = main_md.read_text(encoding="utf-8", errors="replace") if main_md.is_file() else ""
+
+    scripts_info: list[dict[str, Any]] = []
+    scripts_dir = skill_dir / "scripts"
+    if scripts_dir.is_dir():
+        for p in sorted(scripts_dir.iterdir()):
+            if not p.is_file() or is_test_script(p) or p.suffix.lower() not in {".py", ".mjs", ".js"}:
+                continue
+            analysis = (
+                analyze_python_script(p, test_corpus)
+                if p.suffix.lower() == ".py"
+                else analyze_js_script(p, test_corpus)
+            )
+            scripts_info.append(
+                {
+                    "path": p.relative_to(skill_dir).as_posix(),
+                    "repoPath": p.relative_to(repo).as_posix(),
+                    "lines": analysis["totalLines"],
+                    "blocks": len(analysis["blocks"]),
+                    "hotspots": len(analysis["hotspots"]),
+                    "untestedFunctions": analysis.get("untestedFunctionCount", 0),
+                }
+            )
+
+    rules_summary = build_rules_map(repo, skill_dir, ledger)
+    ledger_state = evaluate_ledger_entries(repo, ledger, skill_name)
+
+    l1_warnings: list[str] = []
+    if len(main_text.splitlines()) > 180:
+        l1_warnings.append(
+            f"SKILL.md is {len(main_text.splitlines())} lines (~{estimate_tokens(main_text)} tokens); check D6 for offloading to references/"
+        )
+    for b in rules_summary["brokenReferences"]:
+        l1_warnings.append(f"Broken reference in {b['source']}: {b['brokenRef']}")
+    for o in rules_summary["orphans"]:
+        l1_warnings.append(f"Orphan reference doc (unreferenced by SKILL.md/docs): {o}")
+    for d in rules_summary["suspectedFlagDrift"][:5]:
+        l1_warnings.append(f"CLI flag {d['flag']} in {d['doc']} not found in scripts/json (verify D1)")
+
+    return {
+        "skill": skill_name,
+        "description": fm.get("description", ""),
+        "skillMdLines": len(main_text.splitlines()),
+        "skillMdEstTokens": estimate_tokens(main_text),
+        "scripts": scripts_info,
+        "totalScriptLines": sum(s["lines"] for s in scripts_info),
+        "rulesDocCount": rules_summary["docCount"],
+        "rulesTotalEstTokens": rules_summary["totalEstTokens"],
+        "recommendedRulePairs": [p["pair"] for p in rules_summary["recommendedPairs"][:6]],
+        "l1Warnings": l1_warnings,
+        "ledger": ledger_state,
+    }
+
+
+def cmd_overview(repo: Path, ledger: dict[str, Any], as_json: bool) -> int:
+    skills_root = repo / "skills"
+    rows: list[dict[str, Any]] = []
+    for sub in sorted(skills_root.iterdir()):
+        if not sub.is_dir() or sub.name.startswith("."):
+            continue
+        m = build_skill_map(repo, sub.name, ledger)
+        rows.append(
+            {
+                "skill": sub.name,
+                "scripts": len(m["scripts"]),
+                "scriptLines": m["totalScriptLines"],
+                "ruleDocs": m["rulesDocCount"],
+                "ruleTokens": m["rulesTotalEstTokens"],
+                "l1Warnings": len(m["l1Warnings"]),
+                "freshAudits": len(m["ledger"]["fresh"]),
+                "staleAudits": len(m["ledger"]["stale"]),
+                "openDeferred": len(m["ledger"]["openDeferred"]),
+            }
+        )
+
+    if as_json:
+        print(json.dumps({"repo": str(repo), "skills": rows}, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"Skill Auditor Overview ({repo})")
+    print(f"{'Skill':<26} {'Scripts(L)':<14} {'Rules(Tok)':<14} {'L1Warn':<8} {'Fresh/Stale/Def'}")
+    print("-" * 82)
+    for r in rows:
+        scripts_col = f"{r['scripts']}({r['scriptLines']})"
+        rules_col = f"{r['ruleDocs']}(~{r['ruleTokens']})"
+        print(
+            f"{r['skill']:<26} {scripts_col:<14} "
+            f"{rules_col:<14} {r['l1Warnings']:<8} "
+            f"{r['freshAudits']}/{r['staleAudits']}/{r['openDeferred']}"
+        )
+    return 0
+
+
+def cmd_map(repo: Path, skill_name: str, ledger: dict[str, Any], as_json: bool) -> int:
+    m = build_skill_map(repo, skill_name, ledger)
+    if as_json:
+        print(json.dumps(m, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"=== Skill Map: {m['skill']} ===")
+    print(f"SKILL.md: {m['skillMdLines']} lines (~{m['skillMdEstTokens']} tokens)")
+    print(f"Rules:    {m['rulesDocCount']} doc(s), ~{m['rulesTotalEstTokens']} tokens total")
+    print(f"Scripts:  {len(m['scripts'])} production script(s), {m['totalScriptLines']} lines total")
+
+    if m["scripts"]:
+        print("\nScripts (use `outline` on large files):")
+        for s in m["scripts"]:
+            print(
+                f"  - {s['path']:<40} {s['lines']:>5} lines | {s['blocks']} block(s) | "
+                f"{s['hotspots']} hotspot(s) | {s['untestedFunctions']} untested fn"
+            )
+
+    if m["recommendedRulePairs"]:
+        print("\nTop rule pairs to audit for contradictions:")
+        for pair in m["recommendedRulePairs"]:
+            print(f"  - {pair}")
+
+    print(f"\nL1 Static Alerts ({len(m['l1Warnings'])}):")
+    if m["l1Warnings"]:
+        for w in m["l1Warnings"]:
+            print(f"  WARN  {w}")
+    else:
+        print("  None (no broken links, orphan rules, or obvious flag drift).")
+
+    led = m["ledger"]
+    print(
+        f"\nLedger: {len(led['fresh'])} fresh, {len(led['stale'])} stale (changed since audit), "
+        f"{len(led['openDeferred'])} open deferred"
+    )
+    for item in led["stale"]:
+        print(f"  STALE    [{item['kind']}] {item['target']} (audited {item['auditedAt']})")
+    for d in led["openDeferred"]:
+        print(f"  DEFERRED [{d.get('id')}] {d.get('severity', 'P1')} {d.get('target')}: {d.get('summary')}")
+    return 0
+
+
+def cmd_outline(
+    repo: Path, skill_name: str, script_rel: str, chunk_lines: int, ledger: dict[str, Any], as_json: bool
+) -> int:
+    skill_dir = repo / "skills" / skill_name
+    script_path = skill_dir / script_rel
+    if not script_path.is_file():
+        raise SystemExit(f"ERROR: Script not found: skills/{skill_name}/{script_rel}")
+
+    test_corpus = collect_test_corpus(skill_dir)
+    analysis = (
+        analyze_python_script(script_path, test_corpus, chunk_lines=chunk_lines)
+        if script_path.suffix.lower() == ".py"
+        else analyze_js_script(script_path, test_corpus, chunk_lines=chunk_lines)
+    )
+
+    repo_rel = script_path.relative_to(repo).as_posix()
+    ledger_eval = evaluate_ledger_entries(repo, ledger, skill_name)
+    fresh_hashes = {e["target"]: e["recordedHash"] for e in ledger_eval["fresh"] if e["kind"] == "script-block"}
+    stale_targets = {e["target"] for e in ledger_eval["stale"] if e["kind"] == "script-block"}
+
+    for b in analysis["blocks"]:
+        target_id = f"{script_rel}:{b['id']}"
+        block_target_hash = compute_target_hash(repo, [repo_rel], f"{b['start']}-{b['end']}")
+        b["targetHash"] = block_target_hash
+        if fresh_hashes.get(target_id) in {b["hash"], block_target_hash}:
+            b["ledgerState"] = "fresh"
+        elif target_id in stale_targets or target_id in fresh_hashes:
+            b["ledgerState"] = "stale"
+        else:
+            b["ledgerState"] = "unreviewed"
+
+    payload = {
+        "skill": skill_name,
+        "script": script_rel,
+        "repoPath": repo_rel,
+        **analysis,
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(
+        f"=== Script Outline: skills/{skill_name}/{script_rel} "
+        f"({analysis['totalLines']} lines, {len(analysis['blocks'])} blocks, {len(analysis['hotspots'])} hotspots) ==="
+    )
+    for b in analysis["blocks"]:
+        syms = ", ".join(b["symbols"][:5]) + (f" (+{len(b['symbols']) - 5})" if len(b["symbols"]) > 5 else "")
+        print(
+            f"  {b['id']:<4} L{b['start']:<5}-L{b['end']:<5} ({b['lines']:>4}L) "
+            f"hotspots={b['hotspotCount']:<2} [{b['ledgerState']:<10}] hash={b['hash']} | {syms}"
+        )
+    if analysis["hotspots"]:
+        print(f"\nHotspots ({len(analysis['hotspots'])}):")
+        for h in analysis["hotspots"][:25]:
+            print(f"  L{h['line']:<5} [{h['kind']}] {h['detail']}")
+        if len(analysis["hotspots"]) > 25:
+            print(f"  ... ({len(analysis['hotspots']) - 25} more; use --json for full list)")
+    if analysis.get("untestedFunctionsSample"):
+        print(
+            f"\nFunctions not mentioned in tests ({analysis['untestedFunctionCount']}): "
+            + ", ".join(analysis["untestedFunctionsSample"][:12])
+        )
+    return 0
+
+
+def cmd_rules_map(repo: Path, skill_name: str, ledger: dict[str, Any], as_json: bool) -> int:
+    skill_dir = repo / "skills" / skill_name
+    if not skill_dir.is_dir():
+        raise SystemExit(f"ERROR: Skill not found: skills/{skill_name}")
+    rmap = build_rules_map(repo, skill_dir, ledger)
+    if as_json:
+        print(json.dumps(rmap, ensure_ascii=False, indent=2))
+        return 0
+
+    print(
+        f"=== Rules Map: {skill_name} ({rmap['docCount']} docs, ~{rmap['totalEstTokens']} tokens) ==="
+    )
+    for d in rmap["docs"]:
+        tag = " [ORPHAN]" if d.get("orphan") else (" [dynamic]" if d.get("dynamicLoaded") else "")
+        print(f"  - {d['path']:<48} {d['lines']:>4}L (~{d['estTokens']:>4} tok) hash={d['hash']}{tag}")
+        for h in d["headings"][:6]:
+            indent = "    " + ("  " * (h["level"] - 1))
+            print(f"{indent}L{h['line']}: {h['title']}")
+    if rmap["brokenReferences"]:
+        print("\nBroken References:")
+        for b in rmap["brokenReferences"]:
+            print(f"  FAIL  {b['source']} -> {b['brokenRef']}")
+    if rmap["suspectedFlagDrift"]:
+        print("\nSuspected CLI Flag Drift (in docs, not found in scripts/json):")
+        for item in rmap["suspectedFlagDrift"]:
+            print(f"  WARN  {item['doc']}: {item['flag']}")
+    if rmap["recommendedPairs"]:
+        print("\nRecommended Rule Pairs (check for contradictions / duplication):")
+        for p in rmap["recommendedPairs"]:
+            print(f"  - {p['pair']} [{p['ledgerState']}] ({p['reason']})")
+    return 0
+
+
+def validate_public_note(note: str) -> None:
+    for label, pat in LEDGER_FORBIDDEN_PATTERNS:
+        if pat.search(note):
+            raise SystemExit(
+                f"ERROR: Ledger note blocked for public repo safety ({label}). Keep notes strictly technical."
+            )
+
+
+def cmd_ledger_show(repo: Path, ledger: dict[str, Any], skill_name: str | None, as_json: bool) -> int:
+    skills = [skill_name] if skill_name else sorted(ledger.get("skills", {}).keys())
+    out = {s: evaluate_ledger_entries(repo, ledger, s) for s in skills}
+    if as_json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    if not skills:
+        print("Audit ledger is currently empty.")
+        return 0
+    for s in skills:
+        st = out[s]
+        print(
+            f"=== {s}: {len(st['fresh'])} fresh, {len(st['stale'])} stale, "
+            f"{len(st['openDeferred'])} open deferred ==="
+        )
+        for e in st["fresh"]:
+            print(f"  FRESH    [{e['kind']}] {e['target']} ({e['status']}, {e['auditedAt']}) {e['note']}")
+        for e in st["stale"]:
+            print(f"  STALE    [{e['kind']}] {e['target']} ({e['status']}, {e['auditedAt']}) {e['note']}")
+        for d in st["openDeferred"]:
+            print(f"  DEFERRED [{d.get('id')}] {d.get('severity', 'P1')} {d.get('target')}: {d.get('summary')}")
+    return 0
+
+
+def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -> int:
+    validate_public_note(args.note or "")
+    validate_public_note(args.target or "")
+    ledger = load_ledger(ledger_path)
+    skill_bucket = ledger.setdefault("skills", {}).setdefault(args.skill, {"entries": {}, "deferred": []})
+
+    files = [f.strip().replace("\\", "/") for f in (args.files or "").split(",") if f.strip()]
+    digest = compute_target_hash(repo, files, args.lines) if files else ""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    if args.status == "deferred":
+        deferred_list = skill_bucket.setdefault("deferred", [])
+        item_id = args.deferred_id or f"D-{len(deferred_list) + 1}"
+        deferred_list.append(
+            {
+                "id": item_id,
+                "severity": args.severity,
+                "target": args.target,
+                "files": files,
+                "lines": args.lines,
+                "summary": args.note or "deferred finding",
+                "recordedAt": now,
+                "status": "open",
+            }
+        )
+        save_ledger(ledger_path, ledger)
+        print(f"Recorded deferred item {item_id} for {args.skill}.")
+        return 0
+
+    entry_key = f"{args.kind}:{args.target}"
+    skill_bucket.setdefault("entries", {})[entry_key] = {
+        "kind": args.kind,
+        "target": args.target,
+        "status": args.status,
+        "files": files,
+        "lines": args.lines,
+        "hash": digest,
+        "auditedAt": now,
+        "note": args.note or "",
+    }
+    save_ledger(ledger_path, ledger)
+    print(f"Recorded [{entry_key}] for {args.skill} (status={args.status}, hash={digest or 'none'}).")
+    return 0
+
+
+def cmd_ledger_resolve(ledger_path: Path, skill_name: str, item_id: str) -> int:
+    ledger = load_ledger(ledger_path)
+    deferred = ledger.get("skills", {}).get(skill_name, {}).get("deferred", [])
+    found = False
+    for d in deferred:
+        if d.get("id") == item_id:
+            d["status"] = "resolved"
+            d["resolvedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            found = True
+            break
+    if not found:
+        raise SystemExit(f"ERROR: Deferred item '{item_id}' not found under skill '{skill_name}'.")
+    save_ledger(ledger_path, ledger)
+    print(f"Marked deferred item {item_id} under {skill_name} as resolved.")
+    return 0
+
+
+def main() -> int:
+    configure_utf8_output()
+    parser = argparse.ArgumentParser(
+        description="Zero-token sliced skill auditor helper (map, AST outline, rules-map, hash ledger)"
+    )
+    parser.add_argument("--repo", help="Path to agent-skills repository")
+    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH, help="Path to audit ledger JSON")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ov = sub.add_parser("overview", help="Overview of all skills, sizes, L1 warnings, and audit coverage")
+    p_ov.add_argument("--json", action="store_true")
+
+    p_map = sub.add_parser("map", help="Zero-token map, L1 check, and ledger state for one skill")
+    p_map.add_argument("skill", help="Skill folder name under skills/")
+    p_map.add_argument("--json", action="store_true")
+
+    p_out = sub.add_parser("outline", help="Slice a script into reviewable AST blocks + hotspot radar")
+    p_out.add_argument("skill", help="Skill folder name")
+    p_out.add_argument("script", help="Script path relative to skill dir (e.g., scripts/prepare_amazon_analysis.py)")
+    p_out.add_argument("--chunk-lines", type=int, default=500, help="Target lines per block (default: 500)")
+    p_out.add_argument("--json", action="store_true")
+
+    p_rm = sub.add_parser("rules-map", help="Map Markdown rules, detect orphans/broken links, recommend conflict pairs")
+    p_rm.add_argument("skill", help="Skill folder name")
+    p_rm.add_argument("--json", action="store_true")
+
+    p_led = sub.add_parser("ledger", help="View or update the hash-tracked audit ledger")
+    led_sub = p_led.add_subparsers(dest="ledger_cmd", required=True)
+
+    p_ls = led_sub.add_parser("show", help="Show ledger entries with live fresh/stale evaluation")
+    p_ls.add_argument("skill", nargs="?")
+    p_ls.add_argument("--json", action="store_true")
+
+    p_lr = led_sub.add_parser("record", help="Record an audited lens/block/rule/pair or deferred finding")
+    p_lr.add_argument("--skill", required=True)
+    p_lr.add_argument("--kind", choices=["lens", "script-block", "rule-file", "rule-pair"], required=True)
+    p_lr.add_argument("--target", required=True, help="Target ID, e.g., D2, scripts/foo.py:B1, SKILL.md<->references/a.md")
+    p_lr.add_argument("--status", choices=["clean", "fixed", "deferred"], required=True)
+    p_lr.add_argument("--files", help="Comma-separated repo-relative file paths for hash tracking")
+    p_lr.add_argument("--lines", help="Optional line range like 1-480 (when tracking a single script block)")
+    p_lr.add_argument("--severity", choices=["P0", "P1"], default="P1")
+    p_lr.add_argument("--deferred-id", help="Optional custom deferred ID")
+    p_lr.add_argument("--note", default="", help="Brief strictly technical note (no private data)")
+
+    p_lres = led_sub.add_parser("resolve", help="Mark a deferred item as resolved")
+    p_lres.add_argument("--skill", required=True)
+    p_lres.add_argument("--id", required=True)
+
+    args = parser.parse_args()
+    repo = resolve_repo_dir(args.repo)
+    ledger = load_ledger(args.ledger)
+
+    if args.command == "overview":
+        return cmd_overview(repo, ledger, as_json=args.json)
+    if args.command == "map":
+        return cmd_map(repo, args.skill, ledger, as_json=args.json)
+    if args.command == "outline":
+        return cmd_outline(repo, args.skill, args.script, args.chunk_lines, ledger, as_json=args.json)
+    if args.command == "rules-map":
+        return cmd_rules_map(repo, args.skill, ledger, as_json=args.json)
+    if args.command == "ledger":
+        if args.ledger_cmd == "show":
+            return cmd_ledger_show(repo, ledger, args.skill, as_json=args.json)
+        if args.ledger_cmd == "record":
+            return cmd_ledger_record(repo, args.ledger, args)
+        if args.ledger_cmd == "resolve":
+            return cmd_ledger_resolve(args.ledger, args.skill, args.id)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

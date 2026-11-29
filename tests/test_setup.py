@@ -379,6 +379,35 @@ class SetupAntigravityMountTests(unittest.TestCase):
         payload2 = json.loads(buf2.getvalue())
         self.assertEqual(payload2["claude"], {"installed": True, "mountedCount": 2, "totalSkills": 2})
 
+    def test_maintainer_only_skills_excluded_by_default(self) -> None:
+        for maint_name in ("sync-skills", "skill-auditor"):
+            d = self.fake_skills_dir / maint_name
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(
+                f"---\nname: {maint_name}\ndescription: Maintainer skill.\n---\n",
+                encoding="utf-8",
+            )
+
+        all_skills = self.setup.discover_skills()
+        consumer_selected, consumer_excluded = self.setup.select_skills(
+            all_skills, maintainer_mode=False, only_arg=None
+        )
+        self.assertNotIn("sync-skills", [s["name"] for s in consumer_selected])
+        self.assertNotIn("skill-auditor", [s["name"] for s in consumer_selected])
+        self.assertCountEqual(consumer_excluded, ["sync-skills", "skill-auditor"])
+
+        maint_selected, maint_excluded = self.setup.select_skills(
+            all_skills, maintainer_mode=True, only_arg=None
+        )
+        self.assertIn("sync-skills", [s["name"] for s in maint_selected])
+        self.assertIn("skill-auditor", [s["name"] for s in maint_selected])
+        self.assertEqual(maint_excluded, [])
+
+        only_selected, _ = self.setup.select_skills(
+            all_skills, maintainer_mode=False, only_arg="skill-auditor"
+        )
+        self.assertEqual([s["name"] for s in only_selected], ["skill-auditor"])
+
 
 if __name__ == "__main__":
     unittest.main()

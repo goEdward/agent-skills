@@ -1,0 +1,7 @@
+interface:
+  display_name: "Skill Auditor"
+  short_description: "省额度切片式 Skill 巡检与定向修复（仅手动触发）"
+  default_prompt: "Use $skill-auditor to run a zero-token map/outline/rules-map first, then let me choose the exact audit slice and budget tier before reviewing."
+
+policy:
+  allow_implicit_invocation: false
