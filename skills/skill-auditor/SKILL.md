@@ -32,7 +32,7 @@ metadata:
 
 优先用 Python 3 运行本目录脚本 `scripts/auditor.py`（macOS/Linux 用 `python3`，Windows 用 `py -3` 或 `python`）：
 
-- **用户未指定目标 Skill**：先运行全库总览，展示各 Skill 体积、L1 静态告警与账本覆盖率，请用户挑 1 个 Skill：
+- **用户未指定目标 Skill**：先运行全库总览（含触发模式 `manual`/`auto`、体积、L1 告警、跨 Skill 触发词撞车预警与账本覆盖率），请用户挑 1 个 Skill：
   ```bash
   python3 skills/skill-auditor/scripts/auditor.py overview
   ```
@@ -44,7 +44,7 @@ metadata:
   ```bash
   python3 skills/skill-auditor/scripts/auditor.py outline <skill> scripts/<example_script.py>
   ```
-- **若该 Skill 含多份规则文件（≥2 份）或用户关注提示词/规则**：拉取规则标题树、估算 Token、孤儿/死链与推荐两两冲突对：
+- **若该 Skill 含多份规则文件（≥2 份）或用户关注提示词/规则**：拉取规则标题树、估算 Token、指令明确度（强/弱约束词占比 `dir=` 与 `[vague?]`）、孤儿/死链与推荐两两冲突对：
   ```bash
   python3 skills/skill-auditor/scripts/auditor.py rules-map <skill>
   ```
@@ -77,6 +77,7 @@ metadata:
 | `#1` | `P0` / `P1` | `path:L12-L34` | 具体场景下如何报错/失真/冲突 | 精准改动点（含四端联动） |
 
 - 若本次切片未发现任何 P0/P1 问题，直接明确结论「本切片通过，无 P0/P1 缺陷」，绝不凑数。
+- 若发现看似非常规但属于刻意设计的写法（如兼容兜底、核心红线复述），单列 1～2 行「确认保留（No-Op）」说明不动刀的理由，防止过度修改。
 - 询问用户：**要修复哪些编号？其余是否记为延后待办（`deferred`）？**
 
 ### Step 4：点名最小修复 + 测试验证 + 哈希账本存档

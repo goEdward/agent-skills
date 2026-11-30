@@ -14,6 +14,8 @@
 
 **证据硬门槛**：无法给出 `精确文件:行号` + `具体触发条件与后果` + `最小修复方案` 的猜测，一律不输出。
 
+**刻意不改动裁决（Intentional No-Op）**：审查时若遇到看似反常规、但明确属于设计意图的写法（例如：对话引导型 Skill 刻意使用温和语气、跨系统兼容兜底分支、或核心安全红线为了抗遗忘而保留的简短复述），**禁止机械套模板强行改写**；在报告末尾以 1～2 行列出「确认保留（No-Op）：位置 + 保留理由」，防止“修出新 Bug”。
+
 ---
 
 ## 2. 六大通用审查方向（Lenses `D1`–`D6`）
@@ -40,9 +42,10 @@
 ### `D5` 核心逻辑（Core Algorithm / Domain Rules）
 - **严禁通篇泛查**：只针对用户指定的 1 个子模块或 1 条业务规则（如广告否定词判定、字节预算裁剪、标题去重、浏览器 Profile 选择）逐行核对边界条件、排序稳定性、四舍五入/除零与单测覆盖。
 
-### `D6` 触发与瘦身（Triggering & Token Hygiene）
-- `SKILL.md` frontmatter 的 `description` 触发条件是否清晰、无歧义；手动专用 Skill 是否明确禁止隐式触发；跨 Skill 之间是否存在触发词撞车。
-- `SKILL.md` 是否过于臃肿（如 >180 行）：能否将低频细节、长模板、静态对照表下沉到 `references/`，且不丢失主流程关键约束。
+### `D6` 触发与瘦身（Triggering, Novelty & Token Hygiene）
+- **触发边界与跨 Skill 撞车（Action-at-a-Distance）**：结合 `auditor.py overview` 输出的 `Cross-Skill Trigger Overlaps`，核查 `description` 是否存在隐式抢触发风险（尤其是 `HIGH` 的 `auto/auto` 与 `MEDIUM` 的 `manual/auto` 重叠）；手动专用 Skill 是否同时在 `description` 与 `agents/openai.yaml` 禁止隐式触发。
+- **新颖度（Novelty / 废话常识剔除）**：检查规则文件是否存在大段仅复述通用编程/写作常识（模型原本就知道、无本项目专有约束或流程）的低信息密度段落，白白消耗上下文 Token。
+- **指令明确度与体积瘦身**：结合 `rules-map` 的 `dir=`（强/弱指令词占比，`[vague?]`）与 `[code=XX%]` 提示，排查 `SKILL.md` 过长（>180 行）或内嵌大段模板代码是否可下沉到 `references/` / `scripts/`。
 
 ---
 
@@ -64,7 +67,8 @@
 2. **孤儿规则 / 死链（Orphan / Broken Ref）**：`references/` 下的文档未被 `SKILL.md` 或任何主流程引用（动态按需目录如 `site-patterns/` 除外），导致模型永远不会加载；或相对路径/文件名拼写错误。
 3. **文实脱节（Doc-Code Drift）**：规则文档里引用的脚本名、CLI 参数、JSON 字段、校验规则与实际脚本实现不符。
 4. **缺冲突优先级（Missing Precedence）**：两条硬约束可能同时触发时（如“必须保留某关键词” vs “严禁超过最大字符/字节数”），文档未声明谁让步，导致模型执行结果随机波动。
-5. **跨文件重复稀释（Redundant Duplication）**：大段完全相同的硬约束在 2～3 个文档中重复粘贴，既白烧上下文 Token，又容易在未来只改一处引发漂移（建议改为单一事实源 Single Source of Truth + 短引用）。
+5. **跨文件重复稀释与低新颖度冗余（Redundancy & Low Novelty）**：大段完全相同的约束在 2～3 个文档中重复粘贴（易在未来只改一处引发漂移），或大段复述模型本就知道的通用常识，白烧上下文 Token 并稀释真正红线的注意力（除关键安全红线的简短兜底提醒外，建议收敛为单一事实源 Single Source of Truth + 短引用）。
+6. **约束含糊（Low Directive Specificity）**：核心硬规则却大量使用“可以/建议/尽量/`may`/`consider`”等弱建议措辞（`rules-map` 标出 `[vague?]`），导致模型执行稳定性差。
 
 ---
 

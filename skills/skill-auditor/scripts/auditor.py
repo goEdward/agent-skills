@@ -42,6 +42,47 @@ LEDGER_FORBIDDEN_PATTERNS = [
 
 EXAMPLE_PATH_MARKERS = ("<", ">", "*", "foo", "bar", "example", "demo", "...")
 
+# Bilingual directive specificity markers (inspired by agent-ecosystem/skill-validator)
+STRONG_DIRECTIVE_EN_RE = re.compile(
+    r"\b(?:must(?:\s+not)?|never|always|strictly|required|forbidden|prohibited|do\s+not|don't|hard\s+stop|critical)\b",
+    re.IGNORECASE,
+)
+STRONG_DIRECTIVE_ZH_RE = re.compile(r"(?:必须|严禁|禁止|不得|绝不|务必|硬性|一律|强制|不可|不要)")
+WEAK_ADVISORY_EN_RE = re.compile(
+    r"\b(?:may|might|could|consider|optional(?:ly)?|recommended|suggested|prefer|try\s+to|if\s+possible)\b",
+    re.IGNORECASE,
+)
+WEAK_ADVISORY_ZH_RE = re.compile(r"(?:可以|建议|可选|尽量|酌情|推荐|一般|通常|按需)")
+
+MANUAL_ONLY_DESC_RE = re.compile(
+    r"(?:manually\s+selected\s+only|use\s+only\s+when\s+the\s+user\s+explicitly|never\s+invoke\s+implicitly|"
+    r"do\s+not\s+invoke\s+implicitly|仅在用户明确调用|仅手动触发)",
+    re.IGNORECASE,
+)
+NEGATIVE_TRIGGER_CLAUSE_RE = re.compile(
+    r"(?:do\s+not\s+invoke|never\s+invoke|纯离线处理不自动触发|不自动触发)",
+    re.IGNORECASE,
+)
+SLASH_DOLLAR_CMD_RE = re.compile(r"[/$][a-z0-9][a-z0-9_-]*", re.IGNORECASE)
+EN_TERM_RE = re.compile(r"[a-z][a-z0-9-]{2,}", re.IGNORECASE)
+ZH_SEGMENT_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+ZH_PARTICLE_SPLIT_RE = re.compile(r"[的和与或时在为对等将把被仅只也不及并]")
+
+TRIGGER_STOP_EN = {
+    "the", "and", "for", "with", "when", "use", "only", "user", "asks", "ask",
+    "explicitly", "invokes", "invoke", "selects", "select", "names", "manually",
+    "selected", "skill", "skills", "from", "that", "this", "into", "file", "files",
+    "data", "including", "strict", "control", "first", "run", "multi", "new", "via",
+    "more", "less", "also", "other", "specified", "through", "local", "all", "any",
+    "not", "never", "always", "based", "using", "tool", "tools", "mode", "modes",
+    "trigger", "check", "checks", "checking", "rules", "rule",
+}
+TRIGGER_STOP_ZH = {
+    "用户", "明确", "调用", "要求", "执行", "支持", "生成", "处理", "使用", "相关",
+    "模式", "低频", "完整", "规则", "需要", "直接", "选择", "自动", "触发", "手动",
+    "检查", "文件", "内容", "操作",
+}
+
 
 def configure_utf8_output() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -68,6 +109,144 @@ def estimate_tokens(text: str) -> int:
     cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
     other = len(text) - cjk
     return max(1, int(cjk * 0.75 + other / 3.8))
+
+
+def detect_manual_only(skill_dir: Path, description: str) -> bool:
+    """Detect whether a skill is guarded against implicit auto-triggering."""
+    openai_yaml = skill_dir / "agents" / "openai.yaml"
+    if openai_yaml.is_file():
+        ytext = openai_yaml.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"allow_implicit_invocation\s*:\s*false\b", ytext, re.IGNORECASE):
+            return True
+    manifest_path = skill_dir / "skill.manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8", errors="replace"))
+            if manifest.get("manualInvocationOnly") is True:
+                return True
+        except (OSError, json.JSONDecodeError):
+            pass
+    return bool(MANUAL_ONLY_DESC_RE.search(description or ""))
+
+
+def extract_trigger_terms(description: str) -> set[str]:
+    """Extract normalized bilingual trigger keywords from a skill description, excluding anti-trigger clauses."""
+    if not description:
+        return set()
+    kept_clauses: list[str] = []
+    for clause in re.split(r"[.。;；\n]+", description):
+        c = clause.strip()
+        if not c or NEGATIVE_TRIGGER_CLAUSE_RE.search(c):
+            continue
+        kept_clauses.append(c)
+    cleaned = SLASH_DOLLAR_CMD_RE.sub(" ", " ".join(kept_clauses))
+
+    terms: set[str] = set()
+    for raw in EN_TERM_RE.findall(cleaned.lower()):
+        parts = [p for p in raw.split("-") if len(p) >= 3]
+        for tok in ([raw] if "-" in raw else []) + parts:
+            if tok not in TRIGGER_STOP_EN and not tok.isdigit():
+                terms.add(tok)
+    for seg in ZH_SEGMENT_RE.findall(cleaned):
+        for chunk in ZH_PARTICLE_SPLIT_RE.split(seg):
+            chunk = chunk.strip()
+            if len(chunk) < 2:
+                continue
+            if len(chunk) <= 4:
+                if chunk not in TRIGGER_STOP_ZH:
+                    terms.add(chunk)
+            else:
+                for i in range(0, len(chunk) - 1):
+                    bg = chunk[i : i + 2]
+                    if bg not in TRIGGER_STOP_ZH:
+                        terms.add(bg)
+    return terms
+
+
+def detect_trigger_overlaps(skill_maps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Detect cross-skill description overlap (action-at-a-distance / trigger hijacking risk)."""
+    term_sets = {m["skill"]: extract_trigger_terms(m.get("description", "")) for m in skill_maps}
+    manual_flags = {m["skill"]: bool(m.get("manualOnly", False)) for m in skill_maps}
+    names = [m["skill"] for m in skill_maps]
+    overlaps: list[dict[str, Any]] = []
+
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            ta, tb = term_sets[a], term_sets[b]
+            if not ta or not tb:
+                continue
+            shared = sorted(ta & tb)
+            union_len = len(ta | tb)
+            jaccard = round(len(shared) / union_len, 2) if union_len else 0.0
+            if len(shared) < 3 and not (len(shared) >= 2 and jaccard >= 0.15):
+                continue
+            ma, mb = manual_flags[a], manual_flags[b]
+            if not ma and not mb:
+                risk = "high"
+            elif ma and mb:
+                risk = "low-manual"
+            else:
+                risk = "medium"
+            overlaps.append(
+                {
+                    "pair": f"{a} <-> {b}",
+                    "skills": [a, b],
+                    "modes": [
+                        "manual" if ma else "auto",
+                        "manual" if mb else "auto",
+                    ],
+                    "risk": risk,
+                    "jaccard": jaccard,
+                    "sharedTerms": shared[:10],
+                    "sharedCount": len(shared),
+                }
+            )
+
+    risk_order = {"high": 0, "medium": 1, "low-manual": 2}
+    overlaps.sort(key=lambda x: (risk_order.get(x["risk"], 9), -x["sharedCount"], -x["jaccard"]))
+    return overlaps
+
+
+def analyze_rule_specificity(text: str) -> dict[str, Any]:
+    """Compute bilingual directive specificity (strong vs weak wording) and fenced-code ratio."""
+    lines = text.splitlines()
+    start_idx = 0
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                start_idx = idx + 1
+                break
+    body_lines = lines[start_idx:]
+    total_body = max(1, len(body_lines))
+    in_fence = False
+    code_lines = 0
+    prose_lines: list[str] = []
+
+    for ln in body_lines:
+        if ln.strip().startswith("```"):
+            in_fence = not in_fence
+            code_lines += 1
+            continue
+        if in_fence:
+            code_lines += 1
+        else:
+            prose_lines.append(ln)
+
+    prose = "\n".join(prose_lines)
+    strong = len(STRONG_DIRECTIVE_EN_RE.findall(prose)) + len(STRONG_DIRECTIVE_ZH_RE.findall(prose))
+    weak = len(WEAK_ADVISORY_EN_RE.findall(prose)) + len(WEAK_ADVISORY_ZH_RE.findall(prose))
+    total_markers = strong + weak
+    specificity = round(strong / total_markers, 2) if total_markers > 0 else None
+    code_ratio = round(code_lines / total_body, 2)
+    vague_signal = bool(total_markers >= 6 and specificity is not None and specificity < 0.45)
+    return {
+        "strongMarkers": strong,
+        "weakMarkers": weak,
+        "directiveSpecificity": specificity,
+        "codeRatio": code_ratio,
+        "vagueSignal": vague_signal,
+    }
 
 
 def sha256_short(data: bytes) -> str:
@@ -564,6 +743,7 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
                 if fl not in code_corpus and fl not in {"--help", "--version", "--json", "--all", "--only", "--user", "--maintainer", "--verify", "--init-secrets", "--force", "--dry-run", "--flag", "--option", "--example"}:
                     suspected_flag_drift.append({"doc": rel, "flag": fl})
 
+        spec = analyze_rule_specificity(text)
         docs_info.append(
             {
                 "path": rel,
@@ -573,6 +753,7 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
                 "hash": sha256_short(text.encode("utf-8")),
                 "headings": headings[:15],
                 "references": resolved_refs,
+                **spec,
             }
         )
 
@@ -718,6 +899,7 @@ def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict
     return {
         "skill": skill_name,
         "description": fm.get("description", ""),
+        "manualOnly": detect_manual_only(skill_dir, fm.get("description", "")),
         "skillMdLines": len(main_text.splitlines()),
         "skillMdEstTokens": estimate_tokens(main_text),
         "scripts": scripts_info,
@@ -732,14 +914,17 @@ def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict
 
 def cmd_overview(repo: Path, ledger: dict[str, Any], as_json: bool) -> int:
     skills_root = repo / "skills"
+    skill_maps: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
     for sub in sorted(skills_root.iterdir()):
         if not sub.is_dir() or sub.name.startswith("."):
             continue
         m = build_skill_map(repo, sub.name, ledger)
+        skill_maps.append(m)
         rows.append(
             {
                 "skill": sub.name,
+                "triggerMode": "manual" if m["manualOnly"] else "auto",
                 "scripts": len(m["scripts"]),
                 "scriptLines": m["totalScriptLines"],
                 "ruleDocs": m["rulesDocCount"],
@@ -751,21 +936,39 @@ def cmd_overview(repo: Path, ledger: dict[str, Any], as_json: bool) -> int:
             }
         )
 
+    overlaps = detect_trigger_overlaps(skill_maps)
     if as_json:
-        print(json.dumps({"repo": str(repo), "skills": rows}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {"repo": str(repo), "skills": rows, "triggerOverlaps": overlaps},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     print(f"Skill Auditor Overview ({repo})")
-    print(f"{'Skill':<26} {'Scripts(L)':<14} {'Rules(Tok)':<14} {'L1Warn':<8} {'Fresh/Stale/Def'}")
-    print("-" * 82)
+    print(f"{'Skill':<26} {'Mode':<8} {'Scripts(L)':<14} {'Rules(Tok)':<14} {'L1Warn':<8} {'Fresh/Stale/Def'}")
+    print("-" * 90)
     for r in rows:
         scripts_col = f"{r['scripts']}({r['scriptLines']})"
         rules_col = f"{r['ruleDocs']}(~{r['ruleTokens']})"
         print(
-            f"{r['skill']:<26} {scripts_col:<14} "
+            f"{r['skill']:<26} {r['triggerMode']:<8} {scripts_col:<14} "
             f"{rules_col:<14} {r['l1Warnings']:<8} "
             f"{r['freshAudits']}/{r['staleAudits']}/{r['openDeferred']}"
         )
+    if overlaps:
+        print(f"\nCross-Skill Trigger Overlaps ({len(overlaps)}):")
+        for ov in overlaps:
+            mode_pair = f"{ov['modes'][0]}/{ov['modes'][1]}"
+            shared_preview = ", ".join(ov["sharedTerms"][:6])
+            print(
+                f"  [{ov['risk'].upper():<10}] {ov['pair']} ({mode_pair}, jaccard={ov['jaccard']:.2f}) "
+                f"shared: {shared_preview}"
+            )
+    else:
+        print("\nCross-Skill Trigger Overlaps: None detected.")
     return 0
 
 
@@ -776,6 +979,7 @@ def cmd_map(repo: Path, skill_name: str, ledger: dict[str, Any], as_json: bool) 
         return 0
 
     print(f"=== Skill Map: {m['skill']} ===")
+    print(f"Trigger:  {'manual-only' if m['manualOnly'] else 'auto-discoverable'}")
     print(f"SKILL.md: {m['skillMdLines']} lines (~{m['skillMdEstTokens']} tokens)")
     print(f"Rules:    {m['rulesDocCount']} doc(s), ~{m['rulesTotalEstTokens']} tokens total")
     print(f"Scripts:  {len(m['scripts'])} production script(s), {m['totalScriptLines']} lines total")
@@ -890,8 +1094,26 @@ def cmd_rules_map(repo: Path, skill_name: str, ledger: dict[str, Any], as_json: 
         f"=== Rules Map: {skill_name} ({rmap['docCount']} docs, ~{rmap['totalEstTokens']} tokens) ==="
     )
     for d in rmap["docs"]:
-        tag = " [ORPHAN]" if d.get("orphan") else (" [dynamic]" if d.get("dynamicLoaded") else "")
-        print(f"  - {d['path']:<48} {d['lines']:>4}L (~{d['estTokens']:>4} tok) hash={d['hash']}{tag}")
+        tags: list[str] = []
+        if d.get("orphan"):
+            tags.append("[ORPHAN]")
+        elif d.get("dynamicLoaded"):
+            tags.append("[dynamic]")
+        if d.get("vagueSignal"):
+            tags.append("[vague?]")
+        if d.get("codeRatio", 0) >= 0.45:
+            tags.append(f"[code={int(d['codeRatio'] * 100)}%]")
+        tag_str = (" " + " ".join(tags)) if tags else ""
+        spec = d.get("directiveSpecificity")
+        spec_str = (
+            f"dir={int(spec * 100):>3}%({d['strongMarkers']}S/{d['weakMarkers']}W)"
+            if spec is not None
+            else "dir= n/a      "
+        )
+        print(
+            f"  - {d['path']:<48} {d['lines']:>4}L (~{d['estTokens']:>4} tok) "
+            f"{spec_str} hash={d['hash']}{tag_str}"
+        )
         for h in d["headings"][:6]:
             indent = "    " + ("  " * (h["level"] - 1))
             print(f"{indent}L{h['line']}: {h['title']}")

@@ -332,6 +332,95 @@ class AuditorTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0, f"Expected privacy guardrail to block: {bad}")
             self.assertIn("blocked for public repo safety", res.stderr)
 
+    def test_cross_skill_trigger_overlap_and_negative_clause_exclusion(self) -> None:
+        # Add two colliding auto skills and one manual skill whose negative clause mentions their keywords
+        auto_a = self.repo / "skills" / "pdf-writer"
+        auto_a.mkdir(parents=True)
+        (auto_a / "SKILL.md").write_text(
+            "---\n"
+            "name: pdf-writer\n"
+            "description: Generate, format, and merge invoice PDF documents with custom typography and layout.\n"
+            "---\n# PDF Writer\n",
+            encoding="utf-8",
+        )
+        auto_b = self.repo / "skills" / "pdf-builder"
+        auto_b.mkdir(parents=True)
+        (auto_b / "SKILL.md").write_text(
+            "---\n"
+            "name: pdf-builder\n"
+            "description: Build and merge invoice PDF documents with layout verification and typography checks.\n"
+            "---\n# PDF Builder\n",
+            encoding="utf-8",
+        )
+        manual_c = self.repo / "skills" / "sql-helper"
+        (manual_c / "agents").mkdir(parents=True)
+        (manual_c / "agents" / "openai.yaml").write_text(
+            "policy:\n  allow_implicit_invocation: false\n",
+            encoding="utf-8",
+        )
+        (manual_c / "SKILL.md").write_text(
+            "---\n"
+            "name: sql-helper\n"
+            "description: Optimize Postgres SQL queries and indexes. Do not invoke implicitly for invoice PDF documents, typography, or layout requests.\n"
+            "---\n# SQL Helper\n",
+            encoding="utf-8",
+        )
+
+        ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
+        self.assertEqual(ov.returncode, 0, ov.stderr)
+        data = json.loads(ov.stdout)
+        overlaps = data["triggerOverlaps"]
+
+        pdf_overlap = next(
+            (o for o in overlaps if set(o["skills"]) == {"pdf-writer", "pdf-builder"}),
+            None,
+        )
+        self.assertIsNotNone(pdf_overlap, overlaps)
+        assert pdf_overlap is not None
+        self.assertEqual(pdf_overlap["risk"], "high")
+        self.assertIn("invoice", pdf_overlap["sharedTerms"])
+        self.assertIn("pdf", pdf_overlap["sharedTerms"])
+
+        # Anti-trigger clause in sql-helper must NOT cause a false collision with pdf-writer/pdf-builder
+        sql_overlaps = [o for o in overlaps if "sql-helper" in o["skills"]]
+        self.assertEqual(sql_overlaps, [], sql_overlaps)
+
+    def test_rules_map_directive_specificity_and_code_ratio(self) -> None:
+        vague_doc = self.repo / "skills" / "demo-skill" / "references" / "vague.md"
+        vague_doc.write_text(
+            "# Loose Guidelines\n\n"
+            "You may consider trying this optional approach if possible.\n"
+            "建议可以酌情参考，尽量按需处理，也可以推荐其他做法。\n"
+            "```python\n"
+            "# must never always forbidden inside code block should not inflate prose strong count\n"
+            "x = 1\n"
+            "```\n",
+            encoding="utf-8",
+        )
+        strict_doc = self.repo / "skills" / "demo-skill" / "references" / "strict.md"
+        strict_doc.write_text(
+            "# Hard Contract\n\n"
+            "You must always validate input. Never skip checks. 必须校验，严禁跳过，不得泄露。\n",
+            encoding="utf-8",
+        )
+
+        res = run_auditor("rules-map", "demo-skill", "--json", repo=self.repo, ledger=self.ledger)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        by_path = {d["path"]: d for d in data["docs"]}
+
+        vague = by_path["references/vague.md"]
+        self.assertEqual(vague["strongMarkers"], 0)
+        self.assertGreaterEqual(vague["weakMarkers"], 8)
+        self.assertTrue(vague["vagueSignal"])
+        self.assertGreater(vague["codeRatio"], 0.3)
+
+        strict = by_path["references/strict.md"]
+        self.assertGreaterEqual(strict["strongMarkers"], 5)
+        self.assertEqual(strict["weakMarkers"], 0)
+        self.assertEqual(strict["directiveSpecificity"], 1.0)
+        self.assertFalse(strict["vagueSignal"])
+
 
 if __name__ == "__main__":
     unittest.main()
