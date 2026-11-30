@@ -36,6 +36,7 @@ TODO_RE = re.compile(r"\b(?:TODO|FIXME|HACK|XXX)\b")
 # Privacy guardrail for ledger notes (public repo safety)
 LEDGER_FORBIDDEN_PATTERNS = [
     ("hardcoded macOS user path", re.compile(r"/Users/[A-Za-z0-9._-]+/")),
+    ("hardcoded Linux user path", re.compile(r"/home/[A-Za-z0-9._-]+/")),
     ("hardcoded Windows user path", re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+[\\/]")),
     ("secret token pattern", re.compile(r"\b(?:sk-|ghp_|gho_|github_pat_|AKIA|AIza)")),
     ("possible personal email", re.compile(r"\b[A-Za-z0-9._%+-]+@(?!example\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
@@ -265,18 +266,58 @@ def sha256_short(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
 
 
+def normalize_line_range(line_range: str | None) -> str | None:
+    if line_range is None or not line_range.strip():
+        return None
+    m = re.fullmatch(r"[Ll]?(\d+)\s*-\s*[Ll]?(\d+)", line_range.strip())
+    if not m:
+        raise SystemExit(
+            f"ERROR: Invalid --lines range '{line_range}'. Use START-END (e.g. 1-480)."
+        )
+    start, end = int(m.group(1)), int(m.group(2))
+    if start < 1 or end < start:
+        raise SystemExit(
+            f"ERROR: Invalid --lines range '{line_range}'. Expected 1 <= START <= END."
+        )
+    return f"{start}-{end}"
+
+
 def hash_file_or_range(file_path: Path, line_range: str | None = None) -> str | None:
     if not file_path.is_file():
         return None
     text = file_path.read_text(encoding="utf-8", errors="replace")
     if line_range:
-        m = re.fullmatch(r"(\d+)-(\d+)", line_range.strip())
+        m = re.fullmatch(r"[Ll]?(\d+)\s*-\s*[Ll]?(\d+)", line_range.strip())
         if m:
             start, end = int(m.group(1)), int(m.group(2))
             lines = text.splitlines()
             snippet = "\n".join(lines[max(0, start - 1) : end])
             return sha256_short(snippet.encode("utf-8"))
     return sha256_short(text.encode("utf-8"))
+
+
+def normalize_repo_file_path(repo: Path, raw_path: str) -> str:
+    """Validate and normalize a repo-relative file path for ledger hash tracking."""
+    validate_public_note(raw_path)
+    norm = raw_path.strip().replace("\\", "/")
+    if not norm:
+        raise SystemExit("ERROR: Empty file path in --files.")
+    if norm.startswith("/") or norm.startswith("//") or re.match(r"^[A-Za-z]:", norm):
+        raise SystemExit(
+            f"ERROR: --files must use repo-relative paths (e.g. skills/<skill>/...), got absolute path: {raw_path}"
+        )
+    repo_resolved = repo.resolve()
+    full = (repo_resolved / norm).resolve()
+    try:
+        rel = full.relative_to(repo_resolved).as_posix()
+    except ValueError:
+        raise SystemExit(f"ERROR: --files path escapes repository root: {raw_path}")
+    if not full.is_file():
+        raise SystemExit(
+            f"ERROR: Tracked file not found in repository: {rel} "
+            f"(use repo-relative path like skills/<skill>/...)"
+        )
+    return rel
 
 
 def compute_target_hash(repo: Path, files: list[str], line_range: str | None = None) -> str:
@@ -364,6 +405,7 @@ def evaluate_ledger_entries(repo: Path, ledger: dict[str, Any], skill_name: str)
         files = entry.get("files", [])
         line_range = entry.get("lines")
         recorded_hash = entry.get("hash", "")
+        all_exist = bool(files) and all((repo / rel).is_file() for rel in files)
         current_hash = compute_target_hash(repo, files, line_range) if files else recorded_hash
         item = {
             "key": key,
@@ -376,7 +418,7 @@ def evaluate_ledger_entries(repo: Path, ledger: dict[str, Any], skill_name: str)
             "note": entry.get("note", ""),
             "recordedHash": recorded_hash,
             "currentHash": current_hash,
-            "fresh": bool(recorded_hash) and recorded_hash == current_hash,
+            "fresh": all_exist and bool(recorded_hash) and recorded_hash == current_hash,
         }
         if item["fresh"]:
             fresh.append(item)
@@ -1031,10 +1073,21 @@ def cmd_map(repo: Path, skill_name: str, ledger: dict[str, Any], as_json: bool) 
 def cmd_outline(
     repo: Path, skill_name: str, script_rel: str, chunk_lines: int, ledger: dict[str, Any], as_json: bool
 ) -> int:
-    skill_dir = repo / "skills" / skill_name
-    script_path = skill_dir / script_rel
+    if chunk_lines < 1:
+        raise SystemExit("ERROR: --chunk-lines must be a positive integer (>= 1).")
+    skill_dir = (repo / "skills" / skill_name).resolve()
+    if not skill_dir.is_dir():
+        raise SystemExit(f"ERROR: Skill not found: skills/{skill_name}")
+    raw_rel = script_rel.strip().replace("\\", "/")
+    if raw_rel.startswith("/") or raw_rel.startswith("//") or re.match(r"^[A-Za-z]:", raw_rel):
+        raise SystemExit(f"ERROR: Script path must be relative to skills/{skill_name}/: {script_rel}")
+    script_path = (skill_dir / raw_rel).resolve()
+    try:
+        norm_script_rel = script_path.relative_to(skill_dir).as_posix()
+    except ValueError:
+        raise SystemExit(f"ERROR: Script path escapes skills/{skill_name}/: {script_rel}")
     if not script_path.is_file():
-        raise SystemExit(f"ERROR: Script not found: skills/{skill_name}/{script_rel}")
+        raise SystemExit(f"ERROR: Script not found: skills/{skill_name}/{norm_script_rel}")
 
     test_corpus = collect_test_corpus(skill_dir)
     analysis = (
@@ -1043,13 +1096,13 @@ def cmd_outline(
         else analyze_js_script(script_path, test_corpus, chunk_lines=chunk_lines)
     )
 
-    repo_rel = script_path.relative_to(repo).as_posix()
+    repo_rel = f"skills/{skill_name}/{norm_script_rel}"
     ledger_eval = evaluate_ledger_entries(repo, ledger, skill_name)
     fresh_hashes = {e["target"]: e["recordedHash"] for e in ledger_eval["fresh"] if e["kind"] == "script-block"}
     stale_targets = {e["target"] for e in ledger_eval["stale"] if e["kind"] == "script-block"}
 
     for b in analysis["blocks"]:
-        target_id = f"{script_rel}:{b['id']}"
+        target_id = f"{norm_script_rel}:{b['id']}"
         block_target_hash = compute_target_hash(repo, [repo_rel], f"{b['start']}-{b['end']}")
         b["targetHash"] = block_target_hash
         if fresh_hashes.get(target_id) in {b["hash"], block_target_hash}:
@@ -1061,7 +1114,7 @@ def cmd_outline(
 
     payload = {
         "skill": skill_name,
-        "script": script_rel,
+        "script": norm_script_rel,
         "repoPath": repo_rel,
         **analysis,
     }
@@ -1070,7 +1123,7 @@ def cmd_outline(
         return 0
 
     print(
-        f"=== Script Outline: skills/{skill_name}/{script_rel} "
+        f"=== Script Outline: skills/{skill_name}/{norm_script_rel} "
         f"({analysis['totalLines']} lines, {len(analysis['blocks'])} blocks, {len(analysis['hotspots'])} hotspots) ==="
     )
     for b in analysis["blocks"]:
@@ -1179,11 +1232,34 @@ def cmd_ledger_show(repo: Path, ledger: dict[str, Any], skill_name: str | None, 
 def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -> int:
     validate_public_note(args.note or "")
     validate_public_note(args.target or "")
+    validate_public_note(args.files or "")
+    validate_public_note(args.deferred_id or "")
+    validate_public_note(args.skill or "")
+
+    skill_dir = repo / "skills" / args.skill
+    if not skill_dir.is_dir():
+        raise SystemExit(f"ERROR: Skill not found: skills/{args.skill}")
+
+    target = (args.target or "").strip()
+    if args.kind in {"script-block", "rule-file", "rule-pair"}:
+        target = target.replace("\\", "/")
+
+    norm_lines = normalize_line_range(args.lines)
+    raw_files = [f.strip() for f in (args.files or "").split(",") if f.strip()]
+    files = [normalize_repo_file_path(repo, f) for f in raw_files]
+
+    if args.status != "deferred" and not files:
+        raise SystemExit(
+            "ERROR: --files is required for 'clean'/'fixed' ledger entries so SHA-256 staleness tracking works "
+            "(e.g. --files skills/<skill>/SKILL.md)."
+        )
+    if norm_lines and len(files) > 1:
+        raise SystemExit("ERROR: --lines can only be used with a single tracked file in --files.")
+
     ledger = load_ledger(ledger_path)
     skill_bucket = ledger.setdefault("skills", {}).setdefault(args.skill, {"entries": {}, "deferred": []})
 
-    files = [f.strip().replace("\\", "/") for f in (args.files or "").split(",") if f.strip()]
-    digest = compute_target_hash(repo, files, args.lines) if files else ""
+    digest = compute_target_hash(repo, files, norm_lines) if files else ""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     if args.status == "deferred":
@@ -1193,9 +1269,9 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
             {
                 "id": item_id,
                 "severity": args.severity,
-                "target": args.target,
+                "target": target,
                 "files": files,
-                "lines": args.lines,
+                "lines": norm_lines,
                 "summary": args.note or "deferred finding",
                 "recordedAt": now,
                 "status": "open",
@@ -1205,13 +1281,13 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
         print(f"Recorded deferred item {item_id} for {args.skill}.")
         return 0
 
-    entry_key = f"{args.kind}:{args.target}"
+    entry_key = f"{args.kind}:{target}"
     skill_bucket.setdefault("entries", {})[entry_key] = {
         "kind": args.kind,
-        "target": args.target,
+        "target": target,
         "status": args.status,
         "files": files,
-        "lines": args.lines,
+        "lines": norm_lines,
         "hash": digest,
         "auditedAt": now,
         "note": args.note or "",

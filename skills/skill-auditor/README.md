@@ -27,7 +27,7 @@ python3 <repo>/setup.py --only skill-auditor
 
 ## 0 Token 命令行工具（`scripts/auditor.py`）
 
-纯 Python 3 标准库，兼容 macOS / Windows / Linux（支持 `--json` 结构化输出）：
+纯 Python 3 标准库，兼容 macOS / Windows / Linux（支持 `--json` 结构化输出；Windows 可用 `py -3` 或 `python`；在非仓库工作区运行时，将下方路径替换为 `<skill-dir>/scripts/auditor.py` 即可自动定位真实仓库）：
 
 ```bash
 # 1. 全库总览（各 Skill 脚本行数、规则估算 Token、L1 告警数、账本 fresh/stale/deferred）

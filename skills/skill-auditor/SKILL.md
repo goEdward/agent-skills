@@ -15,7 +15,7 @@ metadata:
 
 面向仓库维护者的手动质量审查工具。通过 **「0 Token 脚本摸底 → 用户点单（切片 × 预算）→ 只读证据表 → 点名最小修复 → 哈希账本存档」** 严格防止 AI 发散、控制额度消耗，并支持跨 macOS / Windows 续修。
 
-> 详细评判标准、P0/P1 红线与规则文件 5 类缺陷定义见 [references/audit-rubric.md](references/audit-rubric.md)。
+> 详细评判标准、P0/P1 红线与规则文件 6 类缺陷定义见 [references/audit-rubric.md](references/audit-rubric.md)。
 
 ## 4 条不可违背的硬约束
 
@@ -30,23 +30,23 @@ metadata:
 
 ### Step 1：0 Token 脚本摸底（按需只跑摘要）
 
-优先用 Python 3 运行本目录脚本 `scripts/auditor.py`（macOS/Linux 用 `python3`，Windows 用 `py -3` 或 `python`）：
+优先用 Python 3 运行本 Skill 目录 `<skill-dir>` 下的 `scripts/auditor.py`（macOS/Linux 用 `python3`，Windows 用 `py -3` 或 `python`；支持从任意工作区或受管挂载目录运行并自动定位真实仓库 `<repo>`；若当前已在仓库根目录也可直接用 `skills/skill-auditor/scripts/auditor.py`）：
 
 - **用户未指定目标 Skill**：先运行全库总览（含触发模式 `manual`/`auto`、体积、L1 告警、跨 Skill 触发词撞车预警与账本覆盖率），请用户挑 1 个 Skill：
   ```bash
-  python3 skills/skill-auditor/scripts/auditor.py overview
+  python3 <skill-dir>/scripts/auditor.py overview
   ```
 - **已指定目标 `<skill>`**：运行单 Skill 地图（L1 死链/孤儿规则/参数漂移/账本 `fresh`/`stale`/延后待办）：
   ```bash
-  python3 skills/skill-auditor/scripts/auditor.py map <skill>
+  python3 <skill-dir>/scripts/auditor.py map <skill>
   ```
 - **若该 Skill 含大脚本（>400 行）或用户关注脚本**：按函数边界切块并拉取高危热点雷达（吞异常、超长函数、深层嵌套、未入测试函数）：
   ```bash
-  python3 skills/skill-auditor/scripts/auditor.py outline <skill> scripts/<example_script.py>
+  python3 <skill-dir>/scripts/auditor.py outline <skill> scripts/<example_script.py>
   ```
 - **若该 Skill 含多份规则文件（≥2 份）或用户关注提示词/规则**：拉取规则标题树、估算 Token、指令明确度（强/弱约束词占比 `dir=` 与 `[vague?]`）、孤儿/死链与推荐两两冲突对：
   ```bash
-  python3 skills/skill-auditor/scripts/auditor.py rules-map <skill>
+  python3 <skill-dir>/scripts/auditor.py rules-map <skill>
   ```
 
 ### Step 2：递交精简菜单，由用户选「切片 + 预算档」
@@ -83,21 +83,21 @@ metadata:
 ### Step 4：点名最小修复 + 测试验证 + 哈希账本存档
 
 1. **仅修用户确认的编号**：遵循最小改动原则，同步检查并保持 **macOS / Windows × Antigravity / Codex** 四端一致；严禁顺手重构无关代码。
-2. **跑对应测试验证**：运行目标 Skill 的测试套件（或 `python3 skills/sync-skills/scripts/sync_tool.py test <skill>`），确保修复全绿且无新增回归。
-3. **更新哈希账本（`ledger.json`）**：对本次已审切片与延后项执行记账（**严禁在 `--note` 中写入任何真实路径、账号、ASIN、邮箱或密钥**，脚本内置隐私硬拦截）：
+2. **跑对应测试验证**：运行目标 Skill 的测试套件（或 `python3 <repo>/skills/sync-skills/scripts/sync_tool.py test --skill <skill>`），确保修复全绿且无新增回归。
+3. **更新哈希账本（`ledger.json`）**：对本次已审切片与延后项执行记账（**严禁在任何参数中写入真实路径、账号、ASIN、邮箱或密钥**，脚本内置隐私硬拦截；`clean`/`fixed` 记录必须提供存在的仓库相对 `--files`）：
    ```bash
    # 记录通过或已修复的切片（支持 kind: lens | script-block | rule-file | rule-pair）
-   python3 skills/skill-auditor/scripts/auditor.py ledger record \
+   python3 <skill-dir>/scripts/auditor.py ledger record \
      --skill <skill> --kind script-block --target scripts/<example.py>:B1 \
      --status fixed --files skills/<skill>/scripts/<example.py> --lines 1-480 \
      --note "Brief strictly technical summary"
 
    # 记录延后项
-   python3 skills/skill-auditor/scripts/auditor.py ledger record \
+   python3 <skill-dir>/scripts/auditor.py ledger record \
      --skill <skill> --kind lens --target D3 --status deferred --severity P1 \
      --files skills/<skill>/scripts/<example.py> --note "Brief technical follow-up"
 
    # 历史延后项修完后关闭
-   python3 skills/skill-auditor/scripts/auditor.py ledger resolve --skill <skill> --id D-1
+   python3 <skill-dir>/scripts/auditor.py ledger resolve --skill <skill> --id D-1
    ```
 4. **同步收口**：询问用户是否调用 `/sync-skills`（或 `$sync-skills`）运行全量隐私安检、提交推送并验证真 macOS + 真 Windows 双系统 CI；未经确认不自动 `git push`。

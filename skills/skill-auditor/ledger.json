@@ -1,6 +1,60 @@
 {
   "schemaVersion": 1,
   "skills": {
+    "skill-auditor": {
+      "deferred": [],
+      "entries": {
+        "rule-pair:SKILL.md<->references/audit-rubric.md": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/skill-auditor/SKILL.md",
+            "skills/skill-auditor/references/audit-rubric.md"
+          ],
+          "hash": "df72f062a77b",
+          "kind": "rule-pair",
+          "lines": null,
+          "note": "Fixed sync_tool test flag, cross-workspace command paths, and 6-category defect count",
+          "status": "fixed",
+          "target": "SKILL.md<->references/audit-rubric.md"
+        },
+        "script-block:scripts/auditor.py:B1": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "27edc11f7475",
+          "kind": "script-block",
+          "lines": "1-496",
+          "note": "Added repo-relative file/line-range validation, Linux home path guardrail, and missing-file staleness check",
+          "status": "fixed",
+          "target": "scripts/auditor.py:B1"
+        },
+        "script-block:scripts/auditor.py:B2": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "21faed87a0af",
+          "kind": "script-block",
+          "lines": "497-966",
+          "note": "Audited AST slicer, rules-map, and skill-map; no P0/P1 issues",
+          "status": "clean",
+          "target": "scripts/auditor.py:B2"
+        },
+        "script-block:scripts/auditor.py:B3": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "a2ea6f4d88de",
+          "kind": "script-block",
+          "lines": "967-1390",
+          "note": "Normalized Windows paths in outline/ledger, blocked traversal and invalid chunk-lines, guarded --files privacy",
+          "status": "fixed",
+          "target": "scripts/auditor.py:B3"
+        }
+      }
+    },
     "sync-skills": {
       "deferred": [],
       "entries": {

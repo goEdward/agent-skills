@@ -469,6 +469,8 @@ class AuditorTests(unittest.TestCase):
                 "D1",
                 "--status",
                 "clean",
+                "--files",
+                "skills/demo-skill/SKILL.md",
                 "--note",
                 "Verified from Windows managed copy",
             ],
@@ -480,6 +482,105 @@ class AuditorTests(unittest.TestCase):
         self.assertEqual(rec.returncode, 0, rec.stderr)
         self.assertTrue((repo_auditor_dir / "ledger.json").is_file())
         self.assertFalse((copied_skill / "ledger.json").exists())
+
+        shown = subprocess.run(
+            [sys.executable, str(copied_skill / "scripts" / "auditor.py"), "ledger", "show", "demo-skill", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(len(json.loads(shown.stdout)["demo-skill"]["fresh"]), 1)
+
+    def test_ledger_validates_files_privacy_and_line_ranges(self) -> None:
+        # Clean/fixed without --files must fail instead of writing a permanently stale empty-hash entry
+        no_files = run_auditor(
+            "ledger", "record", "--skill", "demo-skill", "--kind", "lens", "--target", "D1",
+            "--status", "clean", "--note", "missing files",
+            repo=self.repo, ledger=self.ledger,
+        )
+        self.assertNotEqual(no_files.returncode, 0)
+        self.assertIn("--files is required", no_files.stderr)
+
+        # Nonexistent or skill-relative --files must fail instead of hashing MISSING as forever-fresh
+        missing_file = run_auditor(
+            "ledger", "record", "--skill", "demo-skill", "--kind", "script-block", "--target", "scripts/engine.py:B1",
+            "--status", "clean", "--files", "scripts/engine.py", "--note", "wrong relative path",
+            repo=self.repo, ledger=self.ledger,
+        )
+        self.assertNotEqual(missing_file.returncode, 0)
+        self.assertIn("Tracked file not found", missing_file.stderr)
+
+        # Privacy guardrail must also block user paths passed via --files (macOS, Linux, Windows)
+        for bad_file in (
+            "/Users/" + "alice/agent-skills/skills/demo-skill/SKILL.md",
+            "/home/" + "alice/agent-skills/skills/demo-skill/SKILL.md",
+            "C:\\Users\\" + "alice\\agent-skills\\skills\\demo-skill\\SKILL.md",
+        ):
+            bad_res = run_auditor(
+                "ledger", "record", "--skill", "demo-skill", "--kind", "lens", "--target", "D4",
+                "--status", "clean", "--files", bad_file, "--note", "clean",
+                repo=self.repo, ledger=self.ledger,
+            )
+            self.assertNotEqual(bad_res.returncode, 0, f"Expected privacy block for --files={bad_file}")
+            self.assertIn("blocked for public repo safety", bad_res.stderr)
+
+        # Traversal outside repo via --files must be blocked
+        escape_res = run_auditor(
+            "ledger", "record", "--skill", "demo-skill", "--kind", "lens", "--target", "D4",
+            "--status", "clean", "--files", "../outside.txt", "--note", "escape",
+            repo=self.repo, ledger=self.ledger,
+        )
+        self.assertNotEqual(escape_res.returncode, 0)
+        self.assertIn("escapes repository root", escape_res.stderr)
+
+        # Invalid --lines must fail instead of silently hashing full file
+        for bad_lines in ("abc", "50-10", "0-10"):
+            bad_ln = run_auditor(
+                "ledger", "record", "--skill", "demo-skill", "--kind", "script-block",
+                "--target", "scripts/engine.py:B1", "--status", "clean",
+                "--files", "skills/demo-skill/scripts/engine.py", "--lines", bad_lines, "--note", "bad range",
+                repo=self.repo, ledger=self.ledger,
+            )
+            self.assertNotEqual(bad_ln.returncode, 0, f"Expected invalid --lines rejection: {bad_lines}")
+            self.assertIn("Invalid --lines range", bad_ln.stderr)
+
+        # Optional L-prefix in --lines and Windows backslash in --target should normalize and match outline
+        out_before = json.loads(
+            run_auditor("outline", "demo-skill", "scripts/engine.py", "--chunk-lines", "60", "--json", repo=self.repo, ledger=self.ledger).stdout
+        )
+        b1 = out_before["blocks"][0]
+        rec_win = run_auditor(
+            "ledger", "record", "--skill", "demo-skill", "--kind", "script-block",
+            "--target", "scripts\\engine.py:B1", "--status", "clean",
+            "--files", "skills\\demo-skill\\scripts\\engine.py",
+            "--lines", f"L{b1['start']}-L{b1['end']}", "--note", "Normalized Windows target and L-prefix",
+            repo=self.repo, ledger=self.ledger,
+        )
+        self.assertEqual(rec_win.returncode, 0, rec_win.stderr)
+
+        out_win = run_auditor(
+            "outline", "demo-skill", "scripts\\engine.py", "--chunk-lines", "60", "--json",
+            repo=self.repo, ledger=self.ledger,
+        )
+        self.assertEqual(out_win.returncode, 0, out_win.stderr)
+        out_data = json.loads(out_win.stdout)
+        self.assertEqual(out_data["script"], "scripts/engine.py")
+        self.assertEqual(out_data["blocks"][0]["ledgerState"], "fresh")
+
+    def test_outline_rejects_traversal_and_non_positive_chunk_lines(self) -> None:
+        (self.repo / "README.md").write_text("# Root readme\n", encoding="utf-8")
+        trav = run_auditor("outline", "demo-skill", "../../README.md", repo=self.repo, ledger=self.ledger)
+        self.assertNotEqual(trav.returncode, 0)
+        self.assertIn("escapes skills/demo-skill/", trav.stderr)
+
+        bad_chunk = run_auditor(
+            "outline", "demo-skill", "scripts/engine.py", "--chunk-lines", "0",
+            repo=self.repo, ledger=self.ledger,
+        )
+        self.assertNotEqual(bad_chunk.returncode, 0)
+        self.assertIn("--chunk-lines must be a positive integer", bad_chunk.stderr)
 
 
 if __name__ == "__main__":
