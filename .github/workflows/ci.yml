@@ -63,7 +63,13 @@ jobs:
           assert not (home / ".gemini" / "config" / "skills" / "skill-auditor").exists(), "consumer mode must not mount skill-auditor"
           assert not (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "consumer mode must not install maintainer rule"
           assert "agent-skills:start" not in codex_agents.read_text(encoding="utf-8"), "consumer mode must not edit Codex AGENTS.md"
-          run_py("setup.py", "--verify", "--json")
+          v1_out = subprocess.check_output([sys.executable, "setup.py", "--verify", "--json"], text=True, encoding="utf-8")
+          v1 = json.loads(v1_out)
+          assert v1["ok"], v1
+          v1_by_skill = {s["skill"]: s for s in v1["skills"]}
+          assert v1_by_skill["web-access"]["secrets"]["status"] == "template_default", v1_by_skill["web-access"]
+          assert v1_by_skill["amazon-ads-optimizer"]["secrets"]["status"] == "template_placeholder", v1_by_skill["amazon-ads-optimizer"]
+          assert len(v1["onboardingActions"]) >= 2, v1["onboardingActions"]
 
           # 1b. On Windows: verify Node.js shallow readdir sees real directories (isDirectory()===true, !isSymbolicLink())
           #     AND verify legacy mklink /J Junction auto-migrates to a real directory without --force
@@ -101,13 +107,16 @@ jobs:
               run_py("setup.py")
               assert (target_junc / ".agent-skills-managed.json").is_file(), "unmarked identical Windows copy should be adopted automatically"
 
-          # 2. Verify --init-secrets NEVER overwrites existing local secret files
+          # 2. Verify --init-secrets NEVER overwrites existing local secret files & verify detects configured status
           secret_db = home / ".config" / "agent-secrets" / "amazon-ads-optimizer" / "products.json"
           assert secret_db.is_file(), "products.json should be initialized from template"
           sentinel = json.dumps({"products": [{"key": "sentinel-keep", "asin": "B0TEST0001"}]}, indent=2) + "\n"
           secret_db.write_text(sentinel, encoding="utf-8")
           run_py("setup.py", "--init-secrets")
           assert secret_db.read_text(encoding="utf-8") == sentinel, "--init-secrets overwrote existing local secret file!"
+          v2 = json.loads(subprocess.check_output([sys.executable, "setup.py", "--verify", "--json"], text=True, encoding="utf-8"))
+          v2_by_skill = {s["skill"]: s for s in v2["skills"]}
+          assert v2_by_skill["amazon-ads-optimizer"]["secrets"]["status"] == "configured", v2_by_skill["amazon-ads-optimizer"]
 
           # 3. Maintainer mode + doctor check (also invoke scripts from mounted copy on Windows)
           run_py("setup.py", "--maintainer")

@@ -527,6 +527,85 @@ class SetupAntigravityMountTests(unittest.TestCase):
             self.assertFalse(beta_dst.exists())
             self.assertTrue((user_custom / "SKILL.md").is_file())
 
+    def test_verify_detects_template_placeholder_vs_configured_and_skill_md_bom(self) -> None:
+        # Create web-access and amazon-ads-optimizer in fake repo with localSecretsTarget
+        web_dir = self.fake_skills_dir / "web-access"
+        (web_dir / "templates").mkdir(parents=True)
+        (web_dir / "SKILL.md").write_text("---\nname: web-access\ndescription: Web access\n---\n", encoding="utf-8")
+        (web_dir / "templates" / "config.env.template").write_text(
+            "WEB_ACCESS_BROWSER=\nWEB_ACCESS_BROWSER_PROFILE=\n", encoding="utf-8"
+        )
+        web_cfg_target = self.fake_home / ".web-access" / "config.env"
+        (web_dir / "skill.manifest.json").write_text(
+            json.dumps(
+                {
+                    "name": "web-access",
+                    "localSecretsTemplate": "templates/config.env.template",
+                    "localSecretsTarget": str(web_cfg_target),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        ads_dir = self.fake_skills_dir / "amazon-ads-optimizer"
+        (ads_dir / "templates").mkdir(parents=True)
+        (ads_dir / "SKILL.md").write_text(
+            "---\nname: amazon-ads-optimizer\ndescription: Ads optimizer\n---\n", encoding="utf-8"
+        )
+        (ads_dir / "templates" / "products.example.json").write_text(
+            json.dumps({"products": [{"key": "example-us-widget", "asin": "B0EXAMPLE1"}]}),
+            encoding="utf-8",
+        )
+        ads_db_target = self.fake_home / ".config" / "agent-secrets" / "amazon-ads-optimizer" / "products.json"
+        (ads_dir / "skill.manifest.json").write_text(
+            json.dumps(
+                {
+                    "name": "amazon-ads-optimizer",
+                    "localSecretsTemplate": "templates/products.example.json",
+                    "localSecretsTarget": str(ads_db_target),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        all_skills = self.setup.discover_skills()
+        selected, excluded = self.setup.select_skills(
+            all_skills, maintainer_mode=False, only_arg="web-access,amazon-ads-optimizer"
+        )
+        self.setup.mount_antigravity_skills(
+            selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+        )
+        self.setup.init_missing_secrets(selected, dry_run=False, quiet=True)
+
+        # Freshly initialized templates must report template_default / template_placeholder
+        v_tpl = self.setup.run_verify(selected, agent="antigravity", user_mode=True)
+        self.assertTrue(v_tpl["ok"], v_tpl)
+        by_name = {s["skill"]: s for s in v_tpl["skills"]}
+        self.assertEqual(by_name["web-access"]["secrets"]["status"], "template_default")
+        self.assertEqual(by_name["amazon-ads-optimizer"]["secrets"]["status"], "template_placeholder")
+        action_kinds = {(a["skill"], a["kind"]) for a in v_tpl["onboardingActions"]}
+        self.assertIn(("web-access", "template_default"), action_kinds)
+        self.assertIn(("amazon-ads-optimizer", "template_placeholder"), action_kinds)
+
+        # Configure both files -> both flip to configured and disappear from config onboardingActions
+        web_cfg_target.write_text("WEB_ACCESS_BROWSER=chrome\nWEB_ACCESS_BROWSER_PROFILE=Profile 2\n", encoding="utf-8")
+        ads_db_target.write_text(
+            json.dumps({"products": [{"key": "real-item", "asin": "B0TEST0001"}]}), encoding="utf-8"
+        )
+        v_cfg = self.setup.run_verify(selected, agent="antigravity", user_mode=True)
+        by_name_cfg = {s["skill"]: s for s in v_cfg["skills"]}
+        self.assertEqual(by_name_cfg["web-access"]["secrets"]["status"], "configured")
+        self.assertEqual(by_name_cfg["amazon-ads-optimizer"]["secrets"]["status"], "configured")
+        cfg_actions = [a for a in v_cfg["onboardingActions"] if a["kind"] in {"template_default", "template_placeholder"}]
+        self.assertEqual(cfg_actions, [])
+
+        # UTF-8 BOM in SKILL.md must be flagged as an error by --verify
+        mounted_web_md = self.fake_agy_skills / "web-access" / "SKILL.md"
+        mounted_web_md.write_bytes(b"\xef\xbb\xbf---\nname: web-access\ndescription: BOM broken\n---\n")
+        v_bom = self.setup.run_verify(selected, agent="antigravity", user_mode=True)
+        self.assertFalse(v_bom["ok"])
+        self.assertTrue(any("UTF-8 BOM" in e for e in v_bom["errors"]), v_bom["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

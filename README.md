@@ -19,7 +19,7 @@
 
 ### 给 AI 的标准安装 / 更新协议（AI Agents: Follow Strictly）
 
-当你受用户委托安装或更新本仓库时，**严格按以下 4 步执行**，不要手写软链接或手动改写各 Agent 内部配置：
+当你受用户委托安装或更新本仓库时，**严格按以下 5 步执行**，不要手写软链接或手动改写各 Agent 内部配置：
 
 1. **获取或更新仓库到本地目录**（如 `~/agent-skills` 或用户指定路径 `<dir>`）：
    - 已有 Git：首次执行 `git clone https://github.com/goEdward/agent-skills.git "<dir>"`；更新执行 `git -C "<dir>" pull --ff-only`。
@@ -28,11 +28,17 @@
    - macOS / Linux：`python3 "<dir>/setup.py" --init-secrets`（只装部分时加 `--only listing-generation,amazon-st-search-terms`）
    - Windows：`py -3 "<dir>\setup.py" --init-secrets`（无 `py` 时用 `python`；重跑会自动把旧版 Junction 迁移为受管真实目录，并在 `git pull` 后按哈希自动同步最新内容）
    - 若用户本机已有同名非托管目录导致 `SKIP`，**不要擅自加 `--force` 强删**，先检查旧目录是否有未迁移的隐私文件并向用户确认。
-3. **运行安装后结构化校验与冲突引导**：
+3. **运行安装后结构化验收与冲突排查**：
    - `python3 "<dir>/setup.py" --verify --json`（如指定了 `--only`，带相同 `--only` 参数）。
-   - 向用户清晰汇报：已挂载的 Skill、缺少的运行时依赖（如 `openpyxl` 或 Node.js 22+）、以及需要用户自行填写的本地配置文件路径。
-   - **Antigravity 旧插件去重**：若校验输出中出现 `legacy plugin exists for '<name>'`（说明 `~/.gemini/config/plugins/<name>` 存在同名旧插件，会导致 `/` 菜单出现重复项），**不要手动修改 `~/.gemini/config/config.json` 或直接删除插件目录**，而是向用户输出直达链接 `[<name>](customization://<name>)`，引导用户在 Customizations 页面一键关闭或卸载旧插件。
-4. **🔒 本地隐私文件永不覆盖红线（CRITICAL）**：
+   - 必须检查 `errors`、`onboardingActions` 与每个 Skill 的 `mounts` / `secrets.status`（区分 `configured` 与未填写的 `template_default` / `template_placeholder`）。
+   - **Antigravity 旧插件去重**：若校验输出出现 `legacy_plugin`（说明 `~/.gemini/config/plugins/<name>` 存在同名旧插件，会导致 `/` 菜单重复或遮挡新版），**不要手动修改 `~/.gemini/config/config.json` 或直接删除插件目录**，而是输出直达链接 `[<name>](customization://<name>)`，引导用户在 Customizations 页面一键关闭或卸载旧插件。
+   - **冲突目录告警**：若出现 `conflict_non_managed`（`SKIP`），必须明确提醒用户当前生效的仍是旧目录，确认无未迁移隐私后再决定是否替换。
+4. **新设备一次性环境引导与界面可见性确认（仅首次装机有 `onboardingActions` 时执行；后续更新若已 `configured` 直接跳过）**：
+   - **运行时依赖**（如 `openpyxl`、Node.js 22+）：向用户列出缺项并询问是否现在直接安装。
+   - **`web-access` 仍是 `template_default`**：先说明「公开网页与搜索已直接可用，无需安装任何浏览器扩展」；询问用户是否需要用本机浏览器查需登录的网站（如小红书、知无不言）。若需要，帮助探测本机已装的 Chrome/Edge Profile 目录供用户选择、写入 `~/.web-access/config.env`，并引导在浏览器打开 `chrome://inspect/#remote-debugging` 开启远程调试。
+   - **`amazon-ads-optimizer` 仍是 `template_placeholder`**：告知 `~/.config/agent-secrets/amazon-ads-optimizer/products.json` 路径，提示可直接从旧设备拷贝真实文件过来或稍后录入（不阻塞其他 Skill 使用）。
+   - **界面可见性复核**：提醒用户在 Antigravity `/` 菜单或 Customizations 列表中确认新装的 Skill 已正常出现（若刚装完页面未刷新，重开一次列表即可）。
+5. **🔒 本地隐私文件永不覆盖红线（CRITICAL）**：
    - `~/.config/agent-secrets/**` 与 `~/.web-access/**` 属于用户本机私有数据，位于 Git 仓库之外。
    - **更新或重装时，绝对禁止删除、清空或用仓库内 `templates/` 覆盖任何已存在的本地隐私/配置文件**。
    - `--init-secrets` 仅在目标文件不存在时从模板创建；若模板新增了字段，仅对比提示用户手动补充。

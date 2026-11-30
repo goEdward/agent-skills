@@ -1152,6 +1152,131 @@ def init_missing_secrets(
     return results
 
 
+def validate_skill_md_visibility(skill_md: Path) -> str | None:
+    """Verify SKILL.md is UI-parseable (UTF-8 without BOM, valid YAML frontmatter with name & description)."""
+    if not skill_md.is_file():
+        return "SKILL.md is missing"
+    try:
+        raw = skill_md.read_bytes()
+    except OSError as exc:
+        return f"cannot read SKILL.md ({exc})"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return "SKILL.md starts with UTF-8 BOM (some UI frontmatter parsers skip BOM files)"
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return "SKILL.md is missing opening YAML frontmatter '---'"
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return "SKILL.md has unclosed YAML frontmatter"
+    fm_block = "\n".join(lines[1:end_idx])
+    if not re.search(r"^\s*name\s*:\s*\S+", fm_block, re.MULTILINE):
+        return "SKILL.md frontmatter is missing 'name'"
+    if not re.search(r"^\s*description\s*:", fm_block, re.MULTILINE):
+        return "SKILL.md frontmatter is missing 'description'"
+    return None
+
+
+def inspect_local_secret_status(
+    skill_name: str, secret_path: Path, template_path: Path | None
+) -> tuple[str, str | None]:
+    """Classify local config/secret status: missing | template_default | template_placeholder | configured."""
+    if not secret_path.is_file():
+        return (
+            "missing",
+            f"Run setup.py --init-secrets to create {secret_path} from template without overwriting existing files.",
+        )
+    try:
+        text = secret_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ("configured", None)
+
+    if skill_name == "web-access":
+        active_keys = {
+            "WEB_ACCESS_BROWSER",
+            "WEB_ACCESS_BROWSER_PROFILE",
+            "WEB_ACCESS_CHROME_PROFILE",
+            "WEB_ACCESS_DEBUG_PORT",
+            "WEB_ACCESS_CHROME_ANCHOR_URL",
+            "WEB_ACCESS_CHROME_ANCHOR_URLS",
+        }
+        has_configured = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k in active_keys and v:
+                has_configured = True
+                break
+        if not has_configured:
+            return (
+                "template_default",
+                "Public web search works immediately; if you need logged-in/JS external browser automation, "
+                "set WEB_ACCESS_BROWSER / WEB_ACCESS_BROWSER_PROFILE in config.env and enable remote debugging "
+                "(chrome://inspect/#remote-debugging).",
+            )
+        return ("configured", None)
+
+    if skill_name == "amazon-ads-optimizer":
+        try:
+            data = json.loads(text)
+            products = data.get("products", []) if isinstance(data, dict) else []
+            if not isinstance(products, list) or not products:
+                return (
+                    "template_placeholder",
+                    "products.json has no product entries yet; copy your real products.json from another device or add real ASIN/SKU records.",
+                )
+            all_placeholder = all(
+                isinstance(p, dict)
+                and (
+                    str(p.get("key", "")).startswith("example-")
+                    or str(p.get("asin", "")).upper().startswith("B0EXAMPLE")
+                )
+                for p in products
+            )
+            if all_placeholder:
+                return (
+                    "template_placeholder",
+                    "products.json still contains only placeholder template records (B0EXAMPLE1); copy your real products.json from another device or fill in real ASINs.",
+                )
+            return ("configured", None)
+        except json.JSONDecodeError:
+            return ("invalid_json", f"{secret_path} is not valid JSON; please check its syntax.")
+
+    if skill_name == "sync-skills":
+        has_val = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            _, v = line.split("=", 1)
+            if v.strip().strip('"').strip("'"):
+                has_val = True
+                break
+        if not has_val:
+            return (
+                "template_default",
+                "Optional: set CUSTOM_REDACT_TERMS in sync-skills.env for extra personal/brand leak protection.",
+            )
+        return ("configured", None)
+
+    if template_path is not None and template_path.is_file():
+        try:
+            tpl_text = template_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+            if text.replace("\r\n", "\n") == tpl_text:
+                return ("template_default", f"{secret_path} is still identical to template; customize if needed.")
+        except OSError:
+            pass
+    return ("configured", None)
+
+
 def check_node_version() -> tuple[bool, str]:
     node_bin = shutil.which("node")
     if not node_bin:
@@ -1171,10 +1296,11 @@ def run_verify(
     agent: str,
     user_mode: bool,
 ) -> dict[str, Any]:
-    """Verify mounts, SKILL.md readability, runtime dependencies, and local secrets."""
+    """Verify mounts, SKILL.md UI visibility, runtime dependencies, and local config readiness."""
     checks: list[dict[str, Any]] = []
     warnings: list[str] = []
     errors: list[str] = []
+    onboarding_actions: list[dict[str, Any]] = []
 
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     has_openpyxl = importlib.util.find_spec("openpyxl") is not None
@@ -1198,6 +1324,10 @@ def run_verify(
                 )
                 return "legacy_junction"
             if is_managed_copy_for_repo(dst) and (dst / "SKILL.md").is_file():
+                md_err = validate_skill_md_visibility(dst / "SKILL.md")
+                if md_err:
+                    errors.append(f"[{agent_label}] {sname}: {md_err}")
+                    return "invalid_skill_md"
                 marker = read_managed_marker(dst) or {}
                 repo_src_digest = compute_tree_digest(skill_obj["root"])
                 expected_digest = marker.get("digest")
@@ -1215,15 +1345,37 @@ def run_verify(
                 warnings.append(
                     f"[{agent_label}] {sname} at {dst} is an existing non-managed folder (not managed by repo)"
                 )
+                onboarding_actions.append(
+                    {
+                        "skill": sname,
+                        "kind": "conflict_non_managed",
+                        "optional": False,
+                        "path": str(dst),
+                        "action": f"Review existing non-managed {agent_label} folder at {dst}; check for local private data before deciding to replace.",
+                    }
+                )
                 return "conflict_non_managed"
             errors.append(f"[{agent_label}] {sname} is missing from {skills_dir}")
             return "missing"
 
         if points_into_repo(dst) and (dst / "SKILL.md").is_file():
+            md_err = validate_skill_md_visibility(dst / "SKILL.md")
+            if md_err:
+                errors.append(f"[{agent_label}] {sname}: {md_err}")
+                return "invalid_skill_md"
             return "ok"
         if dst.exists():
             warnings.append(
                 f"[{agent_label}] {sname} at {dst} is an existing non-managed folder (not linked to repo)"
+            )
+            onboarding_actions.append(
+                {
+                    "skill": sname,
+                    "kind": "conflict_non_managed",
+                    "optional": False,
+                    "path": str(dst),
+                    "action": f"Review existing non-managed {agent_label} folder at {dst}; check for local private data before deciding to replace.",
+                }
             )
             return "conflict_non_managed"
         errors.append(f"[{agent_label}] {sname} is missing from {skills_dir}")
@@ -1238,6 +1390,14 @@ def run_verify(
             if (ANTIGRAVITY_PLUGINS_DIR / name).is_dir():
                 warnings.append(
                     f"[antigravity] legacy plugin exists for '{name}' at {ANTIGRAVITY_PLUGINS_DIR / name}"
+                )
+                onboarding_actions.append(
+                    {
+                        "skill": name,
+                        "kind": "legacy_plugin",
+                        "optional": False,
+                        "action": f"Disable/uninstall legacy Antigravity plugin '{name}' via customization://{name} to avoid duplicates in the '/' menu.",
+                    }
                 )
 
         if agent in ("all", "codex") and (agent == "codex" or CODEX_DIR.exists()):
@@ -1254,9 +1414,26 @@ def run_verify(
                 warnings.append(
                     f"[runtime] amazon-ads-optimizer requires Python 3.10+ (current launcher: {py_ver})"
                 )
+                onboarding_actions.append(
+                    {
+                        "skill": name,
+                        "kind": "dependency",
+                        "optional": False,
+                        "action": f"Install Python 3.10+ (currently running {py_ver}).",
+                    }
+                )
             if not has_openpyxl:
                 warnings.append(
                     "[runtime] amazon-ads-optimizer Excel (.xlsx) input needs openpyxl (pip install openpyxl); CSV works without it"
+                )
+                onboarding_actions.append(
+                    {
+                        "skill": name,
+                        "kind": "dependency",
+                        "optional": True,
+                        "action": "Install openpyxl if you analyze Excel (.xlsx) Amazon ad reports (CSV works without it).",
+                        "command": "python -m pip install openpyxl",
+                    }
                 )
         elif name == "web-access":
             item["runtime"]["node"] = node_ver
@@ -1265,19 +1442,50 @@ def run_verify(
                 warnings.append(
                     f"[runtime] web-access CDP scripts require Node.js 22+ (detected: {node_ver})"
                 )
+                onboarding_actions.append(
+                    {
+                        "skill": name,
+                        "kind": "dependency",
+                        "optional": True,
+                        "action": f"Install Node.js 22+ (detected: {node_ver}) if you need local CDP browser automation.",
+                    }
+                )
         else:
             item["runtime"]["python"] = py_ver
 
-        # Local secrets presence check
+        # Local secrets / config readiness check (distinguishes missing vs unedited template vs configured)
         target_raw = skill["manifest"].get("localSecretsTarget")
+        tpl_rel = skill["manifest"].get("localSecretsTemplate")
         if target_raw:
             secret_path = Path(target_raw).expanduser()
+            template_path = (skill["root"] / tpl_rel) if tpl_rel else None
             exists = secret_path.is_file()
-            item["secrets"] = {"path": str(secret_path), "exists": exists}
-            if not exists:
+            sec_status, sec_hint = inspect_local_secret_status(name, secret_path, template_path)
+            item["secrets"] = {"path": str(secret_path), "exists": exists, "status": sec_status}
+            if sec_status == "missing":
                 warnings.append(
                     f"[secrets] {name} local config not found at {secret_path} "
                     f"(run setup.py --init-secrets to create from template without overwriting)"
+                )
+                onboarding_actions.append(
+                    {
+                        "skill": name,
+                        "kind": "config_missing",
+                        "optional": name in {"web-access", "sync-skills"},
+                        "path": str(secret_path),
+                        "action": sec_hint or f"Initialize {secret_path}",
+                    }
+                )
+            elif sec_status in {"template_default", "template_placeholder", "invalid_json"}:
+                warnings.append(f"[config] {name} at {secret_path} is {sec_status}: {sec_hint}")
+                onboarding_actions.append(
+                    {
+                        "skill": name,
+                        "kind": sec_status,
+                        "optional": name in {"web-access", "sync-skills"},
+                        "path": str(secret_path),
+                        "action": sec_hint or f"Configure {secret_path}",
+                    }
                 )
 
         checks.append(item)
@@ -1288,6 +1496,7 @@ def run_verify(
         "repo": str(REPO_ROOT),
         "platform": platform.system(),
         "skills": checks,
+        "onboardingActions": onboarding_actions,
         "errors": errors,
         "warnings": warnings,
     }
@@ -1441,6 +1650,12 @@ def main() -> int:
                 print(f"\nWarnings ({len(result['warnings'])}):")
                 for w in result["warnings"]:
                     print(f"  WARN  {w}")
+            if result.get("onboardingActions"):
+                print(f"\nNew-device setup actions ({len(result['onboardingActions'])}):")
+                for act in result["onboardingActions"]:
+                    opt = " (optional)" if act.get("optional") else ""
+                    cmd_hint = f" | cmd: {act['command']}" if act.get("command") else ""
+                    print(f"  TODO  [{act['skill']}] {act['action']}{opt}{cmd_hint}")
             if result["errors"]:
                 print(f"\nErrors ({len(result['errors'])}):")
                 for e in result["errors"]:
