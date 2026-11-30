@@ -19,6 +19,7 @@ from typing import Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LEDGER_PATH = SKILL_ROOT / "ledger.json"
+MANAGED_COPY_MARKER = ".agent-skills-managed.json"
 
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 BACKTICK_PATH_RE = re.compile(
@@ -101,6 +102,17 @@ def resolve_repo_dir(cli_repo: str | None) -> Path:
     for parent in [cur, *cur.parents]:
         if (parent / ".git").exists() and (parent / "skills").is_dir():
             return parent
+    marker = SKILL_ROOT / MANAGED_COPY_MARKER
+    if marker.is_file():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            raw = data.get("repoRoot") if isinstance(data, dict) else None
+            if isinstance(raw, str) and raw.strip():
+                cand = Path(raw.strip()).expanduser().resolve()
+                if (cand / "skills").is_dir():
+                    return cand
+        except (OSError, json.JSONDecodeError):
+            pass
     return SKILL_ROOT.parent.parent
 
 
@@ -1232,7 +1244,7 @@ def main() -> int:
         description="Zero-token sliced skill auditor helper (map, AST outline, rules-map, hash ledger)"
     )
     parser.add_argument("--repo", help="Path to agent-skills repository")
-    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH, help="Path to audit ledger JSON")
+    parser.add_argument("--ledger", type=Path, default=None, help="Path to audit ledger JSON")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_ov = sub.add_parser("overview", help="Overview of all skills, sizes, L1 warnings, and audit coverage")
@@ -1276,7 +1288,9 @@ def main() -> int:
 
     args = parser.parse_args()
     repo = resolve_repo_dir(args.repo)
-    ledger = load_ledger(args.ledger)
+    repo_ledger = repo / "skills" / "skill-auditor" / "ledger.json"
+    ledger_path = args.ledger if args.ledger is not None else (repo_ledger if repo_ledger.parent.is_dir() else DEFAULT_LEDGER_PATH)
+    ledger = load_ledger(ledger_path)
 
     if args.command == "overview":
         return cmd_overview(repo, ledger, as_json=args.json)
@@ -1290,9 +1304,9 @@ def main() -> int:
         if args.ledger_cmd == "show":
             return cmd_ledger_show(repo, ledger, args.skill, as_json=args.json)
         if args.ledger_cmd == "record":
-            return cmd_ledger_record(repo, args.ledger, args)
+            return cmd_ledger_record(repo, ledger_path, args)
         if args.ledger_cmd == "resolve":
-            return cmd_ledger_resolve(args.ledger, args.skill, args.id)
+            return cmd_ledger_resolve(ledger_path, args.skill, args.id)
     return 1
 
 

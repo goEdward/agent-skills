@@ -17,6 +17,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -35,6 +36,18 @@ SKILL_MGMT_RULE_SRC = RULES_DIR / "skills-management.md"
 LOCAL_VIEWS_DIR = REPO_ROOT / ".local-views"
 
 MAINTAINER_ONLY_SKILLS = {"sync-skills", "skill-auditor"}
+MANAGED_COPY_MARKER = ".agent-skills-managed.json"
+REPO_CANONICAL_URL = "https://github.com/goEdward/agent-skills"
+COPY_IGNORE_NAMES = {"__pycache__", ".DS_Store", "Thumbs.db", MANAGED_COPY_MARKER}
+COPY_IGNORE_SUFFIXES = {".pyc", ".pyo"}
+PRIVATE_ADOPT_BLOCK_RE = re.compile(
+    r"(?:^|/)(?:\.env(?:\.[^/]+)?|products\.json)$|\.(?:local|secret)\.[^/]+$|\.(?:pem|key|p12|pfx)$",
+    re.IGNORECASE,
+)
+PRIVATE_ADOPT_ALLOW_RE = re.compile(
+    r"(?:^|/)(?:\.env\.example|\.env\.template|config\.example\.[^/]+|products\.example\.json)$|\.example\.env$",
+    re.IGNORECASE,
+)
 
 ANTIGRAVITY_CONFIG_DIR = Path.home() / ".gemini" / "config"
 ANTIGRAVITY_SKILLS_DIR = ANTIGRAVITY_CONFIG_DIR / "skills"
@@ -236,19 +249,209 @@ def safe_rmtree(path: Path) -> None:
     path.rmdir()
 
 
+def use_managed_copy_mode() -> bool:
+    """Return True on Windows where shallow directory scanners (e.g. Antigravity UI) skip Junctions/symlinks."""
+    return platform.system() == "Windows"
+
+
+def normalize_path_for_compare(path: Path) -> str:
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    cleaned = strip_win_extended_prefix(resolved)
+    return os.path.normcase(os.path.normpath(cleaned))
+
+
+def read_managed_marker(path: Path) -> dict[str, Any] | None:
+    if is_reparse_or_symlink(path) or not path.is_dir():
+        return None
+    marker_path = path / MANAGED_COPY_MARKER
+    if not marker_path.is_file():
+        return None
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("managedBy") == "agent-skills":
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def is_managed_copy_for_repo(path: Path) -> bool:
+    marker = read_managed_marker(path)
+    if not marker:
+        return False
+    recorded_repo = marker.get("repoRoot")
+    if not isinstance(recorded_repo, str) or not recorded_repo.strip():
+        return False
+    return normalize_path_for_compare(Path(recorded_repo)) == normalize_path_for_compare(REPO_ROOT)
+
+
+def is_managed_mount(path: Path) -> bool:
+    """Return True if path is either a symlink/junction into this repo or a managed real directory copy."""
+    return points_into_repo(path) or is_managed_copy_for_repo(path)
+
+
+def iter_tree_files(root: Path) -> list[tuple[str, Path]]:
+    """List all files under root (following links in source), ignoring transient cache/OS metadata."""
+    entries: list[tuple[str, Path]] = []
+    if not root.exists():
+        return entries
+
+    def _walk(cur: Path, rel_prefix: str) -> None:
+        for child in sorted(cur.iterdir(), key=lambda p: p.name):
+            name = child.name
+            if name in COPY_IGNORE_NAMES:
+                continue
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            if child.is_dir():
+                _walk(child, rel)
+            elif child.is_file():
+                if child.suffix.lower() in COPY_IGNORE_SUFFIXES:
+                    continue
+                entries.append((rel, child))
+
+    _walk(root, "")
+    return entries
+
+
+def compute_tree_digest(root: Path, *, normalize_eol: bool = False) -> str:
+    """Deterministic 16-char SHA-256 digest of a skill directory tree."""
+    h = hashlib.sha256()
+    for rel, fpath in iter_tree_files(root):
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        raw = fpath.read_bytes()
+        if normalize_eol and b"\x00" not in raw[:8192]:
+            raw = raw.replace(b"\r\n", b"\n")
+        h.update(raw)
+        h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+def copy_tree_real(src: Path, dst: Path) -> None:
+    """Recursively copy src to dst using ONLY real directories and real files (zero Junctions/symlinks)."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for child in sorted(src.iterdir(), key=lambda p: p.name):
+        name = child.name
+        if name in COPY_IGNORE_NAMES:
+            continue
+        target = dst / name
+        if child.is_dir():
+            copy_tree_real(child, target)
+        elif child.is_file():
+            if child.suffix.lower() in COPY_IGNORE_SUFFIXES:
+                continue
+            shutil.copy2(child, target)
+
+
+def write_managed_marker(
+    dst: Path,
+    *,
+    skill_name: str,
+    agent_name: str,
+    src_label: str,
+    digest: str,
+    repo_source_digest: str,
+) -> None:
+    payload = {
+        "schemaVersion": 1,
+        "managedBy": "agent-skills",
+        "repoRoot": strip_win_extended_prefix(str(REPO_ROOT.resolve())),
+        "skill": skill_name,
+        "agent": agent_name,
+        "source": src_label,
+        "digest": digest,
+        "repoSourceDigest": repo_source_digest,
+    }
+    (dst / MANAGED_COPY_MARKER).write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def sync_real_directory_copy(
+    src: Path,
+    dst: Path,
+    *,
+    skill_root: Path,
+    skill_name: str,
+    agent_name: str,
+    src_label: str,
+    dry_run: bool,
+) -> str:
+    """Create or refresh a managed real directory copy at dst (Windows UI-safe, zero Junctions)."""
+    digest = compute_tree_digest(src)
+    repo_source_digest = compute_tree_digest(skill_root)
+    if dry_run:
+        return digest
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".{dst.name}.agent-skills-tmp"
+    if path_entry_exists(tmp):
+        safe_rmtree(tmp)
+    copy_tree_real(src, tmp)
+    write_managed_marker(
+        tmp,
+        skill_name=skill_name,
+        agent_name=agent_name,
+        src_label=src_label,
+        digest=digest,
+        repo_source_digest=repo_source_digest,
+    )
+    if path_entry_exists(dst):
+        if is_reparse_or_symlink(dst):
+            remove_link(dst)
+        else:
+            safe_rmtree(dst)
+    try:
+        tmp.replace(dst)
+    except OSError:
+        shutil.move(str(tmp), str(dst))
+    return digest
+
+
+def has_private_user_files(root: Path) -> bool:
+    for rel, _ in iter_tree_files(root):
+        if PRIVATE_ADOPT_ALLOW_RE.search(rel):
+            continue
+        if PRIVATE_ADOPT_BLOCK_RE.search(rel):
+            return True
+    return False
+
+
+def can_safely_adopt_real_copy(src: Path, dst: Path, skill_name: str) -> bool:
+    """Return True if an unmarked real directory at dst is a safe repo copy with no extra local/private files."""
+    if is_reparse_or_symlink(dst) or not dst.is_dir():
+        return False
+    if has_private_user_files(dst):
+        return False
+    # 1. Exact (EOL-normalized) content match is always 100% lossless to adopt
+    if compute_tree_digest(src, normalize_eol=True) == compute_tree_digest(dst, normalize_eol=True):
+        return True
+    # 2. Otherwise require explicit repo manifest match AND zero extra non-repo files in dst
+    manifest_path = dst / "skill.manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if (
+        manifest.get("repository") != REPO_CANONICAL_URL
+        or manifest.get("sourcePath") != f"skills/{skill_name}"
+    ):
+        return False
+    src_rels = {rel for rel, _ in iter_tree_files(src)}
+    dst_rels = {rel for rel, _ in iter_tree_files(dst)}
+    return bool(dst_rels) and dst_rels.issubset(src_rels)
+
+
 def create_dir_link(src: Path, dst: Path, dry_run: bool) -> None:
     if dry_run:
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if platform.system() == "Windows":
-        res = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode == 0:
-            return
-        os.symlink(src, dst, target_is_directory=True)
+    if use_managed_copy_mode():
+        copy_tree_real(src, dst)
     else:
         os.symlink(src, dst)
 
@@ -260,13 +463,9 @@ def link_or_copy_file(src: Path, dst: Path) -> None:
             remove_link(dst)
         else:
             dst.unlink()
-    if platform.system() == "Windows":
-        try:
-            os.symlink(src, dst)
-            return
-        except OSError:
-            shutil.copy2(src, dst)
-            return
+    if use_managed_copy_mode():
+        shutil.copy2(src, dst)
+        return
     os.symlink(src, dst)
 
 
@@ -359,12 +558,16 @@ def mount_link_based_agent(
     if uninstall:
         if target_dir.is_dir():
             for child in sorted(target_dir.iterdir()):
-                if points_into_repo(child):
+                if is_managed_mount(child):
                     report["pruned"].append(child.name)
                     if not quiet:
-                        print(f"  Removing link: {child.name}")
+                        kind = "link" if is_reparse_or_symlink(child) else "managed copy"
+                        print(f"  Removing {kind}: {child.name}")
                     if not dry_run:
-                        remove_link(child)
+                        if is_reparse_or_symlink(child):
+                            remove_link(child)
+                        else:
+                            safe_rmtree(child)
         if path_entry_exists(view_agent_root) and not dry_run:
             safe_rmtree(view_agent_root)
         return report
@@ -372,12 +575,18 @@ def mount_link_based_agent(
     desired_names = {s["name"] for s in selected_skills}
     if target_dir.is_dir():
         for child in sorted(target_dir.iterdir()):
-            if child.name not in desired_names and points_into_repo(child):
+            if child.name not in desired_names and is_managed_mount(child):
                 report["pruned"].append(child.name)
                 if not quiet:
-                    print(f"  Pruning unselected/stale link: {child.name}")
+                    kind = "link" if is_reparse_or_symlink(child) else "managed copy"
+                    print(f"  Pruning unselected/stale {kind}: {child.name}")
                 if not dry_run:
-                    remove_link(child)
+                    if is_reparse_or_symlink(child):
+                        remove_link(child)
+                    else:
+                        safe_rmtree(child)
+
+    copy_mode = use_managed_copy_mode()
 
     for skill in selected_skills:
         name = skill["name"]
@@ -389,6 +598,98 @@ def mount_link_based_agent(
             src_label = src.relative_to(REPO_ROOT).as_posix()
         dst = target_dir / name
 
+        if copy_mode:
+            src_digest = compute_tree_digest(src) if src.exists() else ""
+            repo_src_digest = compute_tree_digest(skill["root"]) if skill["root"].exists() else ""
+            if path_entry_exists(dst):
+                if is_managed_copy_for_repo(dst):
+                    marker = read_managed_marker(dst) or {}
+                    if (
+                        not dry_run
+                        and src_digest
+                        and marker.get("digest") == src_digest
+                        and marker.get("repoSourceDigest") == repo_src_digest
+                        and compute_tree_digest(dst) == src_digest
+                    ):
+                        report["ok"].append(name)
+                        if not quiet:
+                            print(f"  OK       {name} -> {src_label} (managed copy)")
+                        continue
+                    report["updated"].append(name)
+                    if not quiet:
+                        print(f"  Updating {name} -> {src_label} (managed copy)")
+                    sync_real_directory_copy(
+                        src,
+                        dst,
+                        skill_root=skill["root"],
+                        skill_name=name,
+                        agent_name=agent_name,
+                        src_label=src_label,
+                        dry_run=dry_run,
+                    )
+                elif points_into_repo(dst):
+                    # Auto-migrate legacy Windows Junction/symlink into UI-compatible real directory copy
+                    report["updated"].append(name)
+                    if not quiet:
+                        print(f"  Migrating junction -> real copy: {name} -> {src_label}")
+                    sync_real_directory_copy(
+                        src,
+                        dst,
+                        skill_root=skill["root"],
+                        skill_name=name,
+                        agent_name=agent_name,
+                        src_label=src_label,
+                        dry_run=dry_run,
+                    )
+                elif not dry_run and src.exists() and can_safely_adopt_real_copy(src, dst, name):
+                    report["updated"].append(name)
+                    if not quiet:
+                        print(f"  Adopting existing copy -> managed sync: {name} -> {src_label}")
+                    sync_real_directory_copy(
+                        src,
+                        dst,
+                        skill_root=skill["root"],
+                        skill_name=name,
+                        agent_name=agent_name,
+                        src_label=src_label,
+                        dry_run=dry_run,
+                    )
+                elif force:
+                    report["updated"].append(name)
+                    if not quiet:
+                        print(f"  Replacing (--force) {name} -> {src_label} (managed copy)")
+                    sync_real_directory_copy(
+                        src,
+                        dst,
+                        skill_root=skill["root"],
+                        skill_name=name,
+                        agent_name=agent_name,
+                        src_label=src_label,
+                        dry_run=dry_run,
+                    )
+                else:
+                    report["skippedConflicts"].append(str(dst))
+                    if not quiet:
+                        print(
+                            f"  SKIP     {name}: existing non-managed folder/link at {dst} "
+                            f"(use --force to replace)"
+                        )
+            else:
+                report["mounted"].append(name)
+                if not quiet:
+                    print(f"  Mounting {name} -> {src_label} (managed copy)")
+                sync_real_directory_copy(
+                    src,
+                    dst,
+                    skill_root=skill["root"],
+                    skill_name=name,
+                    agent_name=agent_name,
+                    src_label=src_label,
+                    dry_run=dry_run,
+                )
+            continue
+
+        # POSIX symlink mode (macOS / Linux)
         if path_entry_exists(dst):
             if points_into_repo(dst):
                 try:
@@ -404,6 +705,13 @@ def mount_link_based_agent(
                     print(f"  Updating {name} -> {src_label}")
                 if not dry_run:
                     remove_link(dst)
+                create_dir_link(src, dst, dry_run=dry_run)
+            elif is_managed_copy_for_repo(dst):
+                report["updated"].append(name)
+                if not quiet:
+                    print(f"  Updating managed copy -> symlink: {name} -> {src_label}")
+                if not dry_run:
+                    safe_rmtree(dst)
                 create_dir_link(src, dst, dry_run=dry_run)
             elif force:
                 report["updated"].append(name)
@@ -652,6 +960,8 @@ def is_managed_antigravity_rule(child: Path, repo_rules: dict[str, Path]) -> boo
         return True
     if child.name == SKILL_MGMT_RULE_SRC.name and "# Personal Skill Management Rule" in child_text:
         return True
+    if child.name == "web-access-routing.md" and "# Web Access 路由规则" in child_text:
+        return True
     return False
 
 
@@ -702,6 +1012,19 @@ def sync_antigravity_rules(
         if dry_run:
             if not quiet:
                 print(f"  [dry-run] sync {dst} <- {src.relative_to(REPO_ROOT).as_posix()}")
+            continue
+        if use_managed_copy_mode():
+            if dst.is_file() and not is_reparse_or_symlink(dst):
+                try:
+                    if dst.read_bytes() == src.read_bytes():
+                        if not quiet:
+                            print(f"  OK       {filename} (synced copy)")
+                        continue
+                except OSError:
+                    pass
+            link_or_copy_file(src, dst)
+            if not quiet:
+                print(f"  Copied   {filename} <- {src.relative_to(REPO_ROOT).as_posix()}")
             continue
         if dst.is_symlink():
             try:
@@ -862,48 +1185,66 @@ def run_verify(
         errors.extend(legacy_errors)
         warnings.extend(legacy_warnings)
 
+    copy_mode = use_managed_copy_mode()
+
+    def _verify_agent_mount(agent_label: str, skills_dir: Path, skill_obj: dict[str, Any]) -> str:
+        sname = skill_obj["name"]
+        dst = skills_dir / sname
+        if copy_mode:
+            if is_reparse_or_symlink(dst) and points_into_repo(dst):
+                errors.append(
+                    f"[{agent_label}] {sname} at {dst} is a Windows junction/symlink "
+                    f"(UI directory scanners skip junctions; re-run setup.py to migrate to a managed real directory copy)"
+                )
+                return "legacy_junction"
+            if is_managed_copy_for_repo(dst) and (dst / "SKILL.md").is_file():
+                marker = read_managed_marker(dst) or {}
+                repo_src_digest = compute_tree_digest(skill_obj["root"])
+                expected_digest = marker.get("digest")
+                if (
+                    marker.get("repoSourceDigest") != repo_src_digest
+                    or not expected_digest
+                    or compute_tree_digest(dst) != expected_digest
+                ):
+                    warnings.append(
+                        f"[{agent_label}] {sname} managed copy at {dst} is out of sync with repo (re-run setup.py to update)"
+                    )
+                    return "outdated_copy"
+                return "ok"
+            if dst.exists():
+                warnings.append(
+                    f"[{agent_label}] {sname} at {dst} is an existing non-managed folder (not managed by repo)"
+                )
+                return "conflict_non_managed"
+            errors.append(f"[{agent_label}] {sname} is missing from {skills_dir}")
+            return "missing"
+
+        if points_into_repo(dst) and (dst / "SKILL.md").is_file():
+            return "ok"
+        if dst.exists():
+            warnings.append(
+                f"[{agent_label}] {sname} at {dst} is an existing non-managed folder (not linked to repo)"
+            )
+            return "conflict_non_managed"
+        errors.append(f"[{agent_label}] {sname} is missing from {skills_dir}")
+        return "missing"
+
     for skill in selected_skills:
         name = skill["name"]
         item: dict[str, Any] = {"skill": name, "mounts": {}, "runtime": {}, "secrets": None}
 
         if agent in ("all", "antigravity"):
-            dst = ANTIGRAVITY_SKILLS_DIR / name
-            if points_into_repo(dst) and (dst / "SKILL.md").is_file():
-                item["mounts"]["antigravity"] = "ok"
-            elif dst.exists():
-                item["mounts"]["antigravity"] = "conflict_non_managed"
-                warnings.append(
-                    f"[antigravity] {name} at {dst} is an existing non-managed folder (not linked to repo)"
-                )
-            else:
-                item["mounts"]["antigravity"] = "missing"
-                errors.append(f"[antigravity] {name} is missing from {ANTIGRAVITY_SKILLS_DIR}")
+            item["mounts"]["antigravity"] = _verify_agent_mount("antigravity", ANTIGRAVITY_SKILLS_DIR, skill)
             if (ANTIGRAVITY_PLUGINS_DIR / name).is_dir():
                 warnings.append(
                     f"[antigravity] legacy plugin exists for '{name}' at {ANTIGRAVITY_PLUGINS_DIR / name}"
                 )
 
         if agent in ("all", "codex") and (agent == "codex" or CODEX_DIR.exists()):
-            dst = CODEX_SKILLS_DIR / name
-            if points_into_repo(dst) and (dst / "SKILL.md").is_file():
-                item["mounts"]["codex"] = "ok"
-            elif dst.exists():
-                item["mounts"]["codex"] = "conflict_non_managed"
-                warnings.append(f"[codex] {name} at {dst} is an existing non-managed folder (not linked to repo)")
-            else:
-                item["mounts"]["codex"] = "missing"
-                errors.append(f"[codex] {name} is missing from {CODEX_SKILLS_DIR}")
+            item["mounts"]["codex"] = _verify_agent_mount("codex", CODEX_SKILLS_DIR, skill)
 
         if agent == "claude" or (agent == "all" and CLAUDE_DIR.exists()):
-            dst = CLAUDE_SKILLS_DIR / name
-            if points_into_repo(dst) and (dst / "SKILL.md").is_file():
-                item["mounts"]["claude"] = "ok"
-            elif dst.exists():
-                item["mounts"]["claude"] = "conflict_non_managed"
-                warnings.append(f"[claude] {name} at {dst} is an existing non-managed folder")
-            else:
-                item["mounts"]["claude"] = "missing"
-                errors.append(f"[claude] {name} is missing from {CLAUDE_SKILLS_DIR}")
+            item["mounts"]["claude"] = _verify_agent_mount("claude", CLAUDE_SKILLS_DIR, skill)
 
         # Runtime dependency checks per skill
         if name == "amazon-ads-optimizer":
@@ -953,18 +1294,18 @@ def run_verify(
 
 
 def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
-    agy_links = [s["name"] for s in all_skills if points_into_repo(ANTIGRAVITY_SKILLS_DIR / s["name"])]
+    agy_links = [s["name"] for s in all_skills if is_managed_mount(ANTIGRAVITY_SKILLS_DIR / s["name"])]
     agy_legacy_errors, agy_legacy_warnings = inspect_antigravity_skills_json()
     rule_sources = collect_antigravity_rule_sources(all_skills, include_maintainer_rules=True)
     agy_rules_ok = sum(1 for fname, _ in rule_sources if (ANTIGRAVITY_RULES_DIR / fname).exists())
-    codex_links = [s["name"] for s in all_skills if points_into_repo(CODEX_SKILLS_DIR / s["name"])]
+    codex_links = [s["name"] for s in all_skills if is_managed_mount(CODEX_SKILLS_DIR / s["name"])]
     codex_rule_ok = (
         CODEX_AGENTS_MD.is_file()
         and MANAGED_BLOCK_START in CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
     )
     claude_installed = CLAUDE_DIR.exists()
     claude_links = (
-        [s["name"] for s in all_skills if points_into_repo(CLAUDE_SKILLS_DIR / s["name"])]
+        [s["name"] for s in all_skills if is_managed_mount(CLAUDE_SKILLS_DIR / s["name"])]
         if claude_installed
         else []
     )

@@ -421,6 +421,66 @@ class AuditorTests(unittest.TestCase):
         self.assertEqual(strict["directiveSpecificity"], 1.0)
         self.assertFalse(strict["vagueSignal"])
 
+    def test_managed_copy_resolves_real_repo_and_repo_ledger(self) -> None:
+        # Simulate Windows managed real-directory copy placed outside the Git repo
+        import shutil
+
+        copied_skill = Path(self._tmp.name) / "external-mount" / "skill-auditor"
+        (copied_skill / "scripts").mkdir(parents=True)
+        shutil.copy2(AUDITOR_SCRIPT, copied_skill / "scripts" / "auditor.py")
+        (copied_skill / ".agent-skills-managed.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "managedBy": "agent-skills",
+                    "repoRoot": str(self.repo.resolve()),
+                    "skill": "skill-auditor",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        # Ensure repo has skills/skill-auditor directory so default ledger resolves inside repo
+        repo_auditor_dir = self.repo / "skills" / "skill-auditor"
+        repo_auditor_dir.mkdir(parents=True, exist_ok=True)
+
+        proc = subprocess.run(
+            [sys.executable, str(copied_skill / "scripts" / "auditor.py"), "overview", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        ov = json.loads(proc.stdout)
+        self.assertEqual(Path(ov["repo"]).resolve(), self.repo.resolve())
+
+        rec = subprocess.run(
+            [
+                sys.executable,
+                str(copied_skill / "scripts" / "auditor.py"),
+                "ledger",
+                "record",
+                "--skill",
+                "demo-skill",
+                "--kind",
+                "lens",
+                "--target",
+                "D1",
+                "--status",
+                "clean",
+                "--note",
+                "Verified from Windows managed copy",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        self.assertTrue((repo_auditor_dir / "ledger.json").is_file())
+        self.assertFalse((copied_skill / "ledger.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

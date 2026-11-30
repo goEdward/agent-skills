@@ -30,6 +30,7 @@ CLAUDE_DIR = Path.home() / ".claude"
 CLAUDE_SKILLS_DIR = CLAUDE_DIR / "skills"
 MANAGED_BLOCK_START = "<!-- agent-skills:start -->"
 MANAGED_BLOCK_END = "<!-- agent-skills:end -->"
+MANAGED_COPY_MARKER = ".agent-skills-managed.json"
 
 FORBIDDEN_FILENAME_PATTERNS = [
     re.compile(r"(^|/)\.env(\.[^/]+)?$", re.IGNORECASE),
@@ -174,6 +175,22 @@ def load_local_env(env_path: Path = DEFAULT_SECRETS_FILE) -> dict[str, str]:
     return data
 
 
+def read_managed_copy_repo_root(skill_dir: Path) -> Path | None:
+    """Read repoRoot from .agent-skills-managed.json inside a Windows managed real-directory copy."""
+    marker = skill_dir / MANAGED_COPY_MARKER
+    if not marker.is_file():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("managedBy") == "agent-skills":
+            raw = data.get("repoRoot")
+            if isinstance(raw, str) and raw.strip():
+                return Path(raw.strip()).expanduser().resolve()
+    except (OSError, json.JSONDecodeError):
+        pass
+    return None
+
+
 def resolve_repo_dir(cli_repo: str | None, local_env: dict[str, str]) -> Path:
     if cli_repo:
         return Path(cli_repo).expanduser().resolve()
@@ -185,6 +202,11 @@ def resolve_repo_dir(cli_repo: str | None, local_env: dict[str, str]) -> Path:
     for parent in [cur, *cur.parents]:
         if (parent / ".git").exists():
             return parent
+    # When invoked from a Windows managed real-directory copy, read .agent-skills-managed.json
+    skill_root = Path(__file__).resolve().parent.parent
+    managed_repo = read_managed_copy_repo_root(skill_root)
+    if managed_repo is not None and (managed_repo / ".git").exists():
+        return managed_repo
     return (Path.home() / "agent-skills").resolve()
 
 
@@ -577,13 +599,56 @@ def inspect_antigravity_skills_json(repo: Path) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
-def is_skill_mounted_to_repo(link_path: Path, repo: Path) -> bool:
-    """Return True if link_path exists, resolves inside repo, and contains SKILL.md."""
-    if not (link_path.exists() or link_path.is_symlink()):
-        return False
+def strip_win_extended_prefix(raw: str) -> str:
+    if raw.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + raw[8:]
+    if raw.startswith("\\\\?\\"):
+        return raw[4:]
+    return raw
+
+
+def normalize_path_for_compare(path: Path) -> str:
     try:
-        link_path.resolve().relative_to(repo.resolve())
-        return (link_path / "SKILL.md").is_file()
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    return os.path.normcase(os.path.normpath(strip_win_extended_prefix(resolved)))
+
+
+def is_reparse_or_symlink(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if platform.system() == "Windows":
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+        except OSError:
+            return False
+    return False
+
+
+def is_skill_mounted_to_repo(mount_path: Path, repo: Path) -> bool:
+    """Return True if mount_path is properly mounted from repo and contains SKILL.md.
+
+    - On Windows: requires a managed real directory copy (.agent-skills-managed.json) and rejects
+      Junctions/symlinks because shallow directory scanners (Antigravity UI) skip reparse points.
+    - On macOS/Linux: accepts symlinks/directories resolving inside repo.
+    """
+    if not (mount_path.exists() or mount_path.is_symlink()):
+        return False
+    if platform.system() == "Windows":
+        if is_reparse_or_symlink(mount_path) or not mount_path.is_dir():
+            return False
+        managed_repo = read_managed_copy_repo_root(mount_path)
+        if managed_repo is None:
+            return False
+        return (
+            normalize_path_for_compare(managed_repo) == normalize_path_for_compare(repo)
+            and (mount_path / "SKILL.md").is_file()
+        )
+    try:
+        mount_path.resolve().relative_to(repo.resolve())
+        return (mount_path / "SKILL.md").is_file()
     except (OSError, ValueError):
         return False
 

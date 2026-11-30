@@ -72,13 +72,24 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
     def _link_dir(self, src: Path, dst: Path) -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
         if platform.system() == "Windows":
-            res = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
-                capture_output=True,
-                text=True,
+            import shutil
+
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+            (dst / ".agent-skills-managed.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "managedBy": "agent-skills",
+                        "repoRoot": str(self.fake_repo.resolve()),
+                        "skill": src.name,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
             )
-            if res.returncode == 0:
-                return
+            return
         os.symlink(src, dst, target_is_directory=True)
 
     def _link_sync_skill(self) -> None:
@@ -167,6 +178,34 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
         res_ok = self.sync_tool.run_doctor(self.fake_repo, {})
         self.assertTrue(res_ok["ok"], res_ok)
         self.assertEqual(res_ok["claude"], {"installed": True, "syncSkillMounted": True})
+
+    def test_windows_doctor_accepts_managed_copy_and_rejects_junction(self) -> None:
+        import shutil
+
+        dst = self.fake_agy_skills / "sync-skills"
+        shutil.copytree(self.fake_repo / "skills" / "sync-skills", dst)
+        (dst / ".agent-skills-managed.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "managedBy": "agent-skills",
+                    "repoRoot": str(self.fake_repo.resolve()),
+                    "skill": "sync-skills",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(self.sync_tool.platform, "system", return_value="Windows"):
+            self.assertTrue(self.sync_tool.is_skill_mounted_to_repo(dst, self.fake_repo))
+            # A symlink/junction on Windows must be rejected by doctor so users migrate to real copies
+            with mock.patch.object(self.sync_tool, "is_reparse_or_symlink", return_value=True):
+                self.assertFalse(self.sync_tool.is_skill_mounted_to_repo(dst, self.fake_repo))
+
+        # Managed marker also lets sync_tool resolve the real Git repo when invoked from a Windows copy
+        (self.fake_repo / ".git").mkdir(exist_ok=True)
+        resolved = self.sync_tool.read_managed_copy_repo_root(dst)
+        self.assertEqual(resolved, self.fake_repo.resolve())
 
 
 if __name__ == "__main__":

@@ -65,6 +65,42 @@ jobs:
           assert "agent-skills:start" not in codex_agents.read_text(encoding="utf-8"), "consumer mode must not edit Codex AGENTS.md"
           run_py("setup.py", "--verify", "--json")
 
+          # 1b. On Windows: verify Node.js shallow readdir sees real directories (isDirectory()===true, !isSymbolicLink())
+          #     AND verify legacy mklink /J Junction auto-migrates to a real directory without --force
+          if os.name == "nt":
+              skills_dir = home / ".gemini" / "config" / "skills"
+              node_check = (
+                  "const fs = require('fs');"
+                  f"const entries = fs.readdirSync({json.dumps(str(skills_dir))}, {{ withFileTypes: true }});"
+                  "if (entries.length < 4) { console.error('Too few entries:', entries.length); process.exit(1); }"
+                  "for (const e of entries) {"
+                  "  if (!e.isDirectory() || e.isSymbolicLink()) {"
+                  "    console.error('Bad Windows entry (UI would hide it):', e.name, 'isDir=', e.isDirectory(), 'isLink=', e.isSymbolicLink());"
+                  "    process.exit(1);"
+                  "  }"
+                  "}"
+                  "console.log('Node.js readdir check PASSED for', entries.length, 'real Windows directories');"
+              )
+              nres = subprocess.run(["node", "-e", node_check], text=True, encoding="utf-8", errors="replace")
+              if nres.returncode != 0:
+                  sys.exit(nres.returncode)
+
+              # Simulate a legacy Windows Junction and verify setup.py auto-migrates it without --force
+              import shutil
+              target_junc = skills_dir / "amazon-st-search-terms"
+              shutil.rmtree(target_junc)
+              src_skill = Path.cwd() / "skills" / "amazon-st-search-terms"
+              subprocess.run(["cmd", "/c", "mklink", "/J", str(target_junc), str(src_skill)], check=True)
+              run_py("setup.py")
+              nres2 = subprocess.run(["node", "-e", node_check], text=True, encoding="utf-8", errors="replace")
+              if nres2.returncode != 0:
+                  sys.exit(nres2.returncode)
+
+              # Simulate an unmarked manual real-directory copy and verify lossless adoption without --force
+              (target_junc / ".agent-skills-managed.json").unlink()
+              run_py("setup.py")
+              assert (target_junc / ".agent-skills-managed.json").is_file(), "unmarked identical Windows copy should be adopted automatically"
+
           # 2. Verify --init-secrets NEVER overwrites existing local secret files
           secret_db = home / ".config" / "agent-secrets" / "amazon-ads-optimizer" / "products.json"
           assert secret_db.is_file(), "products.json should be initialized from template"
@@ -73,7 +109,7 @@ jobs:
           run_py("setup.py", "--init-secrets")
           assert secret_db.read_text(encoding="utf-8") == sentinel, "--init-secrets overwrote existing local secret file!"
 
-          # 3. Maintainer mode + doctor check
+          # 3. Maintainer mode + doctor check (also invoke scripts from mounted copy on Windows)
           run_py("setup.py", "--maintainer")
           assert (home / ".gemini" / "config" / "skills" / "sync-skills").exists(), "maintainer mode must mount sync-skills"
           assert (home / ".gemini" / "config" / "skills" / "skill-auditor").exists(), "maintainer mode must mount skill-auditor"
@@ -82,6 +118,10 @@ jobs:
           assert "User custom rule line." in codex_text and "agent-skills:start" in codex_text
           run_py("setup.py", "--maintainer", "--verify", "--json")
           run_py("skills/sync-skills/scripts/sync_tool.py", "doctor")
+          if os.name == "nt":
+              # Prove copied scripts inside ~/.gemini/config/skills/ resolve the real Git repo via .agent-skills-managed.json
+              run_py(str(home / ".gemini" / "config" / "skills" / "sync-skills" / "scripts" / "sync_tool.py"), "doctor")
+              run_py(str(home / ".gemini" / "config" / "skills" / "skill-auditor" / "scripts" / "auditor.py"), "overview")
 
           # 4. Uninstall cleanly without harming user custom rules or local secret files
           run_py("setup.py", "--maintainer", "--uninstall")

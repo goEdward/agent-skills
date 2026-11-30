@@ -24,9 +24,9 @@
 1. **获取或更新仓库到本地目录**（如 `~/agent-skills` 或用户指定路径 `<dir>`）：
    - 已有 Git：首次执行 `git clone https://github.com/goEdward/agent-skills.git "<dir>"`；更新执行 `git -C "<dir>" pull --ff-only`。
    - 无 Git 环境兜底：下载仓库 ZIP（`https://github.com/goEdward/agent-skills/archive/refs/heads/main.zip`）解压至 `<dir>`。
-2. **始终通过 `setup.py` 执行挂载**（统一以符号链接 / Windows 目录联接挂载到 `~/.gemini/config/skills/`、`~/.codex/skills/` 等目录；默认就是干净的使用者模式，不会安装 `sync-skills` 或维护者规则）：
+2. **始终通过 `setup.py` 执行挂载**（macOS / Linux 使用符号链接；**Windows 使用带内容哈希校验的受管真实目录副本**，彻底避免 Antigravity / Codex 前端扫描跳过 Windows 目录联接 `Junction` 导致界面不显示，同时无需管理员权限；默认就是干净的使用者模式，不会安装 `sync-skills`、`skill-auditor` 或维护者规则）：
    - macOS / Linux：`python3 "<dir>/setup.py" --init-secrets`（只装部分时加 `--only listing-generation,amazon-st-search-terms`）
-   - Windows：`py -3 "<dir>\setup.py" --init-secrets`（无 `py` 时用 `python`）
+   - Windows：`py -3 "<dir>\setup.py" --init-secrets`（无 `py` 时用 `python`；重跑会自动把旧版 Junction 迁移为受管真实目录，并在 `git pull` 后按哈希自动同步最新内容）
    - 若用户本机已有同名非托管目录导致 `SKIP`，**不要擅自加 `--force` 强删**，先检查旧目录是否有未迁移的隐私文件并向用户确认。
 3. **运行安装后结构化校验与冲突引导**：
    - `python3 "<dir>/setup.py" --verify --json`（如指定了 `--only`，带相同 `--only` 参数）。

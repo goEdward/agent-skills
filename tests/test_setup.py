@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import platform
+import subprocess
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stdout
@@ -104,12 +106,24 @@ class SetupAntigravityMountTests(unittest.TestCase):
 
         alpha_link = self.fake_agy_skills / "alpha-skill"
         beta_link = self.fake_agy_skills / "beta-override"
-        self.assertTrue(self.setup.is_reparse_or_symlink(alpha_link))
-        self.assertTrue(self.setup.is_reparse_or_symlink(beta_link))
-        self.assertEqual(alpha_link.resolve(), (self.fake_skills_dir / "alpha-skill").resolve())
-        self.assertEqual(beta_link.resolve(), (self.fake_local_views / "antigravity" / "beta-override").resolve())
-        self.assertNotIn("~", str(alpha_link.resolve()))
-        self.assertNotIn("~", str(beta_link.resolve()))
+        if self.setup.use_managed_copy_mode():
+            # Windows: must be real directories (no Junction/symlink) so shallow UI directory scans see them
+            self.assertTrue(alpha_link.is_dir())
+            self.assertTrue(beta_link.is_dir())
+            self.assertFalse(self.setup.is_reparse_or_symlink(alpha_link))
+            self.assertFalse(self.setup.is_reparse_or_symlink(beta_link))
+            self.assertTrue(self.setup.is_managed_copy_for_repo(alpha_link))
+            self.assertTrue(self.setup.is_managed_copy_for_repo(beta_link))
+            self.assertIn("Antigravity override", (beta_link / "SKILL.md").read_text(encoding="utf-8"))
+            self.assertTrue((beta_link / "scripts" / "tool.py").is_file())
+            self.assertFalse(self.setup.is_reparse_or_symlink(beta_link / "scripts"))
+        else:
+            self.assertTrue(self.setup.is_reparse_or_symlink(alpha_link))
+            self.assertTrue(self.setup.is_reparse_or_symlink(beta_link))
+            self.assertEqual(alpha_link.resolve(), (self.fake_skills_dir / "alpha-skill").resolve())
+            self.assertEqual(beta_link.resolve(), (self.fake_local_views / "antigravity" / "beta-override").resolve())
+            self.assertNotIn("~", str(alpha_link.resolve()))
+            self.assertNotIn("~", str(beta_link.resolve()))
 
         verify = self.setup.run_verify(selected, agent="antigravity", user_mode=False)
         self.assertTrue(verify["ok"], verify)
@@ -307,7 +321,16 @@ class SetupAntigravityMountTests(unittest.TestCase):
         view_dir = self.fake_local_views / "antigravity" / "beta-override"
         view_dir.mkdir(parents=True)
         (view_dir / "SKILL.md").write_text("copied\n", encoding="utf-8")
-        self.setup.create_dir_link(target_dir, view_dir / "scripts", dry_run=False)
+        if platform.system() == "Windows":
+            res = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(view_dir / "scripts"), str(target_dir)],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                os.symlink(target_dir, view_dir / "scripts", target_is_directory=True)
+        else:
+            os.symlink(target_dir, view_dir / "scripts")
 
         self.setup.safe_rmtree(view_dir)
         self.assertFalse(self.setup.path_entry_exists(view_dir))
@@ -407,6 +430,102 @@ class SetupAntigravityMountTests(unittest.TestCase):
             all_skills, maintainer_mode=False, only_arg="skill-auditor"
         )
         self.assertEqual([s["name"] for s in only_selected], ["skill-auditor"])
+
+    def test_windows_managed_copy_mode_sync_migrate_adopt_and_verify(self) -> None:
+        all_skills = self.setup.discover_skills()
+        selected, excluded = self.setup.select_skills(all_skills, maintainer_mode=True, only_arg=None)
+
+        with mock.patch.object(self.setup, "use_managed_copy_mode", return_value=True):
+            # 1. Fresh mount creates real directory copies with .agent-skills-managed.json and zero symlinks
+            r1 = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            self.assertCountEqual(r1["mounted"], ["alpha-skill", "beta-override"])
+            alpha_dst = self.fake_agy_skills / "alpha-skill"
+            beta_dst = self.fake_agy_skills / "beta-override"
+            self.assertFalse(self.setup.is_reparse_or_symlink(alpha_dst))
+            self.assertFalse(self.setup.is_reparse_or_symlink(beta_dst))
+            self.assertTrue((alpha_dst / self.setup.MANAGED_COPY_MARKER).is_file())
+            self.assertIn("Antigravity override", (beta_dst / "SKILL.md").read_text(encoding="utf-8"))
+
+            v1 = self.setup.run_verify(selected, agent="antigravity", user_mode=False)
+            self.assertTrue(v1["ok"], v1)
+            self.assertEqual(v1["warnings"], [])
+
+            # 2. Idempotent rerun -> OK
+            r2 = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            self.assertEqual(r2["mounted"], [])
+            self.assertEqual(r2["updated"], [])
+            self.assertCountEqual(r2["ok"], ["alpha-skill", "beta-override"])
+
+            # 3. Edit source file in repo -> verify detects outdated_copy, rerun auto-syncs
+            (self.fake_skills_dir / "alpha-skill" / "SKILL.md").write_text(
+                "---\nname: alpha-skill\ndescription: Alpha v2\n---\n", encoding="utf-8"
+            )
+            v_stale = self.setup.run_verify(selected, agent="antigravity", user_mode=False)
+            self.assertTrue(any("out of sync" in w for w in v_stale["warnings"]), v_stale)
+            r3 = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            self.assertIn("alpha-skill", r3["updated"])
+            self.assertIn("Alpha v2", (alpha_dst / "SKILL.md").read_text(encoding="utf-8"))
+
+            # 4. Legacy repo symlink/junction is flagged by verify and auto-migrated without --force
+            self.setup.safe_rmtree(alpha_dst)
+            if platform.system() == "Windows":
+                subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(alpha_dst), str(self.fake_skills_dir / "alpha-skill")],
+                    capture_output=True,
+                    text=True,
+                )
+            else:
+                os.symlink(self.fake_skills_dir / "alpha-skill", alpha_dst)
+            v_junc = self.setup.run_verify(selected, agent="antigravity", user_mode=False)
+            self.assertFalse(v_junc["ok"], v_junc)
+            self.assertTrue(any("Windows junction/symlink" in e for e in v_junc["errors"]), v_junc)
+
+            r4 = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            self.assertIn("alpha-skill", r4["updated"])
+            self.assertFalse(self.setup.is_reparse_or_symlink(alpha_dst))
+            self.assertTrue(self.setup.is_managed_copy_for_repo(alpha_dst))
+
+            # 5. Unmarked identical real copy (e.g. manual Windows workaround) is adopted losslessly without --force
+            (alpha_dst / self.setup.MANAGED_COPY_MARKER).unlink()
+            r5 = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            self.assertIn("alpha-skill", r5["updated"])
+            self.assertTrue(self.setup.is_managed_copy_for_repo(alpha_dst))
+
+            # 6. Unmarked folder containing a private file is NEVER adopted/overwritten without --force
+            (alpha_dst / self.setup.MANAGED_COPY_MARKER).unlink()
+            (alpha_dst / "products.json").write_text('{"private": true}\n', encoding="utf-8")
+            r6 = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            self.assertEqual(len(r6["skippedConflicts"]), 1)
+            self.assertTrue((alpha_dst / "products.json").is_file())
+
+            # Clean private sentinel & restore managed copy, then verify uninstall preserves unrelated folder
+            (alpha_dst / "products.json").unlink()
+            self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=False, quiet=True
+            )
+            user_custom = self.fake_agy_skills / "my-custom-skill"
+            user_custom.mkdir()
+            (user_custom / "SKILL.md").write_text("# custom\n", encoding="utf-8")
+
+            r_un = self.setup.mount_antigravity_skills(
+                selected, excluded, dry_run=False, force=False, uninstall=True, quiet=True
+            )
+            self.assertCountEqual(r_un["pruned"], ["alpha-skill", "beta-override"])
+            self.assertFalse(alpha_dst.exists())
+            self.assertFalse(beta_dst.exists())
+            self.assertTrue((user_custom / "SKILL.md").is_file())
 
 
 if __name__ == "__main__":
