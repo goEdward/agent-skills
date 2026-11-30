@@ -1,4 +1,84 @@
 {
   "schemaVersion": 1,
-  "skills": {}
+  "skills": {
+    "sync-skills": {
+      "deferred": [],
+      "entries": {
+        "lens:D2": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/sync-skills/platforms/win/pull-skills.ps1",
+            "skills/sync-skills/platforms/mac/pull-skills.command"
+          ],
+          "hash": "030e8340288c",
+          "kind": "lens",
+          "lines": null,
+          "note": "Fixed --repo argument order in Win/Mac pull scripts and added pwd -P symlink resolution on macOS",
+          "status": "fixed",
+          "target": "D2"
+        },
+        "rule-pair:SKILL.md <-> references/security-checklist.md": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/sync-skills/SKILL.md",
+            "skills/sync-skills/references/security-checklist.md"
+          ],
+          "hash": "d766377290b8",
+          "kind": "rule-pair",
+          "lines": null,
+          "note": "Verified SKILL.md and security-checklist consistency with no P0/P1 drift",
+          "status": "clean",
+          "target": "SKILL.md <-> references/security-checklist.md"
+        },
+        "script-block:scripts/sync_tool.py:B1": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/sync-skills/scripts/sync_tool.py"
+          ],
+          "hash": "4bd04f9c17c4",
+          "kind": "script-block",
+          "lines": "1-411",
+          "note": "Fixed frontmatter nested-key overwrite, preferred Python 3.10+ sys.executable, added unpushed commit diff helper",
+          "status": "fixed",
+          "target": "scripts/sync_tool.py:B1"
+        },
+        "script-block:scripts/sync_tool.py:B2": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/sync-skills/scripts/sync_tool.py"
+          ],
+          "hash": "8100be65ae11",
+          "kind": "script-block",
+          "lines": "412-903",
+          "note": "Added PYTHONUTF8 and failure details for root unittest; reported setup.py verify crash and invalid JSON in doctor",
+          "status": "fixed",
+          "target": "scripts/sync_tool.py:B2"
+        },
+        "script-block:scripts/sync_tool.py:B3": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/sync-skills/scripts/sync_tool.py"
+          ],
+          "hash": "a2c10b9d76c7",
+          "kind": "script-block",
+          "lines": "904-1395",
+          "note": "Included unpushed commits in incremental audit, rejected relative localSecretsTarget, printed cmd_test failure details",
+          "status": "fixed",
+          "target": "scripts/sync_tool.py:B3"
+        },
+        "script-block:scripts/sync_tool.py:B4": {
+          "auditedAt": "2026-11-30",
+          "files": [
+            "skills/sync-skills/scripts/sync_tool.py"
+          ],
+          "hash": "083887f9636a",
+          "kind": "script-block",
+          "lines": "1396-1813",
+          "note": "Accepted --repo on subcommands, printed commit-push test details, narrowed watch-ci exceptions and in-progress handling",
+          "status": "fixed",
+          "target": "scripts/sync_tool.py:B4"
+        }
+      }
+    }
+  }
 }

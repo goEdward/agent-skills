@@ -17,5 +17,5 @@ if (Test-Path $MarkerPath) {
 $RepoDir = if ($env:SKILLS_REPO_DIR) { $env:SKILLS_REPO_DIR } else { $DefaultRepo }
 
 Write-Host "==> Pulling latest skills & syncing Windows real directory copies in: $RepoDir"
-python "$RepoDir\skills\sync-skills\scripts\sync_tool.py" pull --repo "$RepoDir" --refresh-setup
+python "$RepoDir\skills\sync-skills\scripts\sync_tool.py" --repo "$RepoDir" pull --refresh-setup
 Write-Host "==> Done."

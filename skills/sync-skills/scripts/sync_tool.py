@@ -267,11 +267,16 @@ def parse_frontmatter(md_text: str) -> dict[str, str] | None:
         multiline_buf = []
 
     for line in lines[1:end_idx]:
-        if current_key is not None and (line.startswith(" ") or line.startswith("\t")):
-            multiline_buf.append(line)
-            continue
-        flush()
+        if current_key is not None:
+            if line.startswith(" ") or line.startswith("\t"):
+                multiline_buf.append(line)
+                continue
+            if not line.strip():
+                continue
+            flush()
         if not line.strip() or line.strip().startswith("#"):
+            continue
+        if line.startswith(" ") or line.startswith("\t"):
             continue
         if ":" in line:
             k, v = line.split(":", 1)
@@ -297,7 +302,9 @@ def is_synthetic_asin(asin: str) -> bool:
 
 
 def find_python_for_tests() -> str:
-    """Prefer Python 3.10+ for test suites that require modern typing syntax."""
+    """Prefer current Python when 3.10+, otherwise search for Python 3.10+."""
+    if sys.version_info >= (3, 10):
+        return sys.executable
     candidates = ["python3.13", "python3.12", "python3.11", "python3.10"]
     for name in candidates:
         found = shutil.which(name)
@@ -352,16 +359,32 @@ def remote_to_actions_url(remote_url: str) -> str:
     return ""
 
 
+def list_unpushed_changed_rels(repo: Path) -> list[str]:
+    """Return repo-relative paths changed in unpushed commits (@{u}..HEAD) when upstream exists."""
+    upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    if upstream_res.returncode != 0 or not upstream_res.stdout.strip():
+        return []
+    diff_res = run_git(repo, ["diff", "--name-only", "@{u}..HEAD"])
+    if diff_res.returncode != 0:
+        return []
+    return [ln.strip() for ln in diff_res.stdout.splitlines() if ln.strip()]
+
+
 def detect_changed_skills_with_code(repo: Path) -> list[str]:
-    """Return skill names whose scripts/ or tests/ changed in working tree."""
+    """Return skill names whose scripts/ or tests/ changed in working tree or unpushed commits."""
     status = run_git(repo, ["status", "--porcelain=v1", "-uall"])
-    touched: set[str] = set()
+    rels: list[str] = []
     for line in status.stdout.splitlines():
         if len(line) < 4:
             continue
         rel = line[3:].strip()
         if " -> " in rel:
             rel = rel.split(" -> ", 1)[1].strip()
+        rels.append(rel)
+    rels.extend(list_unpushed_changed_rels(repo))
+
+    touched: set[str] = set()
+    for rel in rels:
         parts = Path(rel).parts
         if len(parts) >= 3 and parts[0] == "skills" and parts[2] in {"scripts", "tests"}:
             touched.add(parts[1])
@@ -369,14 +392,19 @@ def detect_changed_skills_with_code(repo: Path) -> list[str]:
 
 
 def detect_changed_root_tests(repo: Path) -> bool:
-    """Return True if setup.py or repo-root tests/ changed in working tree."""
+    """Return True if setup.py or repo-root tests/ changed in working tree or unpushed commits."""
     status = run_git(repo, ["status", "--porcelain=v1", "-uall"])
+    rels: list[str] = []
     for line in status.stdout.splitlines():
         if len(line) < 4:
             continue
         rel = line[3:].strip()
         if " -> " in rel:
             rel = rel.split(" -> ", 1)[1].strip()
+        rels.append(rel)
+    rels.extend(list_unpushed_changed_rels(repo))
+
+    for rel in rels:
         parts = Path(rel).parts
         if rel == "setup.py" or (parts and parts[0] == "tests"):
             return True
@@ -411,6 +439,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
         proc = subprocess.run(
             [py_bin, "-m", "unittest", "discover", "-s", "tests"],
             cwd=str(repo),
+            env=py_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -425,6 +454,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
                 "runner": "unittest",
                 "ok": ok,
                 "summary": tail[-1] if tail else f"exit {proc.returncode}",
+                "details": "\n".join(tail[-40:]) if not ok else "",
             }
         )
 
@@ -735,6 +765,7 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     if setup_script.is_file():
         vproc = subprocess.run(
             [sys.executable, str(setup_script), "--maintainer", "--verify", "--json"],
+            env={**os.environ, "PYTHONUTF8": "1"},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -749,8 +780,16 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
                 for warn in setup_verify.get("warnings", []):
                     if warn not in notices:
                         notices.append(warn)
-            except json.JSONDecodeError:
-                pass
+                if vproc.returncode != 0 and not setup_verify.get("errors"):
+                    issues.append(f"setup.py --verify exited with code {vproc.returncode}")
+            except json.JSONDecodeError as exc:
+                err_tail = (vproc.stderr or vproc.stdout).strip().splitlines()
+                detail = err_tail[-1] if err_tail else str(exc)
+                issues.append(f"setup.py --verify returned invalid JSON: {detail}")
+        elif vproc.returncode != 0:
+            err_tail = vproc.stderr.strip().splitlines()
+            detail = err_tail[-1] if err_tail else f"exit code {vproc.returncode}"
+            issues.append(f"setup.py --verify failed ({vproc.returncode}): {detail}")
 
     custom_terms = [
         t.strip() for t in local_env.get("CUSTOM_REDACT_TERMS", "").split(",") if len(t.strip()) >= 2
@@ -881,6 +920,7 @@ def list_files_for_audit(repo: Path, scan_all: bool) -> list[Path]:
             if " -> " in rel:
                 rel = rel.split(" -> ", 1)[1].strip()
             rels.append(rel)
+        rels.extend(list_unpushed_changed_rels(repo))
     paths: list[Path] = []
     for rel in sorted(set(rels)):
         full = repo / rel
@@ -965,13 +1005,20 @@ def audit_skills_structure(repo: Path) -> list[str]:
                 f"[manifest] skills/{expected_name}/skill.manifest.json: localSecretsTemplate '{tpl}' not found"
             )
         if tgt:
-            try:
-                Path(tgt).expanduser().resolve().relative_to(repo.resolve())
+            tgt_str = str(tgt).strip()
+            tgt_path = Path(tgt_str)
+            if not is_tilde_path(tgt_str) and not tgt_path.is_absolute():
                 errors.append(
-                    f"[manifest] skills/{expected_name}: localSecretsTarget '{tgt}' must live OUTSIDE the Git repo"
+                    f"[manifest] skills/{expected_name}: localSecretsTarget '{tgt}' must be an absolute or '~/' path OUTSIDE the Git repo"
                 )
-            except ValueError:
-                pass
+            else:
+                try:
+                    tgt_path.expanduser().resolve().relative_to(repo.resolve())
+                    errors.append(
+                        f"[manifest] skills/{expected_name}: localSecretsTarget '{tgt}' must live OUTSIDE the Git repo"
+                    )
+                except ValueError:
+                    pass
 
     return errors
 
@@ -1250,6 +1297,9 @@ def cmd_test(repo: Path, run_all: bool, skill: str | None, as_json: bool) -> int
             for item in res["results"]:
                 tag = "PASS" if item["ok"] else "FAIL"
                 print(f"  {tag}  {item['skill']} ({item['runner']}): {item['summary']}")
+                if not item["ok"] and item.get("details"):
+                    for dline in item["details"].splitlines():
+                        print(f"        {dline}")
             print("Tests PASSED." if res["ok"] else "Tests FAILED.")
     return 0 if res["ok"] else 1
 
@@ -1339,7 +1389,7 @@ def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
             if not user_mode:
                 cmd.append("--maintainer")
             print("Refreshing local agent mounts via setup.py ...")
-            setup_res = subprocess.run(cmd)
+            setup_res = subprocess.run(cmd, env={**os.environ, "PYTHONUTF8": "1"})
             if setup_res.returncode != 0:
                 return setup_res.returncode
     return 0
@@ -1362,6 +1412,9 @@ def cmd_commit_push(
             for item in test_res["results"]:
                 tag = "PASS" if item["ok"] else "FAIL"
                 print(f"  {tag}  {item['skill']} ({item['runner']}): {item['summary']}")
+                if not item["ok"] and item.get("details"):
+                    for dline in item["details"].splitlines():
+                        print(f"        {dline}")
         if not test_res["ok"]:
             print("ERROR: Skill unit tests failed. Aborting commit/push.", file=sys.stderr)
             return 1
@@ -1474,6 +1527,16 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
 
     # Wait up to 25s for GitHub Actions to create the workflow run for this commit
     run_info: dict[str, Any] | None = None
+    fatal_gh_error = ""
+    last_gh_error = ""
+    fatal_auth_markers = (
+        "not logged",
+        "authentication",
+        "gh auth login",
+        "http 401",
+        "http 403",
+        "could not resolve to a repository",
+    )
     deadline = time.time() + 25
     while time.time() < deadline:
         try:
@@ -1483,14 +1546,38 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
             )
             if res.returncode == 0 and res.stdout.strip():
                 items = json.loads(res.stdout)
+                last_gh_error = ""
                 if items:
                     run_info = items[0]
                     break
-        except Exception:
-            pass
+            elif res.returncode != 0:
+                err_msg = (res.stderr or res.stdout or f"gh exited with {res.returncode}").strip()
+                last_gh_error = err_msg.splitlines()[-1]
+                if any(marker in err_msg.lower() for marker in fatal_auth_markers):
+                    fatal_gh_error = last_gh_error
+                    break
+        except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
+            last_gh_error = str(exc)
         time.sleep(2)
 
     if not run_info:
+        if fatal_gh_error or last_gh_error:
+            err_detail = fatal_gh_error or last_gh_error
+            payload = {
+                "status": "gh_error",
+                "ok": False,
+                "commit": short_sha,
+                "actionsUrl": actions_url,
+                "error": err_detail,
+            }
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"ERROR: gh CLI failed to query Actions runs: {err_detail}", file=sys.stderr)
+                if actions_url:
+                    print(f"Check manually: {actions_url}", file=sys.stderr)
+            return 1
+
         payload = {
             "status": "run_not_found",
             "ok": True,
@@ -1512,6 +1599,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
         print(f"Watching GitHub Actions run {run_id} ({run_url}) ...")
 
     # Watch with 1 automatic retry if API connection resets mid-stream
+    last_watch_error = ""
     for attempt in range(2):
         try:
             wres = subprocess.run(
@@ -1525,11 +1613,25 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
             )
             if wres.returncode == 0:
                 break
+            err_text = (wres.stderr or wres.stdout).strip()
+            if err_text:
+                last_watch_error = err_text.splitlines()[-1]
         except subprocess.TimeoutExpired:
-            print(f"WARNING: Timed out waiting for CI run {run_id}. Check: {run_url}", file=sys.stderr)
+            payload = {
+                "status": "timeout",
+                "ok": False,
+                "commit": short_sha,
+                "runId": run_id,
+                "url": run_url,
+                "error": f"Timed out waiting for CI run {run_id}",
+            }
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"WARNING: Timed out waiting for CI run {run_id}. Check: {run_url}", file=sys.stderr)
             return 1
-        except Exception:
-            pass
+        except OSError as exc:
+            last_watch_error = str(exc)
 
         # Re-check actual status in case gh watch dropped due to transient network reset
         try:
@@ -1538,28 +1640,70 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
                 cur = json.loads(vcheck.stdout)
                 if cur.get("status") == "completed":
                     break
-        except Exception:
-            pass
+        except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
+            last_watch_error = str(exc)
         if attempt == 0:
             time.sleep(2)
 
-    final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs"], timeout=20)
-    if final_res.returncode != 0 or not final_res.stdout.strip():
-        print(f"WARNING: Could not fetch final CI status for run {run_id}. Check: {run_url}", file=sys.stderr)
+    try:
+        final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs"], timeout=20)
+        if final_res.returncode != 0 or not final_res.stdout.strip():
+            err_detail = (final_res.stderr or last_watch_error or "empty response").strip()
+            raise RuntimeError(err_detail)
+        final = json.loads(final_res.stdout)
+    except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError, RuntimeError) as exc:
+        payload = {
+            "status": "gh_error",
+            "ok": False,
+            "commit": short_sha,
+            "runId": run_id,
+            "url": run_url,
+            "error": str(exc),
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"WARNING: Could not fetch final CI status for run {run_id} ({exc}). Check: {run_url}",
+                file=sys.stderr,
+            )
         return 1
 
-    final = json.loads(final_res.stdout)
+    run_status = final.get("status")
     conclusion = final.get("conclusion")
     jobs = [
         {"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion")}
         for j in final.get("jobs", [])
     ]
+    if run_status != "completed":
+        payload = {
+            "status": run_status or "unknown",
+            "conclusion": conclusion,
+            "ok": False,
+            "commit": short_sha,
+            "runId": run_id,
+            "url": final.get("url") or run_url,
+            "jobs": jobs,
+            "note": f"CI watch interrupted while run is still '{run_status}'.",
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"WARNING: CI run {run_id} is still '{run_status}' (watch interrupted). Check: {payload['url']}",
+                file=sys.stderr,
+            )
+        return 1
+
     ok = conclusion == "success"
     failed_log_tail = ""
     if not ok:
-        lres = gh_run(["run", "view", run_id, "--log-failed"], timeout=30)
-        raw_log = (lres.stdout or lres.stderr or "").strip().splitlines()
-        failed_log_tail = "\n".join(raw_log[-80:])
+        try:
+            lres = gh_run(["run", "view", run_id, "--log-failed"], timeout=30)
+            raw_log = (lres.stdout or lres.stderr or "").strip().splitlines()
+            failed_log_tail = "\n".join(raw_log[-80:])
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            failed_log_tail = f"(could not fetch failed logs: {exc})"
 
     payload = {
         "status": final.get("status"),
@@ -1589,38 +1733,53 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
 
 def main() -> int:
     configure_utf8_output()
+    repo_parent = argparse.ArgumentParser(add_help=False)
+    repo_parent.add_argument("--repo", default=argparse.SUPPRESS, help="Path to agent-skills repository")
+
     parser = argparse.ArgumentParser(
         description="Cross-platform agent-skills doctor, test gate, audit, and GitHub sync CLI"
     )
     parser.add_argument("--repo", help="Path to agent-skills repository")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doctor = sub.add_parser("doctor", help="Check global rules, agent mounts, setup verify, and secrets")
+    p_doctor = sub.add_parser(
+        "doctor", parents=[repo_parent], help="Check global rules, agent mounts, setup verify, and secrets"
+    )
     p_doctor.add_argument("--json", action="store_true", help="Output JSON")
 
-    p_status = sub.add_parser("status", help="Show repository status")
+    p_status = sub.add_parser("status", parents=[repo_parent], help="Show repository status")
     p_status.add_argument("--json", action="store_true", help="Output JSON")
 
-    p_test = sub.add_parser("test", help="Run bundled unit tests for changed or specified skills")
+    p_test = sub.add_parser(
+        "test", parents=[repo_parent], help="Run bundled unit tests for changed or specified skills"
+    )
     p_test.add_argument("--all", action="store_true", help="Run tests for all skills")
     p_test.add_argument("--skill", help="Comma-separated skill names to test")
     p_test.add_argument("--json", action="store_true", help="Output JSON")
 
-    p_audit = sub.add_parser("audit", help="Audit SKILL.md, manifests, privacy, and optionally tests")
+    p_audit = sub.add_parser(
+        "audit", parents=[repo_parent], help="Audit SKILL.md, manifests, privacy, and optionally tests"
+    )
     p_audit.add_argument("--all", action="store_true", help="Scan entire repository")
     p_audit.add_argument("--with-tests", action="store_true", help="Also run skill unit test gate")
     p_audit.add_argument("--json", action="store_true", help="Output JSON")
 
-    p_pull = sub.add_parser("pull", help="Pull latest updates from GitHub (never overwrites local secrets)")
+    p_pull = sub.add_parser(
+        "pull", parents=[repo_parent], help="Pull latest updates from GitHub (never overwrites local secrets)"
+    )
     p_pull.add_argument("--refresh-setup", action="store_true", help="Run setup.py after pull")
     p_pull.add_argument("--user", action="store_true", help="Pass --user when refreshing setup.py")
 
-    p_push = sub.add_parser("commit-push", help="Audit, test gate, commit, rebase-pull, and push")
+    p_push = sub.add_parser(
+        "commit-push", parents=[repo_parent], help="Audit, test gate, commit, rebase-pull, and push"
+    )
     p_push.add_argument("-m", "--message", required=True, help="Commit message")
     p_push.add_argument("--no-push", action="store_true", help="Only commit locally without pushing")
     p_push.add_argument("--skip-tests", action="store_true", help="Skip pre-commit skill unit tests")
 
-    p_watch = sub.add_parser("watch-ci", help="Watch GitHub Actions macOS & Windows CI for the pushed commit")
+    p_watch = sub.add_parser(
+        "watch-ci", parents=[repo_parent], help="Watch GitHub Actions macOS & Windows CI for the pushed commit"
+    )
     p_watch.add_argument("--commit", help="Commit ref or SHA (default: HEAD)")
     p_watch.add_argument("--force", action="store_true", help="Watch CI even for docs-only commits")
     p_watch.add_argument("--json", action="store_true", help="Output JSON")
