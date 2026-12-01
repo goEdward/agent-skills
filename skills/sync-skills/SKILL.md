@@ -1,6 +1,6 @@
 ---
 name: sync-skills
-description: Audit, sanitize, test-gate, and synchronize the multi-platform agent-skills GitHub repository (Antigravity / Codex / Claude Code on macOS & Windows), including checking global skill-management rules on first run. Trigger when the user asks to sync skills, push skill updates to GitHub, pull latest skills, check skill compliance, or initialize/verify skill rules and mounts.
+description: Synchronize, sanitize, test-gate, and mount the multi-platform GitHub skill repository (Antigravity / Codex / Claude Code on macOS & Windows), including checking global skill-management rules on first run. Trigger when the user asks to sync skills, push skill updates to GitHub, pull latest skills, or initialize/verify skill rules and mounts. Do not invoke for deep code or rule audits of individual skills (use /skill-auditor instead).
 metadata:
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/sync-skills"

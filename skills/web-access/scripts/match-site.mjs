@@ -36,6 +36,20 @@ for (const [name, file] of sitePatternFiles()) {
     ? raw.slice(fences[1].index + fences[1][0].length).replace(/^\r?\n/, '')
     : raw;
 
-  process.stdout.write(`--- 站点经验: ${domain} ---\n`);
+  // 提取 updated / last_verified 日期与过期提醒（>90 天提示先验后用）
+  const frontmatter = fences.length >= 2 ? raw.slice(fences[0].index + fences[0][0].length, fences[1].index) : '';
+  const dateLine = frontmatter
+    .split(/\r?\n/)
+    .find((l) => /^(?:last_verified|updated)\s*:/i.test(l.trim())) || '';
+  const verifiedDate = dateLine.replace(/^(?:last_verified|updated)\s*:\s*/i, '').trim().replace(/^["']|["']$/g, '');
+  let metaTag = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(verifiedDate)) {
+    const ageDays = Math.floor((Date.now() - Date.parse(`${verifiedDate}T00:00:00Z`)) / 86400000);
+    metaTag = ageDays >= 90
+      ? ` (updated: ${verifiedDate} | ⚠️ 已超 ${ageDays} 天，使用前优先验证页面现状)`
+      : ` (updated: ${verifiedDate})`;
+  }
+
+  process.stdout.write(`--- 站点经验: ${domain}${metaTag} ---\n`);
   process.stdout.write(body.trimEnd() + '\n\n');
 }
