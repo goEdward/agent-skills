@@ -4546,6 +4546,79 @@ class PlanBRegressionTests(unittest.TestCase):
         with patch.object(sys, "stdin", buf), patch.object(sys, "stdout", buf), patch.object(sys, "stderr", buf):
             pipeline._configure_utf8_streams()
 
+    def test_confirmation_text_parses_chinese_adjacent_ids_and_rejects_unparsed_payload(self):
+        parsed = claim_review.parse_confirmation_text(
+            "A全部确认\nA删除：A1和A2\nB已核实并启用：B1已核实\nB暂不使用：无"
+        )
+        self.assertTrue(parsed["confirm_all_a"])
+        self.assertEqual(parsed["delete"], ["A1", "A2"])
+        self.assertEqual(parsed["enable"], ["B1"])
+        self.assertEqual(parsed["disable"], [])
+        self.assertEqual(
+            claim_review.parse_confirmation_text("A删除：删除A3")["delete"],
+            ["A3"],
+        )
+        with self.assertRaises(ValueError):
+            claim_review.parse_confirmation_text("A删除：全部")
+        with self.assertRaises(ValueError):
+            claim_review.parse_confirmation_text("B已核实并启用：同意第一条")
+
+    def test_chinese_package_counts_cover_common_classifiers_and_multipliers(self):
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("含2把清洁刷，4片滤网，两根充电线", ["清洁刷"]),
+            [2],
+        )
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("含4片滤网与2x备用刷头，3×密封圈", ["滤网", "备用刷头", "密封圈"]),
+            [4, 2, 3],
+        )
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("包含两根电源线", ["电源线"]),
+            [2],
+        )
+
+    def test_latin_package_counts_do_not_cross_sentence_period_but_keep_decimals(self):
+        self.assertEqual(
+            validate_final.latin_counts_near_terms("Built for 2 cups. Includes brush", ["brush"]),
+            [],
+        )
+        self.assertEqual(
+            validate_final.latin_counts_near_terms("1. Built for 2.5 in filter. Includes 2 brushes", ["brushes"]),
+            [2],
+        )
+
+    def test_compatible_target_respects_word_boundaries_and_symbol_suffix(self):
+        self.assertTrue(validate_final.compatible_target_ok("US", "Improves airflow inside the chamber", "Air"))
+        self.assertFalse(validate_final.compatible_target_ok("US", "Air replacement filter", "Air"))
+        self.assertTrue(validate_final.compatible_target_ok("US", "Compatible with Pro+ charging dock", "Pro+"))
+        self.assertFalse(validate_final.compatible_target_ok("US", "Pro+ charging dock", "Pro+"))
+
+    def test_core_generation_documents_package_components_required_keys(self):
+        core_doc = (HERE.parent / "references" / "core_generation.md").read_text(encoding="utf-8")
+        for key in (
+            "source_singular",
+            "source_plural",
+            "translation_terms",
+            "present",
+            "count",
+            "listing_matches",
+            "translation_matches",
+        ):
+            self.assertIn(key, core_doc)
+
+    def test_component_scripts_read_utf8_bom_files_and_stdin(self):
+        from unittest.mock import patch
+
+        sample = {"ok": True}
+        bom_json = "\ufeff" + json.dumps(sample)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bom_path = Path(tmpdir) / "bom.json"
+            bom_path.write_text(bom_json, encoding="utf-8")
+            for mod in (claim_review, consensus, validate_final):
+                self.assertEqual(mod.read_input(str(bom_path)), sample)
+                with patch.object(sys, "stdin", io.StringIO(bom_json)):
+                    self.assertEqual(mod.read_input(None), sample)
+
 
 if __name__ == "__main__":
     for _stream, _errors in ((sys.stdin, "strict"), (sys.stdout, "replace"), (sys.stderr, "replace")):

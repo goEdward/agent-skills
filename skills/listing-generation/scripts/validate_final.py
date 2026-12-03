@@ -524,42 +524,48 @@ def _risk_claim_covered(
     )
 
 
+ZH_PACKAGE_MEASURE_WORDS = (
+    "个|只|件|套|枚|组|对|把|根|条|片|张|支|块|颗|粒|盒|瓶|袋|卷|副|双|台|节|盏|顶|包|管|罐"
+)
+
+
 def latin_counts_near_terms(
     text: str, terms: list[str], component_terms: list[str] | None = None,
 ) -> list[int]:
     found: list[int] = []
     terms = [UNIT_RE.sub(" ", term).strip() for term in terms]
     component_terms = [UNIT_RE.sub(" ", term).strip() for term in (component_terms or terms)]
-    # A quantity in a preceding clause belongs to that clause's component.
-    for segment in text.replace(";", "\n").splitlines():
+    # A quantity in a preceding clause or sentence belongs to that clause's component.
+    for line in text.splitlines():
         # Strip leading numbered-list markers ("1. ...") so Description items
         # are not misread as component quantities.
-        segment = re.sub(r"^\s*\d+\.\s+", "", segment)
-        # Ignore sizes only for quantity extraction; original copy still goes
-        # through measurement and mapping checks. Never borrow another
-        # component's quantity after removing an intervening size.
-        segment = UNIT_RE.sub(" ", segment)
-        haystack = tokens(segment)
-        component_ends = [
-            start + len(tokens(term))
-            for term in component_terms
-            for start in term_positions(segment, term)
-        ]
-        for term in terms:
-            for start in term_positions(segment, term):
-                window_start = max(0, start - 4, *(end for end in component_ends if end <= start))
-                for index in range(start - 1, window_start - 1, -1):
-                    token = haystack[index]
-                    multiplier = re.fullmatch(r"(\d+)x", token)
-                    if token.isdigit():
-                        found.append(int(token))
-                        break
-                    if multiplier:
-                        found.append(int(multiplier.group(1)))
-                        break
-                    if token in COUNT_WORDS:
-                        found.append(COUNT_WORDS[token])
-                        break
+        line = re.sub(r"^\s*\d+\.\s+", "", line)
+        for segment in re.split(r"[;!?]|(?<!\d)\.(?!\d)", line):
+            # Ignore sizes only for quantity extraction; original copy still goes
+            # through measurement and mapping checks. Never borrow another
+            # component's quantity after removing an intervening size.
+            segment = UNIT_RE.sub(" ", segment)
+            haystack = tokens(segment)
+            component_ends = [
+                start + len(tokens(term))
+                for term in component_terms
+                for start in term_positions(segment, term)
+            ]
+            for term in terms:
+                for start in term_positions(segment, term):
+                    window_start = max(0, start - 4, *(end for end in component_ends if end <= start))
+                    for index in range(start - 1, window_start - 1, -1):
+                        token = haystack[index]
+                        multiplier = re.fullmatch(r"(\d+)x", token)
+                        if token.isdigit():
+                            found.append(int(token))
+                            break
+                        if multiplier:
+                            found.append(int(multiplier.group(1)))
+                            break
+                        if token in COUNT_WORDS:
+                            found.append(COUNT_WORDS[token])
+                            break
     return found
 
 
@@ -576,7 +582,7 @@ def chinese_counts_near_terms(text: str, terms: list[str]) -> list[int | None]:
                 ZH_NUMBER_LEFT
                 + rf"(?P<count>\d+(?:[.,]\d+)?|[{ZH_NUMERAL_CHARS}]+"
                 rf"(?:点[{NUMBER_NEIGHBORS}]+|分之[{NUMBER_NEIGHBORS}]+)?)"
-                rf"\s*(?:个|只|件|套|枚|组|对)?\s*{escaped}"
+                rf"\s*(?:[x×]|(?:{ZH_PACKAGE_MEASURE_WORDS}))?\s*{escaped}"
             )
             for match in re.finditer(pattern, segment, re.IGNORECASE):
                 raw = match.group("count")
@@ -771,10 +777,18 @@ def resolve_location(name: str) -> str | None:
     return FIELD_ALIASES.get(name.strip().casefold())
 
 
+def _compatibility_target_pattern(target: str) -> str:
+    folded = target.casefold()
+    escaped = re.escape(folded)
+    prefix = r"(?<![^\W_])" if folded and folded[0].isalnum() else ""
+    suffix = r"(?![^\W_])" if folded and folded[-1].isalnum() else ""
+    return f"{prefix}{escaped}{suffix}"
+
+
 def compatible_target_ok(marketplace: str, text: str, target: str) -> bool:
     value = text.casefold()
-    escaped = re.escape(target.casefold())
-    if not re.search(escaped, value):
+    target_pat = _compatibility_target_pattern(target)
+    if not re.search(target_pat, value):
         return True
     if marketplace == "US" and re.search(r"\b(?:fit|fits)\s+for\b", value):
         return False
@@ -783,13 +797,13 @@ def compatible_target_ok(marketplace: str, text: str, target: str) -> bool:
         if marketplace == "US"
         else r"(?:kompatibel\s+mit|passend\s+für|für)"
     )
-    for match in re.finditer(escaped, value):
+    for match in re.finditer(target_pat, value):
         clause_start = max(
             value.rfind(";", 0, match.start()), value.rfind(".", 0, match.start()),
             value.rfind(":", 0, match.start()), value.rfind("\n", 0, match.start()),
         ) + 1
         prefix = value[clause_start:match.end()]
-        if not re.search(rf"\b{relation}\s+[^.;:\n]{{0,80}}{escaped}", prefix):
+        if not re.search(rf"\b{relation}\s+[^.;:\n]{{0,80}}{target_pat}", prefix):
             return False
     return True
 
@@ -1606,8 +1620,9 @@ def validate(data: dict[str, object]) -> list[Result]:
     if marketplace == "US" and re.search(r"\b(?:fit|fits)\s+for\b", listing_text, re.IGNORECASE):
         add(results, "FAIL", "COMPATIBILITY_RELATION", "US compatibility wording must not use fit/fits for")
     for target in compatibility_targets:
+        target_pat = _compatibility_target_pattern(target)
         for field_name, field_text in fields.items():
-            if target.casefold() in field_text.casefold() and not compatible_target_ok(marketplace, field_text, target):
+            if re.search(target_pat, field_text.casefold()) and not compatible_target_ok(marketplace, field_text, target):
                 allowed = (
                     "compatible with / for / fits"
                     if marketplace == "US"
@@ -2041,9 +2056,11 @@ def validate(data: dict[str, object]) -> list[Result]:
 
 def read_input(path: str | None) -> dict[str, object]:
     if path:
-        raw = Path(path).read_text(encoding="utf-8")
+        raw = Path(path).read_text(encoding="utf-8-sig")
     else:
         raw = sys.stdin.read()
+        if raw.startswith("\ufeff"):
+            raw = raw[1:]
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("top-level JSON value must be an object")

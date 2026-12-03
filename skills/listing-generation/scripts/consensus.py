@@ -259,7 +259,12 @@ def resolve(data: dict[str, object]) -> dict[str, object]:
 
 
 def read_input(path: str | None) -> dict[str, object]:
-    raw = Path(path).read_text(encoding="utf-8") if path else sys.stdin.read()
+    if path:
+        raw = Path(path).read_text(encoding="utf-8-sig")
+    else:
+        raw = sys.stdin.read()
+        if raw.startswith("\ufeff"):
+            raw = raw[1:]
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("top-level JSON must be an object")

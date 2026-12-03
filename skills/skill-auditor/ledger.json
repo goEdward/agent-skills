@@ -84,6 +84,18 @@
           "status": "open",
           "summary": "Defer decomposing 957-line validate() and 378-line compact_parts() until future rule edits touch them",
           "target": "scripts/validate_final.py:B3"
+        },
+        {
+          "files": [
+            "skills/listing-generation/scripts/validate_final.py"
+          ],
+          "id": "D-2",
+          "lines": null,
+          "recordedAt": "2026-12-03",
+          "severity": "P1",
+          "status": "open",
+          "summary": "Defer DE dot-thousands normalization in normalize_numeric_token until real DE listing false-positives arise to avoid misparsing 3-decimal inputs",
+          "target": "scripts/validate_final.py:B2"
         }
       ],
       "entries": {
@@ -100,10 +112,10 @@
             "skills/listing-generation/references/full_listing_rules.md",
             "skills/listing-generation/references/script_runtime.md"
           ],
-          "hash": "57f056d847aa",
+          "hash": "feb45668069c",
           "kind": "lens",
           "lines": null,
-          "note": "Aligned kwfreq.py --file BOM-tolerant usage, added safe main()-scoped UTF-8 stream reconfiguration, and enabled RawDescriptionHelpFormatter across CLI scripts",
+          "note": "Unified UTF-8 BOM-tolerant read_input across claim_review, consensus, and validate_final with regression tests",
           "status": "fixed",
           "target": "D2"
         },
@@ -111,15 +123,64 @@
           "auditedAt": "2026-12-03",
           "files": [
             "skills/listing-generation/SKILL.md",
-            "skills/listing-generation/references/core_generation.md",
-            "skills/listing-generation/references/full_listing_rules.md"
+            "skills/listing-generation/references/core_generation.md"
           ],
-          "hash": "3ae407fc066a",
+          "hash": "d7325c7a1a0c",
           "kind": "rule-pair",
           "lines": null,
-          "note": "Embedded schema_version 2 JSON skeleton in core_generation.md with selftest sync check and conservatively deduplicated repeated routing blocks",
+          "note": "Documented required package_components keys in core_generation.md alongside schema_version 2 skeleton",
           "status": "fixed",
           "target": "SKILL.md<->references/core_generation.md"
+        },
+        "rule-pair:SKILL.md<->references/full_listing_rules.md": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/listing-generation/SKILL.md",
+            "skills/listing-generation/references/full_listing_rules.md"
+          ],
+          "hash": "d6c29e491a47",
+          "kind": "rule-pair",
+          "lines": null,
+          "note": "Verified consistency across SKILL.md and full_listing_rules.md; retained intentional WARN-level flexibility wording",
+          "status": "clean",
+          "target": "SKILL.md<->references/full_listing_rules.md"
+        },
+        "rule-pair:references/regulated_claims.md<->references/core_generation.md": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/listing-generation/references/regulated_claims.md",
+            "skills/listing-generation/references/core_generation.md"
+          ],
+          "hash": "2b766fb62ffe",
+          "kind": "rule-pair",
+          "lines": null,
+          "note": "Verified Group B, non-recoverable claims, and confirmation rules align without contradictions",
+          "status": "clean",
+          "target": "references/regulated_claims.md<->references/core_generation.md"
+        },
+        "script-block:scripts/claim_review.py:B2": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/listing-generation/scripts/claim_review.py"
+          ],
+          "hash": "727770dec4d1",
+          "kind": "script-block",
+          "lines": "420-838",
+          "note": "Use ASCII ID boundaries in split_ids, reject unparsed non-empty action payloads except empty sentinels, and accept UTF-8 BOM in read_input",
+          "status": "fixed",
+          "target": "scripts/claim_review.py:B2"
+        },
+        "script-block:scripts/validate_final.py:B2": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/listing-generation/scripts/validate_final.py"
+          ],
+          "hash": "4e766eff0b21",
+          "kind": "script-block",
+          "lines": "484-963",
+          "note": "Expand Chinese package classifiers and multipliers, split Latin package counts on sentence punctuation, and enforce compatibility target word boundaries",
+          "status": "fixed",
+          "target": "scripts/validate_final.py:B2"
         }
       }
     },

@@ -535,8 +535,14 @@ def normalize_id_list(value: object, field: str) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
+EMPTY_CONFIRMATION_SENTINELS = frozenset({"无", "暂无", "none", "n/a", "-", "—"})
+
+
 def split_ids(value: str) -> list[str]:
-    return [item.upper() for item in re.findall(r"\b[AB]\d+\b", value, re.IGNORECASE)]
+    return [
+        item.upper()
+        for item in re.findall(r"(?<![A-Za-z0-9])[AB]\d+(?![A-Za-z0-9])", value, re.IGNORECASE)
+    ]
 
 
 def parse_confirmation_text(value: object) -> dict[str, object]:
@@ -563,14 +569,16 @@ def parse_confirmation_text(value: object) -> dict[str, object]:
         if not sep:
             raise ValueError(f"unrecognized confirmation line: {line!r}")
         action, payload = sep.group(1), sep.group(2).strip()
-        if action == "A删除":
-            result["delete"].extend(split_ids(payload))
-            recognized += 1
-        elif action == "B已核实并启用":
-            result["enable"].extend(split_ids(payload))
-            recognized += 1
-        elif action == "B暂不使用":
-            result["disable"].extend(split_ids(payload))
+        if action in {"A删除", "B已核实并启用", "B暂不使用"}:
+            ids = split_ids(payload)
+            if payload and not ids and payload.casefold() not in EMPTY_CONFIRMATION_SENTINELS:
+                raise ValueError(f"{action} contains no valid claim IDs: {payload!r}")
+            target_key = {
+                "A删除": "delete",
+                "B已核实并启用": "enable",
+                "B暂不使用": "disable",
+            }[action]
+            result[target_key].extend(ids)
             recognized += 1
         elif action == "A修改":
             if not payload:
@@ -783,7 +791,12 @@ def render_markdown(result: dict[str, object]) -> str:
 
 
 def read_input(path: str | None) -> dict[str, object]:
-    raw = Path(path).read_text(encoding="utf-8") if path else sys.stdin.read()
+    if path:
+        raw = Path(path).read_text(encoding="utf-8-sig")
+    else:
+        raw = sys.stdin.read()
+        if raw.startswith("\ufeff"):
+            raw = raw[1:]
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("top-level JSON must be an object")
