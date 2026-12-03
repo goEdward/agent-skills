@@ -368,8 +368,128 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn(command, contract)
         self.assertIn("supporting_terms_checked", contract)
         self.assertIn("candidate_id", contract)
+        self.assertIn("semantic_review_input.json", skill)
+        self.assertIn("semantic_review_input.json", contract)
+        self.assertIn("bulk_verdicts", skill)
+        self.assertIn("bulk_verdicts", contract)
         self.assertIn("pending", skill.casefold())
         self.assertIn("required decision metric cell is empty", skill)
+
+
+class CompactReviewOptimizationTests(unittest.TestCase):
+    def test_semantic_review_input_separates_actionable_and_readonly_candidates(self) -> None:
+        actionable = candidate(term="cactus sink strainer")
+        low_sample = candidate(
+            term="rv sink plug",
+            negative_decision_tier="semantic_mismatch_only_low_sample",
+        )
+        diagnostic = candidate(
+            term="slow diagnostic term",
+            semantic_family="diagnostic",
+            negative_decision_tier="",
+        )
+        protected = candidate(
+            term="protected sink term",
+            protected=True,
+            negative_decision_tier="protected_review_only",
+        )
+        payload = payload_with([actionable, low_sample, diagnostic, protected])
+        review_input = RENDERER.build_semantic_review_input(payload)
+        self.assertEqual(review_input["payload_fingerprint"], payload["semantic_review"]["payload_fingerprint"])
+        self.assertNotIn("sections", review_input)
+        self.assertEqual(review_input["actionable_candidate_count"], 2)
+        self.assertEqual(review_input["readonly_context_count"], 2)
+        by_id = {row["candidate_id"]: row for row in review_input["actionable_candidates"]}
+        self.assertFalse(by_id[actionable["candidate_id"]]["requires_hard_mismatch"])
+        self.assertTrue(by_id[low_sample["candidate_id"]]["requires_hard_mismatch"])
+
+    def test_bulk_verdicts_and_readonly_auto_retention_enforce_safety(self) -> None:
+        approve_row = candidate(term="cactus sink strainer")
+        keep_a = candidate(term="kitchen sink basket")
+        keep_b = candidate(term="stainless sink plug")
+        diagnostic = candidate(
+            term="low ctr diagnostic term",
+            semantic_family="diagnostic",
+            negative_decision_tier="",
+        )
+        protected = candidate(
+            term="converting protected term",
+            protected=True,
+            negative_decision_tier="protected_review_only",
+        )
+        payload = payload_with([approve_row, keep_a, keep_b, diagnostic, protected])
+        review = {
+            "schema_version": 1,
+            "payload_fingerprint": payload["semantic_review"]["payload_fingerprint"],
+            "review_json": "semantic_review.json",
+            "verdicts": [
+                {
+                    "candidate_id": approve_row["candidate_id"],
+                    "verdict": "approve",
+                    "reason": "Cactus motif mismatches kitchen sink strainer.",
+                    "factual_evidence": ["product_facts.title"],
+                }
+            ],
+            "bulk_verdicts": [
+                {
+                    "candidate_ids": [keep_a["candidate_id"], keep_b["candidate_id"]],
+                    "verdict": "review",
+                    "reason": "Relevant sink terms; keep observing.",
+                    "factual_evidence": ["product_facts.title"],
+                }
+            ],
+        }
+        finalized, approved = FINALIZER.validate_review(payload, review)
+        self.assertEqual(len(approved), 1)
+        self.assertEqual(approved[0]["search_term"], "cactus sink strainer")
+        self.assertEqual(finalized["semantic_review"]["finalization"]["actionable_candidate_count"], 3)
+        self.assertEqual(finalized["semantic_review"]["finalization"]["auto_retained_readonly_count"], 2)
+        self.assertTrue(finalized["audit_decision"]["verdicts"][diagnostic["candidate_id"]]["auto_retained"])
+        self.assertTrue(finalized["audit_decision"]["verdicts"][protected["candidate_id"]]["auto_retained"])
+
+        # bulk_verdicts cannot approve negatives
+        bad_approve = copy.deepcopy(review)
+        bad_approve["bulk_verdicts"][0]["verdict"] = "approve"
+        with self.assertRaises(FINALIZER.ReviewError):
+            FINALIZER.validate_review(payload, bad_approve)
+
+        # Duplicate across verdicts and bulk_verdicts fails closed
+        duplicate = copy.deepcopy(review)
+        duplicate["bulk_verdicts"][0]["candidate_ids"].append(approve_row["candidate_id"])
+        with self.assertRaises(FINALIZER.ReviewError):
+            FINALIZER.validate_review(payload, duplicate)
+
+        # Missing an actionable candidate still fails closed
+        missing_actionable = copy.deepcopy(review)
+        missing_actionable["bulk_verdicts"][0]["candidate_ids"] = [keep_a["candidate_id"]]
+        with self.assertRaises(FINALIZER.ReviewError):
+            FINALIZER.validate_review(payload, missing_actionable)
+
+        # Finalize stdout includes status and counts
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "report_payload.json").write_text(json.dumps(payload), encoding="utf-8")
+            (root / "report_draft.md").write_text(RENDERER.render_report(payload), encoding="utf-8")
+            (root / "report_full.md").write_text(RENDERER.render_full_report(payload), encoding="utf-8")
+            review_path = root / "review.json"
+            review_path.write_text(json.dumps(review), encoding="utf-8")
+            result = FINALIZER.finalize(root, review_path)
+            self.assertEqual(result["status"], "finalized")
+            self.assertEqual(result["approved_negative_count"], 1)
+            self.assertEqual(result["actionable_candidate_count"], 3)
+            self.assertEqual(result["auto_retained_readonly_count"], 2)
+
+    def test_cached_date_parser_respects_us_vs_de_marketplace(self) -> None:
+        prepare = load("prepare_date_cache_test", SKILL_DIR / "scripts" / "prepare_amazon_analysis.py")
+        us_dates = prepare.parse_date_candidates("03/04/2026", "US")
+        de_dates = prepare.parse_date_candidates("03/04/2026", "DE")
+        self.assertEqual(len(us_dates), 1)
+        self.assertEqual(len(de_dates), 1)
+        self.assertEqual((us_dates[0].month, us_dates[0].day), (3, 4))
+        self.assertEqual((de_dates[0].month, de_dates[0].day), (4, 3))
+        # Mutating returned list does not corrupt cache
+        us_dates.clear()
+        self.assertEqual(len(prepare.parse_date_candidates("03/04/2026", "US")), 1)
 
 
 if __name__ == "__main__":

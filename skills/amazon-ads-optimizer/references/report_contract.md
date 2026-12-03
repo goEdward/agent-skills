@@ -7,7 +7,8 @@ Use this file for development or an explicitly requested full audit. During norm
 - `references/decision_policy.json` owns thresholds shared by scripts and runtime instructions.
 - `scripts/prepare_amazon_analysis.py` owns aggregation, economics, scope protection, actions, campaign grouping, budgets, and placement routing.
 - `scripts/render_amazon_report.py` owns compact visibility and deterministic rendering.
-- `report_payload.json` is the semantic-audit input.
+- `report_payload.json` is the complete deterministic payload and finalizer input.
+- `semantic_review_input.json` is the compact, multi-line semantic-audit view derived from `report_payload.json` for normal runtime reads.
 - `report_draft.md` is the factual user-facing base and must remain unchanged except for semantic-safety corrections to negative decisions.
 - `report_full.md` is audit evidence, not a second rule system.
 
@@ -72,7 +73,7 @@ Audit only candidates exposed in `semantic_review`. Product facts may approve or
 
 The renderer emits a pending payload and an empty executable-negative table. The model remains the semantic authority; validation only enforces the report contract and does not claim to prove relevance.
 
-Create a JSON object with exactly these top-level fields:
+Create a JSON object with the four required top-level fields and optional `bulk_verdicts`:
 
 ```json
 {
@@ -86,12 +87,22 @@ Create a JSON object with exactly these top-level fields:
       "reason": "<nonempty semantic judgment>",
       "factual_evidence": ["product_facts.title"]
     }
+  ],
+  "bulk_verdicts": [
+    {
+      "candidate_ids": ["<non-approved actionable candidate_ids sharing one reason>"],
+      "verdict": "reject|review",
+      "reason": "<nonempty semantic judgment>",
+      "factual_evidence": ["product_facts.title"]
+    }
   ]
 }
 ```
 
-- Include exactly one verdict for every candidate, including diagnostic and controlled-exploration context rows. Unknown, duplicate, or missing IDs and unknown fields are invalid.
-- All four top-level review fields are required, including the nonempty `review_json` identifier.
+- Cover every actionable negative candidate (`actionable_candidates` in `semantic_review_input.json`) with exactly one decision across `verdicts` and optional `bulk_verdicts`. Unknown, duplicate, or missing actionable IDs and unknown fields are invalid.
+- Every `"approve"` must appear as an individual item in `verdicts`; `bulk_verdicts` only allows `"reject"` or `"review"`.
+- Non-approvable read-only context rows (`diagnostic`, `controlled_exploration`, `protected_review_only`, protected/ineligible/ASIN/Exact rows) are automatically retained as `"review"` when omitted; explicit verdicts on them are still validated and fail closed on `"approve"`.
+- All four required top-level review fields (`schema_version`, `payload_fingerprint`, `review_json`, `verdicts`) must be present, including the nonempty `review_json` identifier.
 - `factual_evidence` must be a nonempty list of existing, nonempty `product_facts` field references. It records the factual basis; it is not an algorithmic semantic proof.
 - Only candidates explicitly classified as `negative_exact` or `negative_phrase` may be approved. Diagnostic and controlled-exploration rows cannot become negatives by default.
 - Review-tier, low-sample, and every root approval require `"hard_mismatch": true`.
@@ -105,7 +116,7 @@ Run:
 <python> <skill-dir>/scripts/finalize_amazon_report.py <output-directory> <review.json>
 ```
 
-The finalizer validates and renders all three artifacts before replacing `report_payload.json`, `report_draft.md`, and `report_full.md`. On a caught write error it attempts to restore the originals; this is synchronized application-level rollback, not a claim of crash-atomic multi-file storage. Re-running the same valid review is idempotent.
+The finalizer validates and renders all three artifacts before replacing `report_payload.json`, `report_draft.md`, and `report_full.md`, and prints `status: "finalized"` and `approved_negative_count` to stdout so the normal runtime workflow does not need to reread `report_payload.json`. On a caught write error it attempts to restore the originals; this is synchronized application-level rollback, not a claim of crash-atomic multi-file storage. Re-running the same valid review is idempotent.
 
 ## Validation
 

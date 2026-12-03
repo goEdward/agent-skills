@@ -25,12 +25,15 @@ class ReviewError(ValueError):
     pass
 
 
-REVIEW_KEYS = {"schema_version", "payload_fingerprint", "review_json", "verdicts"}
+REVIEW_REQUIRED_KEYS = {"schema_version", "payload_fingerprint", "review_json", "verdicts"}
+REVIEW_KEYS = REVIEW_REQUIRED_KEYS | {"bulk_verdicts"}
 VERDICT_KEYS = {
     "candidate_id", "verdict", "reason", "factual_evidence", "hard_mismatch",
     "supporting_terms_checked",
 }
+BULK_VERDICT_KEYS = {"candidate_ids", "verdict", "reason", "factual_evidence"}
 VERDICTS = {"approve", "reject", "review"}
+BULK_VERDICTS = {"reject", "review"}
 NEGATIVE_FAMILIES = {"negative_exact", "negative_phrase"}
 ALLOWED_NEGATIVE_TIERS = {
     "negative_exact": {
@@ -105,7 +108,7 @@ def _assert_review_shape(review: Any) -> dict[str, Any]:
     unknown = set(review) - REVIEW_KEYS
     if unknown:
         raise ReviewError(f"unknown review fields: {sorted(unknown)}")
-    missing = REVIEW_KEYS - set(review)
+    missing = REVIEW_REQUIRED_KEYS - set(review)
     if missing:
         raise ReviewError(f"missing review fields: {sorted(missing)}")
     if review.get("schema_version") != 1:
@@ -116,7 +119,41 @@ def _assert_review_shape(review: Any) -> dict[str, Any]:
         raise ReviewError("review_json must be a nonempty string")
     if not isinstance(review.get("verdicts"), list):
         raise ReviewError("review JSON must contain a verdicts array")
+    if "bulk_verdicts" in review and not isinstance(review.get("bulk_verdicts"), list):
+        raise ReviewError("bulk_verdicts must be an array")
     return review
+
+
+def _assert_bulk_verdict_shape(item: Any, product_facts: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise ReviewError("each bulk_verdicts entry must be an object")
+    unknown = set(item) - BULK_VERDICT_KEYS
+    if unknown:
+        raise ReviewError(f"unknown bulk_verdicts fields: {sorted(unknown)}")
+    missing = BULK_VERDICT_KEYS - set(item)
+    if missing:
+        raise ReviewError(f"missing bulk_verdicts fields: {sorted(missing)}")
+    candidate_ids = item.get("candidate_ids")
+    if (
+        not isinstance(candidate_ids, list)
+        or not candidate_ids
+        or any(not isinstance(value, str) or not value.strip() for value in candidate_ids)
+    ):
+        raise ReviewError("bulk_verdicts candidate_ids must be a nonempty list of nonempty strings")
+    verdict = _text(item.get("verdict"))
+    if verdict == "approve":
+        raise ReviewError("bulk_verdicts cannot approve negatives; list approvals individually in verdicts")
+    if verdict not in BULK_VERDICTS:
+        raise ReviewError("bulk_verdicts verdict must be reject or review")
+    reason = _text(item.get("reason"))
+    if not reason:
+        raise ReviewError("bulk_verdicts requires a nonempty reason")
+    evidence = item.get("factual_evidence")
+    if not isinstance(evidence, list) or not evidence or any(not isinstance(value, str) or not value.strip() for value in evidence):
+        raise ReviewError("factual_evidence must be a nonempty list of nonempty strings")
+    for reference in evidence:
+        _resolve_product_fact(product_facts, reference.strip())
+    return item
 
 
 def _assert_verdict_shape(item: Any, product_facts: dict[str, Any]) -> dict[str, Any]:
@@ -316,9 +353,36 @@ def validate_review(payload: dict[str, Any], review: dict[str, Any]) -> tuple[di
         if candidate_id not in by_id:
             raise ReviewError(f"unknown candidate_id: {candidate_id}")
         verdicts[candidate_id] = item
-    missing = sorted(set(by_id) - set(verdicts))
+    for raw_bulk in review.get("bulk_verdicts") or []:
+        bulk = _assert_bulk_verdict_shape(raw_bulk, product_facts)
+        for raw_id in bulk["candidate_ids"]:
+            candidate_id = _text(raw_id)
+            if candidate_id in verdicts:
+                raise ReviewError(f"duplicate verdict: {candidate_id}")
+            if candidate_id not in by_id:
+                raise ReviewError(f"unknown candidate_id: {candidate_id}")
+            verdicts[candidate_id] = {
+                "candidate_id": candidate_id,
+                "verdict": _text(bulk["verdict"]),
+                "reason": _text(bulk["reason"]),
+                "factual_evidence": [ref.strip() for ref in bulk["factual_evidence"]],
+            }
+    actionable_ids = {
+        candidate_id
+        for candidate_id, row in by_id.items()
+        if RENDERER.is_actionable_semantic_candidate(payload, row)
+    }
+    missing = sorted(actionable_ids - set(verdicts))
     if missing:
         raise ReviewError(f"missing verdicts: {', '.join(missing)}")
+    readonly_missing = sorted((set(by_id) - actionable_ids) - set(verdicts))
+    for candidate_id in readonly_missing:
+        verdicts[candidate_id] = {
+            "candidate_id": candidate_id,
+            "verdict": "review",
+            "reason": "readonly_context_auto_retained",
+            "auto_retained": True,
+        }
     for candidate_id, item in verdicts.items():
         _validate_verdict(payload, by_id[candidate_id], item)
 
@@ -347,6 +411,8 @@ def validate_review(payload: dict[str, Any], review: dict[str, Any]) -> tuple[di
         "status": "finalized",
         "review_json": review.get("review_json") or "semantic_review.json",
         "approved_negative_count": len(approved),
+        "actionable_candidate_count": len(actionable_ids),
+        "auto_retained_readonly_count": len(readonly_missing),
     }
     output["audit_decision"] = {"schema_version": 1, "verdicts": verdicts}
     output["semantic_review"]["payload_fingerprint"] = recomputed
@@ -402,13 +468,13 @@ def _before_section_three(text: str) -> str:
     return text.split("\n## 3. ", 1)[0]
 
 
-def finalize(output_dir: Path, review_path: Path) -> dict[str, str]:
+def finalize(output_dir: Path, review_path: Path) -> dict[str, Any]:
     payload_path = output_dir / "report_payload.json"
     draft_path = output_dir / "report_draft.md"
     full_path = output_dir / "report_full.md"
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
     review = json.loads(review_path.read_text(encoding="utf-8"))
-    finalized, _ = validate_review(payload, review)
+    finalized, approved = validate_review(payload, review)
     payload_text = json.dumps(finalized, ensure_ascii=False, separators=(",", ":"))
     draft_text = RENDERER.render_report(finalized)
     full_text = RENDERER.render_full_report(finalized)
@@ -421,7 +487,12 @@ def finalize(output_dir: Path, review_path: Path) -> dict[str, str]:
     if _before_section_three(full_text) != _before_section_three(RENDERER.render_full_report(payload)):
         raise ReviewError("finalization changed full-report Section 1/2")
     _write_synchronized({payload_path: payload_text, draft_path: draft_text, full_path: full_text})
+    finalization = (finalized.get("semantic_review") or {}).get("finalization") or {}
     return {
+        "status": finalization.get("status", "finalized"),
+        "approved_negative_count": len(approved),
+        "actionable_candidate_count": finalization.get("actionable_candidate_count", 0),
+        "auto_retained_readonly_count": finalization.get("auto_retained_readonly_count", 0),
         "report_payload": str(payload_path),
         "report_draft": str(draft_path),
         "report_full": str(full_path),

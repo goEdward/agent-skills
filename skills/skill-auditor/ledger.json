@@ -1,6 +1,39 @@
 {
   "schemaVersion": 1,
   "skills": {
+    "amazon-ads-optimizer": {
+      "deferred": [],
+      "entries": {
+        "lens:D5": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/amazon-ads-optimizer/scripts/render_amazon_report.py",
+            "skills/amazon-ads-optimizer/scripts/finalize_amazon_report.py",
+            "skills/amazon-ads-optimizer/scripts/prepare_amazon_analysis.py",
+            "skills/amazon-ads-optimizer/tests/test_semantic_finalization.py"
+          ],
+          "hash": "17e757dad416",
+          "kind": "lens",
+          "lines": null,
+          "note": "Added compact semantic_review_input.json, bulk_verdicts for non-approvals, readonly context auto-retention, finalizer stdout status, and safe memoization caches for header/date parsing",
+          "status": "fixed",
+          "target": "D5"
+        },
+        "rule-pair:SKILL.md<->references/report_contract.md": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/amazon-ads-optimizer/SKILL.md",
+            "skills/amazon-ads-optimizer/references/report_contract.md"
+          ],
+          "hash": "354f58ee34d0",
+          "kind": "rule-pair",
+          "lines": null,
+          "note": "Aligned streamlined semantic_review_input.json read order, bulk_verdicts schema, and stdout status verification across SKILL.md and report_contract.md",
+          "status": "fixed",
+          "target": "SKILL.md<->references/report_contract.md"
+        }
+      }
+    },
     "skill-auditor": {
       "deferred": [],
       "entries": {

@@ -14,6 +14,7 @@ import sys
 import tempfile
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 from xml.etree.ElementTree import ParseError
@@ -420,15 +421,8 @@ def extract_filename_date_range(path: Path | None) -> dict[str, Any] | None:
     return {"start": start, "end": end, "source": "filename", "file": path.name}
 
 
-def parse_date_candidates(value: Any, marketplace: str | None = None) -> list[date]:
-    if isinstance(value, datetime):
-        return [value.date()]
-    if isinstance(value, date):
-        return [value]
-    text = clean_text(value)
-    if not text:
-        return []
-
+@lru_cache(maxsize=8192)
+def _parse_date_candidates_cached(text: str, marketplace_text: str) -> tuple[date, ...]:
     parsed: list[date] = []
     seen: set[date] = set()
 
@@ -443,7 +437,6 @@ def parse_date_candidates(value: Any, marketplace: str | None = None) -> list[da
         except ValueError:
             pass
 
-    marketplace_text = clean_text(marketplace).lower()
     regional_formats = ["%d.%m.%Y"]
     if marketplace_text == "de" or marketplace_text.endswith("-de"):
         regional_formats.append("%d/%m/%Y")
@@ -454,7 +447,18 @@ def parse_date_candidates(value: Any, marketplace: str | None = None) -> list[da
             add(datetime.strptime(text, date_format).date())
         except ValueError:
             pass
-    return parsed
+    return tuple(parsed)
+
+
+def parse_date_candidates(value: Any, marketplace: str | None = None) -> list[date]:
+    if isinstance(value, datetime):
+        return [value.date()]
+    if isinstance(value, date):
+        return [value]
+    text = clean_text(value)
+    if not text:
+        return []
+    return list(_parse_date_candidates_cached(text, clean_text(marketplace).lower()))
 
 
 def normalized_date_sort_key(value: Any, marketplace: str | None = None) -> str:
@@ -2267,27 +2271,40 @@ def extract_report_product_identifiers(tables: list[dict[str, Any]]) -> dict[str
     asins: set[str] = set()
     skus: set[str] = set()
     sources: list[dict[str, Any]] = []
+    header_kind_cache: dict[Any, str] = {}
     for table in tables:
         for record in table.get("records", []):
             for column, value in record.items():
-                header = normalize_product_identifier(column)
-                if header.startswith("__") or not clean_text(value):
+                kind = header_kind_cache.get(column)
+                if kind is None:
+                    header = normalize_product_identifier(column)
+                    if header.startswith("__"):
+                        kind = "skip"
+                    elif "asin" in header:
+                        kind = "asin"
+                    elif "fnsku" in header:
+                        kind = "skip"
+                    elif any(token in header for token in ["sku", "msku", "商品编码"]):
+                        kind = "sku"
+                    else:
+                        kind = "skip"
+                    header_kind_cache[column] = kind
+                if kind == "skip":
                     continue
-                if "asin" in header:
-                    found = {match.upper() for match in re.findall(r"(?i)\b[a-z0-9]{10}\b", clean_text(value))}
+                cleaned_value = clean_text(value)
+                if not cleaned_value:
+                    continue
+                if kind == "asin":
+                    found = {match.upper() for match in re.findall(r"(?i)\b[a-z0-9]{10}\b", cleaned_value)}
                     asins.update(found)
                     identifier_type = "asin"
                     normalized_values = sorted(found)
-                elif "fnsku" in header:
-                    continue
-                elif any(token in header for token in ["sku", "msku", "商品编码"]):
-                    normalized = normalize_product_identifier(value)
+                else:
+                    normalized = normalize_product_identifier(cleaned_value)
                     if normalized:
                         skus.add(normalized)
                     identifier_type = "sku"
                     normalized_values = [normalized] if normalized else []
-                else:
-                    continue
                 if normalized_values:
                     sources.append({
                         "file": record.get("__source_file") or table.get("source_file"),
@@ -10171,6 +10188,7 @@ def _run_analysis() -> int:
         "analysis_package": str(package_path),
         "analysis_prompt": runtime_files["analysis_prompt"],
         "report_payload": runtime_files["report_payload"],
+        "semantic_review_input": runtime_files["semantic_review_input"],
         "report_draft": runtime_files["report_draft"],
         "report_full": runtime_files["report_full"],
         "analysis_mode": package["analysis_context"]["analysis_mode"],
