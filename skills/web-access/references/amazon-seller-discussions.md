@@ -35,7 +35,7 @@ updated: 2026-09-01
 ## 检索策略
 
 1. 从用户主题提炼一个中文核心表达和一个英文核心表达；只补充确实影响命中的产品、站点、错误码或政策名，不生成大批同义词。
-2. 当前网页搜索工具能可靠处理 `site:` / `OR` 时，可合并发现；否则对四个来源各做一次窄查询。环境支持并发调用时可并发，不要求顺序等待。
+2. 当前网页搜索工具能可靠处理 `site:` / `OR` 时，可合并发现；否则对四个来源各做一次窄查询。环境支持并发调用时可跨平台并发，但进入小红书登录态浏览器时严禁同站多路并行。
 3. 优先保留原始帖子 URL，不用聚合页或搜索摘要代替原帖。相关结果已经足够回答时停止，不为了凑数量反复改写同类查询。
 4. 知无不言、Reddit 和官方论坛在静态方式已完整取得用户所需内容时不打开浏览器。用户只需要知无不言的问题正文时可静态读取；需要回答或楼中楼评论时，直接读取 `site-patterns/wearesellers.com.md` 并使用主 skill 的登录态路由，不以回复数量代替正文。用户需要小红书原帖正文或评论时，直接读取 `site-patterns/xiaohongshu.com.md` 并用 Codex 内置浏览器打开原帖；搜索用于发现候选，不作为已读原帖的替代。
 5. 小红书在两种浏览器路径都不可用时，只用公开网页搜索发现候选笔记；搜索标题或摘要不足以证明正文内容。拿不到原笔记就明确记为“小红书样本未取得”，继续其他三个来源，不阻塞整项调研，也不反复尝试登录或授权。
@@ -52,7 +52,7 @@ site:sellercentral.amazon.com/seller-forums <English topic>
 已知公开入口（截至 2026-08-20 分别验证，之后仍需以实际响应为准）：
 
 - 知无不言的页面搜索由 `POST https://www.wearesellers.com/esearch/` 生成搜索地址，结果内容来自公开的 `/esearch/ajax/search_result_v2/?q=<中文主题>&search_type=questions&time_filter=all&page=1`；站点接口变化或结果质量差时回退网页搜索。
-- 小红书搜索页 `https://www.xiaohongshu.com/search_result?keyword=<中文主题>&source=web_search_result_notes` 在无登录静态请求中通常只返回页面壳和空结果集（2026-08-20 验证），不要用 curl/Jina 反复尝试。公开搜索可能返回含 `xsec_token` 的候选 URL；这类完整地址只可在浏览器内部导航，不得发送给 Jina、写入经验文件、日志或最终答复。
+- 小红书站内搜索页在无登录静态请求中通常只返回页面壳和空结果集，**不要用 curl/Jina 静态抓取，也不要在浏览器中直接拼接 `search_result?keyword=...` URL 导航**（易触发小红书风控）；确需站内检索或读原帖时，严格遵循 `site-patterns/xiaohongshu.com.md` 的首页搜索框进入、单标签串行、低频限流与风控熔断规则。公开搜索可能返回含 `xsec_token` 的候选 URL；这类完整地址只可在浏览器内部按需导航，不得发送给 Jina、写入经验文件、日志或最终答复。
 - Reddit 子版块搜索可尝试公开的 `/r/<subreddit>/search.rss?q=...&restrict_sr=on&sort=relevance`；RSS 不可用时回退网页搜索或原始帖子。
 - 亚马逊官方卖家论坛的讨论原帖通常可公开读取；其搜索页依赖前端时，用网页搜索定位 `seller-forums/discussions/t/` 原帖。
 
