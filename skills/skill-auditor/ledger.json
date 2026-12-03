@@ -19,6 +19,18 @@
           "status": "fixed",
           "target": "D5"
         },
+        "rule-file:SKILL.md": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/amazon-ads-optimizer/SKILL.md"
+          ],
+          "hash": "6249f26fe528",
+          "kind": "rule-file",
+          "lines": "26-145",
+          "note": "Add file-path-first inline pre-flight gate, single-value target_acos note, and cross-shell dollar quoting guidance",
+          "status": "fixed",
+          "target": "SKILL.md"
+        },
         "rule-pair:SKILL.md<->references/report_contract.md": {
           "auditedAt": "2026-12-03",
           "files": [
@@ -31,6 +43,30 @@
           "note": "Aligned streamlined semantic_review_input.json read order, bulk_verdicts schema, and stdout status verification across SKILL.md and report_contract.md",
           "status": "fixed",
           "target": "SKILL.md<->references/report_contract.md"
+        },
+        "script-block:scripts/prepare_amazon_analysis.py:B2": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/amazon-ads-optimizer/scripts/prepare_amazon_analysis.py"
+          ],
+          "hash": "a155b7cce821",
+          "kind": "script-block",
+          "lines": "738-905",
+          "note": "Prefer sufficient validation_window in short daily fallback and use full_history_ad_data for baseline CVR",
+          "status": "fixed",
+          "target": "scripts/prepare_amazon_analysis.py:B2"
+        },
+        "script-block:scripts/prepare_amazon_analysis.py:B4": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/amazon-ads-optimizer/scripts/prepare_amazon_analysis.py"
+          ],
+          "hash": "9f43711971e6",
+          "kind": "script-block",
+          "lines": "1443-1485",
+          "note": "Include zero-order clicks in compute_cvr_baseline denominator and add regression test",
+          "status": "fixed",
+          "target": "scripts/prepare_amazon_analysis.py:B4"
         }
       }
     },

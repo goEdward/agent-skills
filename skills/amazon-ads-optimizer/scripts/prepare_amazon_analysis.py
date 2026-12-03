@@ -850,8 +850,14 @@ def select_daily_analysis_windows(
         }
 
     if signal_window:
-        recent_range = signal_window["recent_range"]
-        baseline_range = signal_window["baseline_range"]
+        chosen_window = (
+            validation_window
+            if validation_window and validation_window.get("both_sufficient")
+            else signal_window
+        )
+        chosen_prefix = "short_validation" if chosen_window is validation_window else "short_signal"
+        recent_range = chosen_window["recent_range"]
+        baseline_range = chosen_window["baseline_range"]
         recent_start = date.fromisoformat(str(recent_range["start"]))
         baseline_start = date.fromisoformat(str(baseline_range["start"]))
         baseline_end = date.fromisoformat(str(baseline_range["end"]))
@@ -859,9 +865,9 @@ def select_daily_analysis_windows(
         baseline_tables, baseline_data = aggregate_window(baseline_start, baseline_end)
         return {
             "status": "comparison",
-            "selection_reason": f"short_signal_{signal_window['recent_days']}_vs_{signal_window['baseline_days']}",
-            "recent_days": signal_window["recent_days"],
-            "baseline_days": signal_window["baseline_days"],
+            "selection_reason": f"{chosen_prefix}_{chosen_window['recent_days']}_vs_{chosen_window['baseline_days']}",
+            "recent_days": chosen_window["recent_days"],
+            "baseline_days": chosen_window["baseline_days"],
             "recent_range": recent_range,
             "baseline_range": baseline_range,
             "recent_tables": recent_tables,
@@ -1456,18 +1462,21 @@ def compute_cvr_baseline(
     if ad_data.get("status") != "ok":
         return {"value": None, "source": "none", "confidence": "low"}
 
-    converting_orders = 0.0
-    converting_clicks = 0.0
+    total_orders = 0.0
+    total_clicks = 0.0
     for term in ad_data.get("all_terms", []):
-        if float(term.get("orders", 0)) > 0:
-            converting_orders += float(term.get("orders", 0))
-            converting_clicks += float(term.get("clicks", 0))
+        orders = float(term.get("orders", 0))
+        clicks = float(term.get("clicks", 0))
+        if clicks > 0:
+            total_clicks += clicks
+        if orders > 0:
+            total_orders += orders
 
-    if converting_clicks <= 0:
+    if total_clicks <= 0 or total_orders <= 0:
         return {"value": None, "source": "none", "confidence": "low"}
 
-    value = converting_orders / converting_clicks
-    confidence = "medium" if converting_clicks >= 100 else "low"
+    value = total_orders / total_clicks
+    confidence = "medium" if total_clicks >= 100 and total_orders >= 5 else "low"
     return {"value": round(value, 6), "source": source_name, "confidence": confidence}
 
 
@@ -9912,7 +9921,10 @@ def _run_analysis() -> int:
     ]
     profit_context["target_acos"] = target_acos_value
     profit_context["profit_acos_cap"] = min(profit_caps) if profit_caps else None
-    if baseline_ad_data and baseline_ad_data.get("status") == "ok":
+    if full_history_ad_data and full_history_ad_data.get("status") == "ok":
+        cvr_source_ad_data = full_history_ad_data
+        cvr_source_name = "full_history_ad_data_weighted_average"
+    elif baseline_ad_data and baseline_ad_data.get("status") == "ok":
         cvr_source_ad_data = baseline_ad_data
         cvr_source_name = "baseline_ad_data_weighted_average"
     else:

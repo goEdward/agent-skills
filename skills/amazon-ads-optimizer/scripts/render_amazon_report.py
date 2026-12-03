@@ -127,6 +127,7 @@ DISPLAY_VALUE_ZH = {
     "product_db": "产品数据库",
     "ad_data_weighted_average": "当前广告数据加权均值",
     "baseline_ad_data_weighted_average": "历史广告数据加权均值",
+    "full_history_ad_data_weighted_average": "全周期广告数据加权均值",
     "maturity_not_confirmed": "成熟度未确认",
     "economics_incomplete": "利润参数不完整",
     "profitable_exact_base_missing": "盈利精准基础不足",

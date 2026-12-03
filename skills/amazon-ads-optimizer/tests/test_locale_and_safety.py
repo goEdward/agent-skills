@@ -265,6 +265,53 @@ class LocaleInputTests(unittest.TestCase):
         )
         self.assertIsNone(selection["baseline_range"])
 
+    def test_daily_window_prefers_validation_window_over_single_day_signal(self) -> None:
+        start = date(2026, 6, 1)
+        rows = [
+            (
+                (start + timedelta(days=index)).isoformat(),
+                "term", 5, 20, 100, 1000, 100,
+            )
+            for index in range(7)
+        ]
+        tables = PREPARE.rows_to_tables(
+            "Daily report",
+            [("Date", "Search Term", "Orders", "Spend", "Clicks", "Impressions", "Sales"), *rows],
+            "US",
+        )
+        context = PREPARE.daily_report_context(Path("daily-report.csv"), tables, "US")
+        selection = PREPARE.select_daily_analysis_windows(tables, context)
+        self.assertEqual(selection["status"], "comparison")
+        self.assertEqual(selection["selection_reason"], "short_validation_3_vs_3")
+        self.assertEqual(selection["recent_days"], 3)
+        self.assertEqual(selection["baseline_days"], 3)
+        self.assertEqual(selection["signal_window"]["recent_days"], 1)
+        self.assertEqual(selection["signal_window"]["baseline_days"], 1)
+
+    def test_compute_cvr_baseline_includes_zero_order_clicks_in_denominator(self) -> None:
+        ad_data = {
+            "status": "ok",
+            "all_terms": [
+                {"search_term": f"conv-{i}", "orders": 1, "clicks": 1}
+                for i in range(5)
+            ] + [
+                {"search_term": "zero-order-clicks", "orders": 0, "clicks": 174},
+            ],
+        }
+        result = PREPARE.compute_cvr_baseline({}, ad_data, "full_history_ad_data_weighted_average")
+        self.assertEqual(result["source"], "full_history_ad_data_weighted_average")
+        self.assertEqual(result["confidence"], "medium")
+        self.assertAlmostEqual(result["value"], round(5 / 179, 6), places=6)
+
+        zero_order_data = {
+            "status": "ok",
+            "all_terms": [{"search_term": "no-orders", "orders": 0, "clicks": 150}],
+        }
+        empty_result = PREPARE.compute_cvr_baseline({}, zero_order_data)
+        self.assertIsNone(empty_result["value"])
+        self.assertEqual(empty_result["source"], "none")
+        self.assertEqual(empty_result["confidence"], "low")
+
     def test_cumulative_baseline_subtraction_rejects_inconsistent_metrics(self) -> None:
         baseline = {
             "status": "ok",

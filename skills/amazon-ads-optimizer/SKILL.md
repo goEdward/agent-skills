@@ -29,6 +29,10 @@ Resolve the skill directory from `SKILL.md`. Use Python 3.10+ (`python3` on macO
 
 Pass every path as a separate argument and use a new output directory. Keep source reports in `.xlsx`, `.xlsm`, `.csv`, or `.tsv` form. The parser supports Chinese, English, and German Amazon column aliases, UTF-8 BOM/CRLF, comma/semicolon/Tab delimiters, and US/DE number formats. Preserve source-language keywords.
 
+**File Path First & Inline Pre-flight Gate:**
+- When a local file path is supplied, pass it directly to `--ad-file` (or `--recent-ad-file` / `--baseline-ad-file`) without copying or rewriting report rows; let the script read identifiers and validate matches directly.
+- When a large report (>50 rows) is pasted or expanded inline in chat without a local file path, do **not** transcribe it to disk just to probe for missing product facts. First run `scripts/product_db.py match` against the identifiers/title/campaign cues in the message; if no product matches and required facts (ASIN, Target ACoS, AOV, gross margin) are missing, stop immediately to collect them and advise providing a local file path instead. Only write inline report text to a workspace file when it is small or the user confirms no local file path can be supplied.
+
 Single-file command:
 
 ```text
@@ -129,5 +133,6 @@ When reliable facts for a new product are supplied and a database update is in s
 
 1. Ensure the target database path resolves outside the public skill repository (default `~/.config/agent-secrets/amazon-ads-optimizer/products.json`).
 2. Save a timestamped local backup copy (e.g., `products.json.bak`) before modifying an existing database.
-3. Run `scripts/product_db.py upsert`; it atomically validates and updates the local JSON product database.
-4. Verify the updated record with `scripts/product_db.py list` or `match`.
+3. Confirm required fields before writing: `average_order_value` and `gross_margin_range` accept a single value or `low-high` range, while `target_acos` requires a single positive percentage (for multi-tier pricing, confirm the primary tier or midpoint).
+4. Run `scripts/product_db.py upsert`; it atomically validates and updates the local JSON product database. Quote arguments containing `$` with single quotes in POSIX shells and PowerShell (or pass safely without shell variable expansion) so prices like `$19.99` are not stripped.
+5. Verify the updated record with `scripts/product_db.py list` or `match`.
