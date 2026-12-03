@@ -35,7 +35,7 @@
    - **冲突目录告警**：若出现 `conflict_non_managed`（`SKIP`），必须明确提醒用户当前生效的仍是旧目录，确认无未迁移隐私后再决定是否替换。
 4. **新设备一次性环境引导与界面可见性确认（仅首次装机有 `onboardingActions` 时执行；后续更新若已 `configured` 直接跳过）**：
    - **运行时依赖**（如 `openpyxl`、Node.js 22+）：向用户列出缺项并询问是否现在直接安装。
-   - **`web-access` 仍是 `template_default`**：先说明「公开网页与搜索已直接可用，无需安装任何浏览器扩展」；询问用户是否需要用本机浏览器查需登录的网站（如小红书、知无不言）。若需要，帮助探测本机已装的 Chrome/Edge Profile 目录供用户选择、写入 `~/.web-access/config.env`，并引导在浏览器打开 `chrome://inspect/#remote-debugging` 开启远程调试。
+   - **`web-access` 仍是 `template_default`**：先说明「公开网页与搜索已直接可用，无需安装任何浏览器扩展」；询问用户是否需要用本机浏览器查需登录的网站（如知无不言；小红书禁止浏览器访问）。若需要，帮助探测本机已装的 Chrome/Edge Profile 目录供用户选择、写入 `~/.web-access/config.env`，并引导在浏览器打开 `chrome://inspect/#remote-debugging` 开启远程调试。
    - **`amazon-ads-optimizer` 仍是 `template_placeholder`**：告知 `~/.config/agent-secrets/amazon-ads-optimizer/products.json` 路径，提示可直接从旧设备拷贝真实文件过来或稍后录入（不阻塞其他 Skill 使用）。
    - **界面可见性复核**：提醒用户在 Antigravity `/` 菜单或 Customizations 列表中确认新装的 Skill 已正常出现（若刚装完页面未刷新，重开一次列表即可）。
 5. **🔒 本地隐私文件永不覆盖红线（CRITICAL）**：

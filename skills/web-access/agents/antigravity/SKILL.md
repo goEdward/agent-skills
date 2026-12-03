@@ -27,6 +27,7 @@ metadata:
 
 | 条件 | 访问方式 |
 |---|---|
+| 目标为小红书（`xiaohongshu.com` / `xhslink.com`），**优先于下列所有条件** | **严禁任何浏览器访问**（含用户指定浏览器、需登录或需正文/评论的情形），也不做 curl/Jina 抓取；仅用公开网页搜索摘要，或请用户自行提供正文/截图。详见 [小红书站点经验](references/site-patterns/xiaohongshu.com.md) |
 | 用户明确指定浏览器 | 使用指定浏览器；登录阻塞时请用户在该浏览器登录，不自行换浏览器。仅在当前工具和适配器均不支持时报告不支持 |
 | 未指定浏览器，公开内容可由静态方式完整取得 | 使用 `search_web`、`run_command`（`curl` / Node `fetch`）或适用的 Jina；不初始化浏览器、不运行 CDP 检查 |
 | 未指定浏览器，公开内容确实需要 JavaScript、交互或媒体采样 | 若当前会话已加载 `browsermcp` MCP 工具，优先走 `browsermcp`；未安装/未加载时直接快速跳过，立即走本地外部浏览器 CDP 路径；不能仅为绕过反爬而启动浏览器 |
@@ -72,7 +73,7 @@ metadata:
 | 需要什么 | 读取/执行什么 |
 |---|---|
 | 外部研究的领域来源、交叉核实与回答要求 | [来源选择指南](references/search-source-routing.md) |
-| 小红书笔记及评论 | [小红书站点经验](references/site-patterns/xiaohongshu.com.md) |
+| 小红书（禁止浏览器访问，仅公开搜索摘要） | [小红书站点经验](references/site-patterns/xiaohongshu.com.md) |
 | 本地 CDP、Profile、iframe、媒体、错误处理和清理 | [references/cdp-api.md](references/cdp-api.md) |
 | Jina 资格初筛、网址脱敏 | `scripts/url-safety.mjs`：`classifyUrlForJina()` / `redactUrl()` |
 | 查本人历史或书签 | [references/local-resources.md](references/local-resources.md) |

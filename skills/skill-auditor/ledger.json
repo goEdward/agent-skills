@@ -316,6 +316,32 @@
           "target": "scripts/sync_tool.py:B4"
         }
       }
+    },
+    "web-access": {
+      "deferred": [],
+      "entries": {
+        "lens:D5": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/web-access/SKILL.md",
+            "skills/web-access/agents/antigravity/SKILL.md",
+            "skills/web-access/agents/codex/SKILL.md",
+            "skills/web-access/references/site-patterns/xiaohongshu.com.md",
+            "skills/web-access/agents/antigravity/references/site-patterns/xiaohongshu.com.md",
+            "skills/web-access/references/amazon-seller-discussions.md",
+            "skills/web-access/agents/antigravity/references/amazon-seller-discussions.md",
+            "skills/web-access/references/search-source-routing.md",
+            "skills/web-access/agents/antigravity/references/search-source-routing.md",
+            "skills/web-access/agents/antigravity/rules/web-access-routing.md"
+          ],
+          "hash": "263b08aa0c5e",
+          "kind": "lens",
+          "lines": null,
+          "note": "Hard-ban all browser and static fetch access to xiaohongshu; search snippets only",
+          "status": "fixed",
+          "target": "D5"
+        }
+      }
     }
   }
 }
