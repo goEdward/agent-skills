@@ -2201,15 +2201,19 @@ def _product_targeting_table_lines(
     return lines
 
 
-def _compact_section_one_rows(
+def _select_compact_section_one_rows(
     rows: list[dict[str, Any]],
     acos_cap: float | None = None,
-) -> list[dict[str, Any]]:
-    """Prioritize top-performing converting terms and immediate actions for compact Section 1."""
+) -> tuple[list[dict[str, Any]], int]:
+    """Prioritize immediate actions and top-performing converting terms for compact Section 1.
+
+    Returns (selected_rows, hidden_action_count) so callers can explicitly flag when
+    actionable rows exceed the configured compact action cap.
+    """
     if not rows:
-        return []
+        return [], 0
     max_rows = int(OUTPUT_POLICY.get("section_1_compact_max_rows", 15))
-    max_action_rows = int(OUTPUT_POLICY.get("section_1_compact_max_action_rows", 20))
+    max_action_rows = max(max_rows, int(OUTPUT_POLICY.get("section_1_compact_max_action_rows", 20)))
     cap = _num(acos_cap) if acos_cap is not None and _num(acos_cap) > 0 else 0.35
 
     def row_acos(row: dict[str, Any]) -> float:
@@ -2224,38 +2228,65 @@ def _compact_section_one_rows(
             return True
         return orders >= 2 and row.get("acos") is not None and row_acos(row) <= cap
 
-    excellent: list[dict[str, Any]] = []
-    actionable: list[dict[str, Any]] = []
+    excellent_action: list[dict[str, Any]] = []
+    excellent_passive: list[dict[str, Any]] = []
+    other_action: list[dict[str, Any]] = []
     other_converting: list[dict[str, Any]] = []
-    passive_other: list[dict[str, Any]] = []
 
     for row in rows:
         has_action = bool(row.get("recommended_action"))
         orders = _num(row.get("orders"))
         if is_excellent(row):
-            excellent.append(row)
+            if has_action:
+                excellent_action.append(row)
+            else:
+                excellent_passive.append(row)
         elif has_action:
-            actionable.append(row)
+            other_action.append(row)
         elif orders > 0:
             other_converting.append(row)
-        else:
-            passive_other.append(row)
 
     # Preserve tiny hand-built payloads that carry neither orders nor actions.
-    if not excellent and not actionable and not other_converting:
-        return list(rows[:max_rows])
+    if not excellent_action and not excellent_passive and not other_action and not other_converting:
+        return list(rows[:max_rows]), 0
 
-    excellent.sort(key=lambda r: (-_num(r.get("orders")), row_acos(r), -_num(r.get("spend")), str(r.get("search_term") or "")))
-    actionable.sort(key=lambda r: (-_num(r.get("orders")), -_num(r.get("spend")), row_acos(r), str(r.get("search_term") or "")))
-    other_converting.sort(key=lambda r: (-_num(r.get("orders")), row_acos(r), -_num(r.get("spend")), str(r.get("search_term") or "")))
+    excellent_sort = lambda r: (-_num(r.get("orders")), row_acos(r), -_num(r.get("spend")), str(r.get("search_term") or ""))
+    action_sort = lambda r: (-_num(r.get("orders")), -_num(r.get("spend")), row_acos(r), str(r.get("search_term") or ""))
 
-    selected: list[dict[str, Any]] = list(excellent)
-    for row in actionable:
-        if len(selected) >= max(max_rows, max_action_rows):
-            break
-        selected.append(row)
-    if len(selected) < max_rows:
-        selected.extend(other_converting[: max_rows - len(selected)])
+    excellent_action.sort(key=excellent_sort)
+    excellent_passive.sort(key=excellent_sort)
+    other_action.sort(key=action_sort)
+    other_converting.sort(key=excellent_sort)
+
+    # Reserve slots for actionable rows first so passive high-converting rows never crowd out bid/pause actions.
+    kept_excellent_action = excellent_action[:max_action_rows]
+    remaining_action_slots = max(0, max_action_rows - len(kept_excellent_action))
+    kept_other_action = other_action[:remaining_action_slots]
+    total_actions = len(excellent_action) + len(other_action)
+    kept_actions = len(kept_excellent_action) + len(kept_other_action)
+    hidden_action_count = max(0, total_actions - kept_actions)
+
+    # Fill remaining compact budget with top passive excellent terms, then other converting terms.
+    passive_budget = max(0, max_rows - kept_actions)
+    kept_excellent_passive = excellent_passive[:passive_budget]
+    converting_budget = max(0, passive_budget - len(kept_excellent_passive))
+    kept_other_converting = other_converting[:converting_budget]
+
+    selected = [
+        *kept_excellent_action,
+        *kept_excellent_passive,
+        *kept_other_action,
+        *kept_other_converting,
+    ]
+    return selected, hidden_action_count
+
+
+def _compact_section_one_rows(
+    rows: list[dict[str, Any]],
+    acos_cap: float | None = None,
+) -> list[dict[str, Any]]:
+    """Prioritize top-performing converting terms and immediate actions for compact Section 1."""
+    selected, _hidden = _select_compact_section_one_rows(rows, acos_cap)
     return selected
 
 
@@ -2357,7 +2388,10 @@ def _render_three_section_report(
         except (TypeError, ValueError):
             target_acos_num = None
     section1_acos_cap = _num(profit_cap) if profit_cap is not None else target_acos_num
-    visible_rows1 = rows1 if detailed_section_2 else _compact_section_one_rows(rows1, section1_acos_cap)
+    if detailed_section_2:
+        visible_rows1, hidden_action_count = rows1, 0
+    else:
+        visible_rows1, hidden_action_count = _select_compact_section_one_rows(rows1, section1_acos_cap)
     section1_compacted = not detailed_section_2 and len(visible_rows1) < len(rows1)
     show_ad_group = _section_one_needs_ad_group_column(visible_rows1)
     source_scope_text = "广告活动/广告组" if show_ad_group else "广告活动"
@@ -2367,9 +2401,14 @@ def _render_three_section_report(
         "原投放/匹配", "基础出价", "源竞价", "长期CPC目标", "源CPC", "订单", "花费", "ACoS", "具体动作",
     ]
     section_one_alignment = ["---", "---", *( ["---"] if show_ad_group else []), "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---"]
+    hidden_action_hint = (
+        f"（其中另有{hidden_action_count}条需调整动作已折叠至完整报告，请核对完整报告）"
+        if hidden_action_count > 0
+        else ""
+    )
     section_one_intro = (
         f"近期共有{s1.get('total_converting_terms', len(rows1))}个出单搜索词；"
-        f"以下按{source_scope_text}优先展示高表现优质词与需立即调整的来源范围（共{len(visible_rows1)}/{len(rows1)}条），其余明细见完整报告。"
+        f"以下按{source_scope_text}优先展示高表现优质词与需立即调整的来源范围（共{len(visible_rows1)}/{len(rows1)}条），其余明细见完整报告{hidden_action_hint}。"
         if section1_compacted
         else f"近期共有{s1.get('total_converting_terms', len(rows1))}个出单搜索词；按{source_scope_text}拆行，避免把同一词的来源混在一起。"
     )

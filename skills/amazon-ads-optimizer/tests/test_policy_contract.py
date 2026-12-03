@@ -699,6 +699,85 @@ class ThreeSectionContractTests(unittest.TestCase):
         self.assertIn("## 关键建议", report)
         self.assertIn("“plastic”", report)
 
+    def test_section_one_compact_never_crowds_out_actions_and_flags_overflow(self) -> None:
+        passive_excellent = [
+            {
+                "search_term": f"steady winner {idx}",
+                "source_campaign": "Camp A",
+                "source_ad_group": "AG A",
+                "source_targeting": "target a",
+                "source_match_type": "精准匹配",
+                "source_bid": 0.35,
+                "cpc": 0.30,
+                "orders": 4,
+                "spend": 6.0,
+                "acos": 0.15,
+            }
+            for idx in range(25)
+        ]
+        bleed_actions = [
+            {
+                "search_term": f"stop loss term {idx}",
+                "source_campaign": "Camp B",
+                "source_ad_group": "AG B",
+                "source_targeting": "target b",
+                "source_match_type": "广泛匹配",
+                "source_bid": 0.40,
+                "cpc": 0.45,
+                "orders": 0,
+                "spend": 8.0 - idx * 0.1,
+                "acos": None,
+                "recommended_action": "bid_down",
+                "actual_bid_change_pct": -10.0,
+                "target_bid": 0.36,
+            }
+            for idx in range(5)
+        ]
+        payload = {
+            "placement_enabled": False,
+            "mature_growth_context": {"profitability_gate": {"profit_acos_cap": 0.35}},
+            "sections": {
+                "section_1": {"rows": passive_excellent + bleed_actions, "total_converting_terms": 25},
+                "section_2": {"rows": [], "all_rows": []},
+                "section_3": {"new_campaign_plan": {"rows": []}},
+                "section_5": {"approved_negatives": []},
+            },
+        }
+        compact = RENDERER.render_report(payload)
+        for idx in range(5):
+            self.assertIn(f"stop loss term {idx}", compact)
+        self.assertNotIn("已折叠至完整报告", compact)
+
+        overflow_actions = [
+            {
+                "search_term": f"overflow action {idx}",
+                "source_campaign": "Camp C",
+                "source_ad_group": "AG C",
+                "source_targeting": "target c",
+                "source_match_type": "广泛匹配",
+                "source_bid": 0.40,
+                "cpc": 0.45,
+                "orders": 0,
+                "spend": 12.0 - idx * 0.1,
+                "acos": None,
+                "recommended_action": "bid_down",
+                "actual_bid_change_pct": -10.0,
+                "target_bid": 0.36,
+            }
+            for idx in range(23)
+        ]
+        overflow_compact = RENDERER.render_report({
+            "placement_enabled": False,
+            "mature_growth_context": {"profitability_gate": {"profit_acos_cap": 0.35}},
+            "sections": {
+                "section_1": {"rows": overflow_actions, "total_converting_terms": 0},
+                "section_2": {"rows": [], "all_rows": []},
+                "section_3": {"new_campaign_plan": {"rows": []}},
+                "section_5": {"approved_negatives": []},
+            },
+        })
+        self.assertIn("其中另有3条需调整动作已折叠至完整报告", overflow_compact)
+
 
 if __name__ == "__main__":
     unittest.main()
