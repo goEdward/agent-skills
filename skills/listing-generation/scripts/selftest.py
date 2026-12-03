@@ -4508,6 +4508,51 @@ class PlanBRegressionTests(unittest.TestCase):
         self.assertIn(("BULLET_PROHIBITED_CONTENT", "Bullet 3"), fails)
         self.assertIn(("BULLET_PROHIBITED_CHAR", "Bullet 3"), fails)
 
+    def test_core_generation_schema_skeleton_matches_pipeline(self):
+        import re
+
+        core_doc = (HERE.parent / "references" / "core_generation.md").read_text(encoding="utf-8")
+        match = re.search(r"```json\s*(\{.*?\})\s*```", core_doc, flags=re.DOTALL)
+        self.assertIsNotNone(match, "core_generation.md must include a valid schema_version 2 JSON block")
+        skeleton = json.loads(match.group(1))
+        self.assertEqual(skeleton.get("schema_version"), 2)
+        expected_keys = {
+            "schema_version", "marketplace", "mode", "scope", "facts",
+            "risk_candidates", "pending_facts", "exclusions", "package_components",
+            "draft", "competitor_bullets", "keyword_candidates", "priority_keywords",
+        }
+        self.assertEqual(set(skeleton.keys()), expected_keys)
+        # Skeleton shape must be accepted by pipeline.run without schema TypeError/ValueError
+        result = pipeline.run(skeleton)
+        self.assertEqual(result["evidence"]["mode"], "target_anchored")
+        self.assertEqual(result["final_payload"]["scope"], "full_listing")
+        self.assertEqual(len(result["final_payload"]["claim_audit"]), 1)
+
+    def test_cli_help_formatting_and_utf8_stream_helper_safety(self):
+        import io
+        from unittest.mock import patch
+
+        proc = subprocess.run(
+            [sys.executable, str(HERE / "run_listing_pipeline.py"), "--help"],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('  "schema_version": 2,\n', proc.stdout)
+        # Reconfigure helper must not fail when stdout/stderr/stdin are non-reconfigurable buffers
+        buf = io.StringIO()
+        with patch.object(sys, "stdin", buf), patch.object(sys, "stdout", buf), patch.object(sys, "stderr", buf):
+            pipeline._configure_utf8_streams()
+
 
 if __name__ == "__main__":
+    for _stream, _errors in ((sys.stdin, "strict"), (sys.stdout, "replace"), (sys.stderr, "replace")):
+        _reconf = getattr(_stream, "reconfigure", None)
+        if callable(_reconf):
+            try:
+                _reconf(encoding="utf-8", errors=_errors)
+            except (AttributeError, ValueError, OSError):
+                pass
     unittest.main(verbosity=2)

@@ -29,7 +29,18 @@ def emit(text: str) -> None:
         print(f"{len(s)}\t{s}")
 
 
+def _configure_utf8_streams() -> None:
+    for stream, errors in ((sys.stdin, "strict"), (sys.stdout, "replace"), (sys.stderr, "replace")):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors=errors)
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def main() -> None:
+    _configure_utf8_streams()
     args = sys.argv[1:]
     if args and args[0] == "--sum":
         fields = [a.strip() for a in args[1:]]

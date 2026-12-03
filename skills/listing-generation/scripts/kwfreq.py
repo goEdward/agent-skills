@@ -21,7 +21,10 @@ Portable command-line examples:
         --competitor "all bullets from listing one" \
         --competitor "all bullets from listing two"
 
-JSON stdin is also supported for long inputs:
+JSON file (`--file`) or stdin is also supported for long inputs (UTF-8, with or without BOM):
+    python3 kwfreq.py --file kw_input.json
+    py -3 -X utf8 kwfreq.py --file kw_input.json
+
     {
       "mode": "bullet",
       "keywords": ["coffee distributor"],
@@ -254,7 +257,10 @@ def run_bullet(keywords: list[str], competitors: list[str], json_output: bool = 
 
 
 def parse_cli() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument(
         "--file",
         help="read UTF-8 JSON (with or without BOM) from a file instead of stdin",
@@ -287,7 +293,18 @@ def read_json_input(path: str | None) -> dict[str, object]:
     return data
 
 
+def _configure_utf8_streams() -> None:
+    for stream, errors in ((sys.stdin, "strict"), (sys.stdout, "replace"), (sys.stderr, "replace")):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors=errors)
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def main() -> None:
+    _configure_utf8_streams()
     file_path: str | None = None
     if len(sys.argv) > 1:
         args = parse_cli()

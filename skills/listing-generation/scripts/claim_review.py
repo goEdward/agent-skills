@@ -790,8 +790,22 @@ def read_input(path: str | None) -> dict[str, object]:
     return data
 
 
+def _configure_utf8_streams() -> None:
+    for stream, errors in ((sys.stdin, "strict"), (sys.stdout, "replace"), (sys.stderr, "replace")):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors=errors)
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    _configure_utf8_streams()
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--file", help="read UTF-8 JSON from this file instead of stdin")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     args = parser.parse_args()

@@ -34,6 +34,59 @@
         }
       }
     },
+    "listing-generation": {
+      "deferred": [
+        {
+          "files": [
+            "skills/listing-generation/scripts/validate_final.py",
+            "skills/listing-generation/scripts/run_listing_pipeline.py"
+          ],
+          "id": "D-1",
+          "lines": null,
+          "recordedAt": "2026-12-03",
+          "severity": "P1",
+          "status": "open",
+          "summary": "Defer decomposing 957-line validate() and 378-line compact_parts() until future rule edits touch them",
+          "target": "scripts/validate_final.py:B3"
+        }
+      ],
+      "entries": {
+        "lens:D2": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/listing-generation/scripts/run_listing_pipeline.py",
+            "skills/listing-generation/scripts/kwfreq.py",
+            "skills/listing-generation/scripts/count.py",
+            "skills/listing-generation/scripts/claim_review.py",
+            "skills/listing-generation/scripts/consensus.py",
+            "skills/listing-generation/scripts/validate_final.py",
+            "skills/listing-generation/scripts/selftest.py",
+            "skills/listing-generation/references/full_listing_rules.md",
+            "skills/listing-generation/references/script_runtime.md"
+          ],
+          "hash": "57f056d847aa",
+          "kind": "lens",
+          "lines": null,
+          "note": "Aligned kwfreq.py --file BOM-tolerant usage, added safe main()-scoped UTF-8 stream reconfiguration, and enabled RawDescriptionHelpFormatter across CLI scripts",
+          "status": "fixed",
+          "target": "D2"
+        },
+        "rule-pair:SKILL.md<->references/core_generation.md": {
+          "auditedAt": "2026-12-03",
+          "files": [
+            "skills/listing-generation/SKILL.md",
+            "skills/listing-generation/references/core_generation.md",
+            "skills/listing-generation/references/full_listing_rules.md"
+          ],
+          "hash": "3ae407fc066a",
+          "kind": "rule-pair",
+          "lines": null,
+          "note": "Embedded schema_version 2 JSON skeleton in core_generation.md with selftest sync check and conservatively deduplicated repeated routing blocks",
+          "status": "fixed",
+          "target": "SKILL.md<->references/core_generation.md"
+        }
+      }
+    },
     "skill-auditor": {
       "deferred": [],
       "entries": {

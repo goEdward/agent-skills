@@ -52,13 +52,15 @@ the sentence, clause order, or related field placement; do not silently replace
 a validated term with an easier synonym. Facts and policy remain hard gates.
 
 Before drafting, calculate the benchmark once with `scripts/kwfreq.py` when
-eligible competitor Bullets and candidates exist. Use its existing JSON stdin
-interface: `{"mode":"bullet","keywords":["term"],"competitors":[["original Bullet"]]}`.
-Invoke it without CLI arguments (with `-X utf8` on Windows); feed UTF-8 JSON
-without a BOM. Store the original Bullet records once in temporary data and
-reuse them mechanically as `competitor_bullets` in the final payload, rather
-than retyping or rewriting them. Preserve each Bullet boundary. The final
-pipeline uses the same counting functions and recomputes the benchmark.
+eligible competitor Bullets and candidates exist. Write UTF-8 JSON (with or
+without BOM) to a temporary file with
+`{"mode":"bullet","keywords":["term"],"competitors":[["original Bullet"]]}`
+and invoke `scripts/kwfreq.py --file "<TEMP_KW.json>"` (without the `bullet`
+subcommand; add `-X utf8` on Windows, and stdin remains supported where shell
+redirection is available). Store the original Bullet records once in temporary
+data and reuse them mechanically as `competitor_bullets` in the final payload,
+rather than retyping or rewriting them. Preserve each Bullet boundary. The
+final pipeline uses the same counting functions and recomputes the benchmark.
 Skip this calculation when there is no eligible comparison data, and for
 `title_highlights`; it is not an extra generation mode.
 
@@ -106,15 +108,11 @@ measurement forms such as `51 mm`, `51-mm`, and `51mm` as equivalent. Avoid
 overlapping candidates that create conflicting targets for a generic root and
 its longer phrase; retain the independently valuable buyer search term.
 
-Draft at most three paired Title/Item Highlights options only when a real
-keyword, function, scene, material, size, or conversion tradeoff exists. Mark
-one as recommended and label backups by strategy. Validate each complete option
-with the combined pipeline; do not generate independent field candidates or
-cosmetic paraphrases. Update `listing_matches` and `translation_matches` to the
-exact wording of every option being returned, and complete the marketplace
-native-copy gate before running the pipeline. Follow the shared field-and-
-dependency repair procedure in `core_generation.md`; never attach a keyword
-fragment to clear a count.
+When drafting paired Title/Item Highlights backup options (at most one
+recommended + two backups per `core_generation.md`), validate each complete
+option with updated `listing_matches` and `translation_matches`, apply the
+native-copy gate and shared repair procedure, and never attach a keyword
+fragment merely to clear a count.
 
 ## Product Description
 

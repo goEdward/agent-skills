@@ -27,6 +27,6 @@ Detailed runtime conventions for `scripts/run_listing_pipeline.py` and maintenan
 After changing the skill or its scripts, run:
 
 - macOS/Linux: `<python-launcher> "<SKILL_DIR>/scripts/selftest.py"`
-- Windows PowerShell: `<python-launcher> "<SKILL_DIR>\scripts\selftest.py"`
+- Windows PowerShell: `<python-launcher> -X utf8 "<SKILL_DIR>\scripts\selftest.py"`
 
 Follow with Python compilation (`py_compile`) before using the skill for production output.
