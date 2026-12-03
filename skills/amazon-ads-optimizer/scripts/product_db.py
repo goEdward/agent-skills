@@ -186,6 +186,14 @@ def validate_product_database(data: Any, path: Path | None = None) -> None:
         aliases = product.get("aliases", [])
         if not isinstance(aliases, list):
             raise SystemExit(f"Invalid product database{location}: product {index + 1} aliases must be an array.")
+        item_highlights = product.get("item_highlights")
+        if item_highlights is not None and not (
+            isinstance(item_highlights, str)
+            or (isinstance(item_highlights, list) and all(isinstance(entry, str) for entry in item_highlights))
+        ):
+            raise SystemExit(
+                f"Invalid product database{location}: product {index + 1} item_highlights must be a string or string array."
+            )
         asin = str(product.get("asin") or "").strip().upper()
         if asin and not re.fullmatch(r"[A-Z0-9]{10}", asin):
             raise SystemExit(
@@ -211,6 +219,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             "baseline_cvr": product.get("baseline_cvr"),
             "lifecycle_stage": product.get("lifecycle_stage"),
             "title": product.get("title"),
+            "item_highlights": product.get("item_highlights"),
         }
         for product in data.get("products", [])
     ]
@@ -290,6 +299,7 @@ def cmd_upsert(args: argparse.Namespace) -> int:
         "baseline_cvr": args.baseline_cvr,
         "lifecycle_stage": args.lifecycle_stage,
         "title": args.title,
+        "item_highlights": getattr(args, "item_highlights", None),
         "core_category": args.core_category,
         "target_audience": args.target_audience,
         "description": args.description,
@@ -342,6 +352,11 @@ def main() -> int:
     upsert_parser.add_argument("--baseline-cvr", help="Baseline conversion rate from dashboard or historical data")
     upsert_parser.add_argument("--lifecycle-stage", help="Product lifecycle stage, such as launch, growth, mature, or stable")
     upsert_parser.add_argument("--title")
+    upsert_parser.add_argument(
+        "--item-highlights",
+        dest="item_highlights",
+        help="Optional Amazon Item Highlights text (legacy single-title records remain supported)",
+    )
     upsert_parser.add_argument("--core-category")
     upsert_parser.add_argument("--compatibility", help="Comma-separated compatibility values")
     upsert_parser.add_argument("--attributes", help="Comma-separated attribute values")

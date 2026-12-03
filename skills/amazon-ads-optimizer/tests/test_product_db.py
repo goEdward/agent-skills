@@ -34,6 +34,7 @@ def upsert_args(db: Path, **overrides):
         "baseline_cvr": None,
         "lifecycle_stage": None,
         "title": None,
+        "item_highlights": None,
         "core_category": None,
         "compatibility": None,
         "attributes": None,
@@ -208,6 +209,115 @@ class ProductDatabaseTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 PRODUCT_DB.save_db(db_path, {"products": [{"key": "one"}]})
             self.assertFalse(db_path.exists())
+
+    def test_item_highlights_upsert_list_and_legacy_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "products.json"
+            db_path.write_text(
+                json.dumps({"products": [{"key": "legacy-one", "asin": "B012345678", "title": "Legacy Single Title"}]}),
+                encoding="utf-8",
+            )
+            stdout = io.StringIO()
+            argv = [
+                "product_db",
+                "--db",
+                str(db_path),
+                "upsert",
+                "--key",
+                "new-one",
+                "--asin",
+                "B087654321",
+                "--title",
+                "Example Compact Widget",
+                "--item-highlights",
+                "Waterproof outer shell, quiet low-power mode, tool-free mounting clip",
+            ]
+            with patch.object(sys, "argv", argv), redirect_stdout(stdout):
+                self.assertEqual(PRODUCT_DB.main(), 0)
+            record = json.loads(stdout.getvalue())
+            self.assertEqual(
+                record["item_highlights"],
+                "Waterproof outer shell, quiet low-power mode, tool-free mounting clip",
+            )
+
+            list_stdout = io.StringIO()
+            with patch.object(sys, "argv", ["product_db", "--db", str(db_path), "list"]), redirect_stdout(list_stdout):
+                self.assertEqual(PRODUCT_DB.main(), 0)
+            rows = {row["key"]: row for row in json.loads(list_stdout.getvalue())}
+            self.assertIsNone(rows["legacy-one"]["item_highlights"])
+            self.assertEqual(
+                rows["new-one"]["item_highlights"],
+                "Waterproof outer shell, quiet low-power mode, tool-free mounting clip",
+            )
+
+    def test_invalid_item_highlights_type_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "products.json"
+            db_path.write_text(
+                json.dumps({"products": [{"key": "bad", "asin": "B012345678", "item_highlights": 123}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit):
+                PRODUCT_DB.load_db(db_path)
+
+    def test_prepare_and_finalize_consume_item_highlights_and_keep_legacy_working(self) -> None:
+        prepare_spec = importlib.util.spec_from_file_location(
+            "amazon_ads_prepare_highlights",
+            SKILL_DIR / "scripts" / "prepare_amazon_analysis.py",
+        )
+        assert prepare_spec and prepare_spec.loader
+        prepare_mod = importlib.util.module_from_spec(prepare_spec)
+        prepare_spec.loader.exec_module(prepare_mod)
+
+        finalize_spec = importlib.util.spec_from_file_location(
+            "amazon_ads_finalize_highlights",
+            SKILL_DIR / "scripts" / "finalize_amazon_report.py",
+        )
+        assert finalize_spec and finalize_spec.loader
+        finalize_mod = importlib.util.module_from_spec(finalize_spec)
+        finalize_spec.loader.exec_module(finalize_mod)
+
+        new_product = {
+            "key": "example-new-widget",
+            "asin": "B087654321",
+            "title": "Example Compact Desk Lamp, LED Reading Light",
+            "item_highlights": "Touch dimmer control, quiet fanless driver, clamp desk mount",
+            "target_acos": "30%",
+            "average_order_value": "19.99-29.99",
+            "gross_margin_range": "25-35%",
+        }
+        legacy_product = {
+            "key": "example-legacy-widget",
+            "asin": "B012345678",
+            "title": "Example Legacy Desk Lamp with Flexible Neck and Metal Base",
+            "target_acos": "32%",
+            "average_order_value": "24.99-29.99",
+            "gross_margin_range": "28-36%",
+        }
+
+        rel = prepare_mod.product_term_relevance("quiet fanless clamp desk mount", new_product)
+        self.assertIn("quiet", rel["matched_tokens"])
+        self.assertIn("clamp", rel["matched_tokens"])
+
+        roots = {
+            item["term"]
+            for item in prepare_mod.build_root_protected_terms(
+                new_product,
+                {"status": "ok", "all_terms": []},
+                {},
+            )
+        }
+        self.assertIn("quiet fanless driver", roots)
+        self.assertNotIn("quiet", prepare_mod.negative_root_phrases("quiet desk lamp", new_product))
+
+        msg_new = prepare_mod.product_match_message("matched", prepare_mod.product_identity(new_product), [])
+        self.assertIn("商品亮点=Touch dimmer control", msg_new)
+
+        msg_legacy = prepare_mod.product_match_message("matched", prepare_mod.product_identity(legacy_product), [])
+        self.assertNotIn("商品亮点=", msg_legacy)
+
+        resolved = finalize_mod._resolve_product_fact(new_product, "product_facts.item_highlights")
+        self.assertIn("quiet fanless driver", resolved)
 
 
 if __name__ == "__main__":

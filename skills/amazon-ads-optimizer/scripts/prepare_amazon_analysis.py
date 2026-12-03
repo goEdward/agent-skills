@@ -2187,6 +2187,15 @@ def load_product_db(path: Path) -> list[dict[str, Any]]:
                 "fix_product_database",
                 f"产品数据库第{index + 1}条记录的aliases必须是数组：{path}",
             )
+        item_highlights = product.get("item_highlights")
+        if item_highlights is not None and not (
+            isinstance(item_highlights, str)
+            or (isinstance(item_highlights, list) and all(isinstance(entry, str) for entry in item_highlights))
+        ):
+            raise ActionRequired(
+                "fix_product_database",
+                f"产品数据库第{index + 1}条记录的item_highlights必须是字符串或字符串数组：{path}",
+            )
         asin = clean_text(product.get("asin")).upper()
         if asin and not re.fullmatch(r"[A-Z0-9]{10}", asin):
             raise ActionRequired(
@@ -2346,6 +2355,26 @@ def text_tokens_from_product_context(tables: list[dict[str, Any]]) -> str:
     return " ".join(tokens)
 
 
+def product_item_highlights_texts(product: dict[str, Any]) -> list[str]:
+    raw = product.get("item_highlights")
+    if isinstance(raw, str):
+        text = clean_text(raw)
+        return [text] if text else []
+    if isinstance(raw, list):
+        return [text for item in raw if (text := clean_text(item))]
+    return []
+
+
+def product_item_highlights_clauses(product: dict[str, Any]) -> list[str]:
+    clauses: list[str] = []
+    for text in product_item_highlights_texts(product):
+        for part in re.split(r"[,;|\n]+", text):
+            cleaned = clean_text(part)
+            if cleaned:
+                clauses.append(cleaned)
+    return clauses
+
+
 def product_match_terms(product: dict[str, Any]) -> list[tuple[str, int]]:
     weighted_terms: list[tuple[str, int]] = []
     strong_values = [
@@ -2359,12 +2388,12 @@ def product_match_terms(product: dict[str, Any]) -> list[tuple[str, int]]:
         if text:
             weighted_terms.append((text, 6))
 
-    for value in [product.get("core_category"), product.get("title")]:
+    for value in [product.get("core_category"), product.get("title"), *product_item_highlights_texts(product)]:
         text = clean_text(value).lower()
         if text and len(text) >= 8:
             weighted_terms.append((text, 3))
 
-    for value in product.get("key_attributes", [])[:12]:
+    for value in [*product_item_highlights_clauses(product)[:12], *product.get("key_attributes", [])[:12]]:
         text = clean_text(value).lower()
         if len(text) >= 5 and not re.fullmatch(r"\d+(?:\.\d+)?", text):
             weighted_terms.append((text, 2))
@@ -2671,6 +2700,7 @@ def product_identity(product: dict[str, Any] | None) -> dict[str, Any]:
         "baseline_cvr": product.get("baseline_cvr"),
         "lifecycle_stage": product.get("lifecycle_stage"),
         "title": product.get("title"),
+        "item_highlights": product.get("item_highlights"),
         "core_category": product.get("core_category"),
         "aliases": product.get("aliases", [])[:8],
     }
@@ -2710,11 +2740,14 @@ def product_match_message(
 ) -> str:
     if status == "matched" and matched_identity:
         ladder_text = cpc_ladder_confirmation_text(acos_cpc_ladder, currency_symbol)
+        highlights_text = "；".join(product_item_highlights_texts(matched_identity))
+        highlights_part = f"商品亮点={highlights_text}；" if highlights_text else ""
         return (
             "已匹配产品，请先向用户展示确认："
             f"ASIN={matched_identity.get('asin') or 'N/A'}；"
             f"产品key={matched_identity.get('key') or 'N/A'}；"
             f"中文/原文名称={matched_identity.get('title') or 'N/A'}；"
+            f"{highlights_part}"
             f"目标ACoS={matched_identity.get('target_acos') or 'N/A'}；"
             f"{ladder_text}；"
             f"售价/AOV={matched_identity.get('average_order_value') or 'N/A'}；"
@@ -5922,7 +5955,11 @@ def build_controlled_exploration(
     if (
         recent_sufficient is False
         and "auto_close" not in existing_channels
-        and clean_text(product.get("title") or product.get("core_category"))
+        and clean_text(
+            product.get("title")
+            or product.get("core_category")
+            or " ".join(product_item_highlights_texts(product))
+        )
     ):
         auto_close_test = {
             "channel": "auto_close",
@@ -6388,6 +6425,9 @@ def build_root_protected_terms(
         words = text_words(value)
         if 2 <= len(words) <= 6:
             add_root(value, f"product_{field}")
+    for value in [*product_item_highlights_texts(product), *product_item_highlights_clauses(product)]:
+        if 2 <= len(text_words(value)) <= 6:
+            add_root(value, "product_item_highlights")
     for value in product.get("key_attributes", []) + product.get("compatibility", []):
         text = clean_text(value)
         if 2 <= len(text_words(text)) <= 6:
@@ -6656,7 +6696,10 @@ def semantic_tokens(value: Any) -> list[str]:
 
 def product_term_relevance(search_term: str, product: dict[str, Any]) -> dict[str, Any]:
     product_values = [
-        product.get("title"), product.get("core_category"), product.get("description"),
+        product.get("title"),
+        *product_item_highlights_texts(product),
+        product.get("core_category"),
+        product.get("description"),
         *list(product.get("key_attributes") or []),
         *list(product.get("compatibility") or []),
     ]
@@ -8422,7 +8465,10 @@ def negative_root_phrases(search_term: Any, product: dict[str, Any]) -> list[str
     if not tokens:
         return []
     product_values = [
-        product.get("title"), product.get("core_category"), product.get("description"),
+        product.get("title"),
+        *product_item_highlights_texts(product),
+        product.get("core_category"),
+        product.get("description"),
         *list(product.get("key_attributes") or []),
         *list(product.get("compatibility") or []),
     ]
@@ -8579,6 +8625,7 @@ def build_scoped_negative_plan(
     gross_profit = product_gross_profit_per_order(product)
     product_root_values = [
         clean_text(product.get("title")),
+        *product_item_highlights_texts(product),
         clean_text(product.get("core_category")),
         clean_text(product.get("description")),
         *[clean_text(value) for value in (product.get("key_attributes") or [])],

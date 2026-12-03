@@ -133,6 +133,6 @@ When reliable facts for a new product are supplied and a database update is in s
 
 1. Ensure the target database path resolves outside the public skill repository (default `~/.config/agent-secrets/amazon-ads-optimizer/products.json`).
 2. Save a timestamped local backup copy (e.g., `products.json.bak`) before modifying an existing database.
-3. Confirm required fields before writing: `average_order_value` and `gross_margin_range` accept a single value or `low-high` range, while `target_acos` requires a single positive percentage (for multi-tier pricing, confirm the primary tier or midpoint).
-4. Run `scripts/product_db.py upsert`; it atomically validates and updates the local JSON product database. Quote arguments containing `$` with single quotes in POSIX shells and PowerShell (or pass safely without shell variable expansion) so prices like `$19.99` are not stripped.
+3. Confirm required fields before writing: `average_order_value` and `gross_margin_range` accept a single value or `low-high` range, while `target_acos` requires a single positive percentage (for multi-tier pricing, confirm the primary tier or midpoint; runtime `--target-acos` / `--average-order-value` / `--gross-margin-range` can override per run).
+4. Run `scripts/product_db.py upsert`; it atomically validates and updates the local JSON product database. For Amazon's split Title + Item Highlights format, pass both `--title` and `--item-highlights` (legacy single-`title` records without `item_highlights` remain fully supported). Quote arguments containing `$` with single quotes in POSIX shells and PowerShell (or pass safely without shell variable expansion) so prices like `$19.99` are not stripped.
 5. Verify the updated record with `scripts/product_db.py list` or `match`.
