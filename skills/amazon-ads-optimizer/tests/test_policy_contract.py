@@ -490,6 +490,215 @@ class ThreeSectionContractTests(unittest.TestCase):
         )
         self.assertNotIn("B012345678", {row.get("keyword") for row in plan["rows"]})
 
+    def test_section_one_compact_prioritizes_excellent_and_actions_while_full_keeps_all(self) -> None:
+        rows = [
+            {
+                "search_term": "star winner",
+                "source_campaign": "Camp A",
+                "source_ad_group": "AG A",
+                "source_targeting": "target a",
+                "source_match_type": "精准匹配",
+                "source_bid": 0.35,
+                "cpc": 0.32,
+                "orders": 5,
+                "spend": 10.0,
+                "acos": 0.12,
+                "action_eligibility": "scale_ready",
+                "recommended_action": "increase_test",
+                "actual_bid_change_pct": 5.0,
+                "target_bid": 0.37,
+            },
+            {
+                "search_term": "strong converting",
+                "source_campaign": "Camp A",
+                "source_ad_group": "AG A",
+                "source_targeting": "target a",
+                "source_match_type": "宽泛匹配",
+                "source_bid": 0.36,
+                "cpc": 0.30,
+                "orders": 3,
+                "spend": 4.5,
+                "acos": 0.08,
+            },
+            {
+                "search_term": "actionable bleed",
+                "source_campaign": "Camp B",
+                "source_ad_group": "AG B",
+                "source_targeting": "target b",
+                "source_match_type": "广泛匹配",
+                "source_bid": 0.40,
+                "cpc": 0.45,
+                "orders": 0,
+                "spend": 6.0,
+                "acos": None,
+                "recommended_action": "bid_down",
+                "actual_bid_change_pct": -10.0,
+                "target_bid": 0.36,
+            },
+            *[
+                {
+                    "search_term": f"passive zero {idx}",
+                    "source_campaign": "Camp B",
+                    "source_ad_group": "AG B",
+                    "source_targeting": "target b",
+                    "source_match_type": "广泛匹配",
+                    "source_bid": 0.35,
+                    "cpc": 0.35,
+                    "orders": 0,
+                    "spend": 0.35,
+                    "acos": None,
+                }
+                for idx in range(20)
+            ],
+        ]
+        payload = {
+            "placement_enabled": False,
+            "mature_growth_context": {"profitability_gate": {"profit_acos_cap": 0.35}},
+            "sections": {
+                "section_1": {"rows": rows, "total_converting_terms": 2},
+                "section_2": {"rows": [], "all_rows": []},
+                "section_3": {"new_campaign_plan": {"rows": []}},
+                "section_5": {"approved_negatives": []},
+            },
+        }
+        compact = RENDERER.render_report(payload)
+        full = RENDERER.render_full_report(payload)
+        self.assertIn("star winner", compact)
+        self.assertIn("strong converting", compact)
+        self.assertIn("actionable bleed", compact)
+        self.assertNotIn("passive zero 0", compact)
+        self.assertLess(compact.index("star winner"), compact.index("actionable bleed"))
+        self.assertIn("其余明细见完整报告", compact)
+        self.assertIn("passive zero 19", full)
+
+    def test_section_two_includes_aggregated_history_reference_column(self) -> None:
+        independent_row = {
+            "search_term": "kitchen sink drain strainer",
+            "source_targeting": "sink drain strainer",
+            "source_match_type": "广泛匹配",
+            "campaigns": ["Camp Auto", "Camp Broad"],
+            "ad_groups": ["AG1", "AG2"],
+            "orders": 5,
+            "recent_orders": 5,
+            "recent_spend": 12.0,
+            "recent_clicks": 30,
+            "recent_ad_sales": 75.0,
+            "recent_acos": 12.0 / 75.0,
+            "cpc": 12.0 / 30,
+            "historical_orders": 1,
+            "historical_spend": 2.0,
+            "historical_clicks": 5,
+            "historical_ad_sales": 15.0,
+            "historical_acos": 2.0 / 15.0,
+            "historical_evidence_independent": True,
+            "action_eligibility": "controlled_scale_test",
+            "max_cpc": 0.66,
+            "baseline_max_cpc": 0.66,
+        }
+        overlapping_row = {
+            **independent_row,
+            "search_term": "overlapping term",
+            "historical_evidence_independent": False,
+        }
+        plan = PREPARE.build_rebuild_campaign_plan(
+            {"manual_exact_candidates": [independent_row, overlapping_row]},
+            {"recommendation_mode": "stabilize_profit_only"},
+            {},
+            "rebuild",
+            True,
+            {"enabled": False},
+            {"profit_acos_cap": 0.34, "estimated_gross_profit_per_order": 5.0},
+            {"value": 0.08},
+            0.08,
+        )
+        by_kw = {row["keyword"]: row for row in plan["rows"]}
+        ind_ref = by_kw["kitchen sink drain strainer"]["history_reference"]
+        self.assertEqual(ind_ref["orders"], 6)
+        self.assertAlmostEqual(ind_ref["cpc"], 14.0 / 35, places=3)
+        self.assertAlmostEqual(ind_ref["acos"], 14.0 / 90.0, places=3)
+        ov_ref = by_kw["overlapping term"]["history_reference"]
+        self.assertEqual(ov_ref["orders"], 5)
+
+        report = RENDERER.render_report({
+            "placement_enabled": True,
+            "sections": {
+                "section_1": {"rows": [], "total_converting_terms": 0},
+                "section_2": {"rows": [], "all_rows": []},
+                "section_3": {"new_campaign_plan": plan},
+                "section_5": {"approved_negatives": []},
+            },
+        })
+        self.assertIn("| 活动 | 投放目标 | 类型 | 历史表现 | 基础出价 |", report)
+        self.assertIn("6单｜ACoS 15.56%｜CPC $0.40", report)
+        self.assertIn("5单｜ACoS 16.00%｜CPC $0.40", report)
+
+    def test_key_recommendations_render_without_breaking_three_numbered_sections(self) -> None:
+        macro = {
+            "recent": {
+                "status": "ok",
+                "spend": 200.0,
+                "ad_sales": 500.0,
+                "orders": 20,
+                "clicks": 400,
+                "cvr": 0.05,
+                "acos": 0.40,
+                "zero_order_spend_share": 0.60,
+            },
+            "baseline": {"status": "ok", "ad_sales": 300.0, "orders": 20, "cvr": 0.12, "acos": 0.18},
+            "flags": ["conversion_drop", "acos_worse", "zero_order_waste_high"],
+            "top_spend_by_match_type": [
+                {"match_type": "广泛匹配", "spend": 140.0, "clicks": 280, "orders": 8, "acos": 0.50, "zero_order_spend_share": 0.65},
+                {"match_type": "精准匹配", "spend": 60.0, "clicks": 120, "orders": 12, "acos": 0.22, "zero_order_spend_share": 0.20},
+            ],
+        }
+        ad_data = {
+            "all_terms": [
+                {"search_term": "plastic sink stopper", "spend": 3.5, "clicks": 7, "orders": 0, "ad_sales": 0.0},
+                {"search_term": "plastic drain basket", "spend": 3.0, "clicks": 6, "orders": 0, "ad_sales": 0.0},
+                {"search_term": "copper sink stopper", "spend": 1.2, "clicks": 3, "orders": 0, "ad_sales": 0.0},
+                {"search_term": "copper drain mesh", "spend": 1.2, "clicks": 3, "orders": 0, "ad_sales": 0.0},
+                {"search_term": "kitchen sink drain strainer", "spend": 10.0, "clicks": 25, "orders": 5, "ad_sales": 80.0},
+            ]
+        }
+        scope_data = {
+            "all_pairs": [
+                {"source_match_type": "广泛匹配", "source_bid": 0.35, "clicks": 280, "spend": 140.0},
+            ]
+        }
+        product = {
+            "title": "Stainless Steel Kitchen Sink Drain Strainer Basket",
+            "core_category": "Kitchen Sink Drain Strainer",
+        }
+        recs = PREPARE.build_key_recommendations(
+            macro, ad_data, None, {"date_overlap_check": {"status": "single_period"}},
+            {"recommendation_mode": "stabilize_profit_only"},
+            {"profit_acos_cap": 0.34, "zero_order_spend_thresholds": {"watch_spend": 5.0}},
+            0.35, product, {"rows": [{"exact_launch_budget_pool": 10}]}, "$", scope_data,
+        )
+        self.assertEqual(len(recs), 3)
+        joined = "\n".join(recs)
+        self.assertIn("广泛匹配", joined)
+        self.assertIn("先查动态/广告位加价", joined)
+        self.assertIn("“plastic”", joined)
+        self.assertNotIn("“copper”", joined)
+        self.assertIn("客单价上调", joined)
+        self.assertIn("不建议加太高预算", joined)
+
+        report = RENDERER.render_report({
+            "placement_enabled": False,
+            "key_recommendations": recs,
+            "sections": {
+                "section_1": {"rows": [], "total_converting_terms": 0},
+                "section_2": {"rows": [], "all_rows": []},
+                "section_3": {"new_campaign_plan": {"rows": []}},
+                "section_5": {"approved_negatives": []},
+            },
+        })
+        headings = re.findall(r"^## (\d+)\. (.+)$", report, flags=re.MULTILINE)
+        self.assertEqual(len(headings), 3)
+        self.assertIn("## 关键建议", report)
+        self.assertIn("“plastic”", report)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,12 +39,13 @@ When product facts are missing, write reliable user-supplied facts into the conf
 Return the product confirmation line followed by exactly these sections:
 
 1. `搜索词表现、来源与具体动作`
-   - Preserve every prepared old-campaign source-scope row, metric, bid action, and display limit. Compact presentation limits for watchlists or other sections must never truncate this table or replace a prepared source action with “无立即动作”.
+   - Preserve every prepared old-campaign source-scope row, metric, and bid action in `report_payload.json` and `report_full.md`; never replace a prepared source action with “无立即动作”.
+   - In compact `report_draft.md`, prioritize top-performing converting terms and immediate old-campaign actions within the configured Section 1 compact limits, leaving long-tail zero-action rows in `report_full.md`.
    - Combine converting and zero-order review rows in this section.
    - Do not apply new-campaign ranking or aggregation to these rows.
 
 2. `新广告创建建议`
-   - In rebuild mode, render the prepared grouped execution table.
+   - In rebuild mode, render the prepared grouped execution table, including the compact `历史表现` reference column (cross-campaign summed orders, weighted ACoS, and weighted CPC computed from aggregate totals).
    - Put every `scale_ready` row first, then use the prepared weighted visibility order.
    - Selecting a campaign group displays every sibling with the same settings and shared budget.
    - Enforce the zero-order display caps compiled from `decision_policy.json` across Exact and Phrase combined.
@@ -57,6 +58,7 @@ Return the product confirmation line followed by exactly these sections:
    - Include only source-language, semantically verified, immediately executable negatives at the smallest safe scope.
    - Keep pending isolation negatives in Section 2 with their complete validation condition.
    - Display `无` when nothing is safe to execute.
+   - Follow with the unnumbered `## 关键建议` footer (1–3 deterministic, data-backed strategic takeaways covering channel/match structure, weak recurring word roots, and budget pacing) when macro data is present.
 
 ## Growth modes
 

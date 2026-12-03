@@ -1,6 +1,9 @@
 {
   "output": {
-    "section_count": 3
+    "section_count": 3,
+    "section_1_compact_max_rows": 15,
+    "section_1_compact_max_action_rows": 20,
+    "key_recommendations_max_items": 3
   },
   "negative": {
     "early_review_clicks": 3,

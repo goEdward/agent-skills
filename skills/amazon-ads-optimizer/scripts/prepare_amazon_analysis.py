@@ -6043,12 +6043,14 @@ def period_evidence(row: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "historical_orders": baseline.get("orders"),
         "historical_spend": baseline.get("spend"),
+        "historical_ad_sales": baseline.get("ad_sales"),
         "historical_acos": baseline.get("acos"),
         "historical_clicks": baseline.get("clicks"),
         "historical_cvr": baseline.get("cvr"),
         "historical_metric_scope": "search_term_all_campaigns" if row else None,
         "recent_orders": recent.get("orders"),
         "recent_spend": recent.get("spend"),
+        "recent_ad_sales": recent.get("ad_sales"),
         "recent_acos": recent.get("acos"),
         "recent_clicks": recent.get("clicks"),
         "recent_cvr": recent.get("cvr"),
@@ -6278,6 +6280,297 @@ def dimension_rollup(dimension_data: dict[str, Any], dimension_name: str, limit:
     return sorted(output, key=lambda item: (-metric_float(item.get("spend")), str(item.get(dimension_name))))[:limit]
 
 
+KEY_REC_STOPWORDS = {
+    "a", "an", "and", "are", "around", "as", "at", "be", "best", "by", "cute", "de", "del",
+    "down", "el", "en", "for", "from", "funny", "good", "in", "into", "is", "it", "la", "las",
+    "los", "move", "moving", "my", "new", "nice", "no", "of", "on", "or", "para", "que", "set",
+    "small", "sube", "baja", "that", "the", "this", "to", "un", "una", "up", "very", "with",
+    "without", "your", "der", "die", "das", "und", "mit", "für", "fur", "zu", "von", "im",
+    "am", "ein", "eine",
+}
+
+
+def build_key_recommendations(
+    account_macro_summary: dict[str, Any],
+    ad_data: dict[str, Any],
+    baseline_ad_data: dict[str, Any] | None,
+    period_comparison: dict[str, Any],
+    mature_growth_context: dict[str, Any],
+    profit_context: dict[str, Any],
+    target_acos: float | None,
+    matched_product: dict[str, Any],
+    rebuild_campaign_plan: dict[str, Any],
+    currency_symbol: str = "$",
+    scope_data: dict[str, Any] | None = None,
+) -> list[str]:
+    """Generate 1-3 deterministic, data-backed strategic takeaways for the report footer."""
+    max_items = int(DECISION_POLICY.get("output", {}).get("key_recommendations_max_items", 3))
+    recent = account_macro_summary.get("recent") or {}
+    if recent.get("status") != "ok":
+        return []
+    baseline = account_macro_summary.get("baseline") or {}
+    flags = set(account_macro_summary.get("flags") or [])
+    profit_cap = profit_context.get("profit_acos_cap")
+    acos_guard = target_acos if target_acos is not None else profit_cap
+    if target_acos is not None and profit_cap is not None:
+        acos_guard = min(metric_float(target_acos), metric_float(profit_cap))
+    elif acos_guard is not None:
+        acos_guard = metric_float(acos_guard)
+    else:
+        acos_guard = 0.35
+
+    # Click-weighted source bid per match_type (for CPC markup detection)
+    source_bid_by_match: dict[str, float] = {}
+    if isinstance(scope_data, dict):
+        bid_num: dict[str, float] = {}
+        bid_den: dict[str, float] = {}
+        for pair in scope_data.get("all_pairs") or []:
+            mt = clean_text(pair.get("source_match_type"))
+            sb = metric_float(pair.get("source_bid"))
+            clk = metric_float(pair.get("clicks"))
+            if mt and sb > 0 and clk > 0:
+                bid_num[mt] = bid_num.get(mt, 0.0) + sb * clk
+                bid_den[mt] = bid_den.get(mt, 0.0) + clk
+        for mt, den in bid_den.items():
+            if den > 0:
+                source_bid_by_match[mt] = bid_num[mt] / den
+
+    items: list[str] = []
+
+    # 1. Channel / match-type structure diagnosis (+ CPC markup check)
+    channels = [
+        row for row in (account_macro_summary.get("top_spend_by_match_type") or [])
+        if metric_float(row.get("spend")) > 0 and metric_float(row.get("clicks")) >= 5
+    ]
+    if channels:
+        def channel_cpc(row: dict[str, Any]) -> float:
+            return safe_ratio(metric_float(row.get("spend")), metric_float(row.get("clicks"))) or 0.0
+
+        def is_broad_like(label: str) -> bool:
+            low = label.casefold()
+            return any(tok in low for tok in ("广泛", "宽泛", "broad", "loose", "weitgehend"))
+
+        def is_exact_or_close(label: str) -> bool:
+            low = label.casefold()
+            return any(tok in low for tok in ("精准", "精确", "紧密", "exact", "close", "genau"))
+
+        broad_channels = [row for row in channels if is_broad_like(str(row.get("match_type") or ""))]
+        exact_channels = [row for row in channels if is_exact_or_close(str(row.get("match_type") or ""))]
+        worst_broad = max(
+            broad_channels,
+            key=lambda r: (
+                1 if r.get("acos") is None else 0,
+                metric_float(r.get("acos")) if r.get("acos") is not None else 9.9,
+                metric_float(r.get("zero_order_spend_share")),
+                metric_float(r.get("spend")),
+            ),
+            default=None,
+        )
+        best_converting = min(
+            [row for row in channels if metric_float(row.get("orders")) > 0 and row.get("acos") is not None],
+            key=lambda r: (metric_float(r.get("acos")), -metric_float(r.get("orders"))),
+            default=None,
+        )
+        if worst_broad is not None:
+            wb_name = str(worst_broad.get("match_type"))
+            wb_acos = worst_broad.get("acos")
+            wb_cpc = channel_cpc(worst_broad)
+            wb_zero_share = metric_float(worst_broad.get("zero_order_spend_share"))
+            wb_source_bid = source_bid_by_match.get(wb_name, 0.0)
+            has_cpc_markup = wb_source_bid > 0 and wb_cpc >= wb_source_bid * 1.20
+            broad_poor = (
+                wb_acos is None
+                or metric_float(wb_acos) > acos_guard
+                or wb_zero_share >= 0.60
+                or has_cpc_markup
+                or (
+                    best_converting is not None
+                    and best_converting is not worst_broad
+                    and wb_cpc > channel_cpc(best_converting) * 1.25
+                )
+            )
+            if broad_poor:
+                wb_acos_text = f"ACoS {metric_float(wb_acos) * 100:.1f}%" if wb_acos is not None else "0单"
+                detail_parts = [wb_acos_text, f"CPC {currency_symbol}{wb_cpc:.2f}"]
+                if wb_zero_share >= 0.60:
+                    detail_parts.append(f"零单花费占{wb_zero_share * 100:.0f}%")
+                markup_hint = (
+                    f"，且实付CPC高于源竞价({currency_symbol}{wb_source_bid:.2f})，先查动态/广告位加价"
+                    if has_cpc_markup
+                    else ""
+                )
+                if best_converting and best_converting is not worst_broad and is_exact_or_close(str(best_converting.get("match_type") or "")):
+                    bc_name = str(best_converting.get("match_type"))
+                    bc_acos = metric_float(best_converting.get("acos")) * 100
+                    items.append(
+                        f"**渠道结构**：{wb_name}偏弱（{'/'.join(detail_parts)}），{bc_name}更稳（ACoS {bc_acos:.1f}%）{markup_hint}；建议收紧泛流量、主打精准。"
+                    )
+                else:
+                    items.append(
+                        f"**渠道结构**：{wb_name}耗费偏高（{'/'.join(detail_parts)}）{markup_hint}；建议压降泛流量并把核心出单词转精准承接。"
+                    )
+        if not items and exact_channels and best_converting:
+            bc_name = str(best_converting.get("match_type"))
+            bc_acos = metric_float(best_converting.get("acos")) * 100
+            if bc_acos <= acos_guard * 100:
+                items.append(
+                    f"**渠道结构**：{bc_name}最稳（ACoS {bc_acos:.1f}%/{int(metric_float(best_converting.get('orders')))}单），继续以精准核心词为主力。"
+                )
+
+    # 2. Weak recurring word-root avoidance (strictly aggregated, excluding healthy core product tokens)
+    history_independent = historical_evidence_is_independent(period_comparison)
+    term_rows: list[dict[str, Any]] = list(ad_data.get("all_terms") or ad_data.get("top_converting_terms") or [])
+    if not ad_data.get("all_terms"):
+        term_rows.extend(ad_data.get("top_click_only_terms") or [])
+    if history_independent and baseline_ad_data:
+        base_rows = list(baseline_ad_data.get("all_terms") or baseline_ad_data.get("top_converting_terms") or [])
+        if not baseline_ad_data.get("all_terms"):
+            base_rows.extend(baseline_ad_data.get("top_click_only_terms") or [])
+        term_rows.extend(base_rows)
+
+    def normalize_root_token(token: str) -> str:
+        low = token.casefold()
+        if len(low) > 4 and low.endswith("s") and not low.endswith(("ss", "us", "is", "mas")):
+            return low[:-1]
+        return low
+
+    product_text_parts: list[str] = []
+    for key in ("title", "core_category", "item_highlights", "description"):
+        val = matched_product.get(key)
+        if val:
+            product_text_parts.append(str(val))
+    for key in ("key_attributes", "compatibility"):
+        vals = matched_product.get(key)
+        if isinstance(vals, list):
+            product_text_parts.extend(str(v) for v in vals if v)
+    product_tokens = {
+        normalize_root_token(tok)
+        for tok in re.findall(r"[a-zA-ZäöüÄÖÜß]{3,}", " ".join(product_text_parts).casefold())
+    }
+    # Also include basic verb/noun prefixes of title/category tokens (e.g. climbing -> climb/climber)
+    product_stems = {tok[:5] for tok in product_tokens if len(tok) >= 5}
+    root_stats: dict[str, dict[str, Any]] = {}
+    for row in term_rows:
+        query = clean_text(row.get("search_term")).casefold()
+        if not query or re.fullmatch(r"b0[a-z0-9]{8}", query):
+            continue
+        tokens = {
+            normalize_root_token(tok)
+            for tok in re.findall(r"[a-zA-ZäöüÄÖÜß]{3,}", query)
+            if tok not in KEY_REC_STOPWORDS and not tok.startswith("b0")
+        }
+        tokens = {tok for tok in tokens if tok not in KEY_REC_STOPWORDS and len(tok) >= 3}
+        spend = metric_float(row.get("spend"))
+        clicks = metric_float(row.get("clicks"))
+        orders = metric_float(row.get("orders"))
+        sales = metric_float(row.get("ad_sales"))
+        if clicks <= 0 and spend <= 0:
+            continue
+        for tok in tokens:
+            bucket = root_stats.setdefault(tok, {"terms": set(), "spend": 0.0, "clicks": 0.0, "orders": 0.0, "sales": 0.0})
+            bucket["terms"].add(query)
+            bucket["spend"] += spend
+            bucket["clicks"] += clicks
+            bucket["orders"] += orders
+            bucket["sales"] += sales
+
+    recent_cvr = metric_float(recent.get("cvr"))
+    watch_spend = metric_float((profit_context.get("zero_order_spend_thresholds") or {}).get("watch_spend"))
+    min_root_spend = max(5.0, watch_spend)
+    weak_roots: list[tuple[float, str, dict[str, Any]]] = []
+    for tok, stat in root_stats.items():
+        if len(stat["terms"]) < 2 or stat["clicks"] < 6:
+            continue
+        agg_acos = safe_ratio(stat["spend"], stat["sales"]) if stat["sales"] > 0 else None
+        agg_cvr = safe_ratio(stat["orders"], stat["clicks"]) or 0.0
+        is_product_attr = tok in product_tokens or (len(tok) >= 5 and tok[:5] in product_stems)
+        # Never warn against a product attribute token at low sample or while profitably converting
+        if is_product_attr and (
+            (stat["orders"] > 0 and agg_acos is not None and agg_acos <= acos_guard * 1.15)
+            or (stat["orders"] == 0 and stat["clicks"] < 20)
+        ):
+            continue
+        is_zero_bleed = stat["orders"] == 0 and stat["clicks"] >= 6 and stat["spend"] >= min_root_spend
+        is_high_acos_weak = (
+            stat["orders"] > 0
+            and stat["clicks"] >= 15
+            and len(stat["terms"]) >= 3
+            and stat["spend"] >= max(10.0, min_root_spend * 2)
+            and agg_acos is not None
+            and agg_acos > max(acos_guard, metric_float(target_acos or acos_guard)) * 1.15
+            and (recent_cvr <= 0 or agg_cvr < recent_cvr * 0.75)
+        )
+        if is_zero_bleed or is_high_acos_weak:
+            score = stat["spend"] * (1.5 if is_zero_bleed else 1.0)
+            weak_roots.append((score, tok, {**stat, "acos": agg_acos, "cvr": agg_cvr}))
+    weak_roots.sort(key=lambda item: (-item[0], -item[2]["clicks"], item[1]))
+    if weak_roots:
+        top_roots = weak_roots[:2]
+        parts = []
+        for _score, tok, stat in top_roots:
+            if stat["orders"] == 0:
+                parts.append(f"“{tok}”（{int(stat['clicks'])}点击/0单/{currency_symbol}{stat['spend']:.2f}）")
+            else:
+                parts.append(
+                    f"“{tok}”（{int(stat['clicks'])}点击/{int(stat['orders'])}单/ACoS {metric_float(stat['acos']) * 100:.1f}%）"
+                )
+        items.append(f"**词根规避**：{'、'.join(parts)} 耗费高且转化弱，扩词与自动中重点规避（具体否定以语义核实为准）。")
+
+    # 3. Budget pacing & scaling stance (+ AOV/price shift check)
+    recent_acos = recent.get("acos")
+    zero_share = metric_float(recent.get("zero_order_spend_share"))
+    plan_rows = rebuild_campaign_plan.get("rows") or []
+    pool_budgets = [
+        int(metric_float(row.get("exact_launch_budget_pool")))
+        for row in plan_rows
+        if row.get("exact_launch_budget_pool") is not None
+    ]
+    pool_hint = f"（单批≤{currency_symbol}{max(pool_budgets)}/天）" if pool_budgets else ""
+    base_cvr = metric_float(baseline.get("cvr")) if baseline.get("status") == "ok" else 0.0
+    recent_aov = (
+        safe_ratio(metric_float(recent.get("ad_sales")), metric_float(recent.get("orders")))
+        if metric_float(recent.get("orders")) >= 3
+        else None
+    )
+    base_aov = (
+        safe_ratio(metric_float(baseline.get("ad_sales")), metric_float(baseline.get("orders")))
+        if baseline.get("status") == "ok" and metric_float(baseline.get("orders")) >= 3
+        else None
+    )
+    aov_jumped = bool(recent_aov and base_aov and recent_aov >= base_aov * 1.15)
+    if (
+        "conversion_drop" in flags
+        or "acos_worse" in flags
+        or "spend_growth_outpaced_sales" in flags
+        or (recent_acos is not None and metric_float(recent_acos) > acos_guard)
+    ):
+        reasons = []
+        if aov_jumped:
+            reasons.append(f"客单价上调({currency_symbol}{base_aov:.0f}→{currency_symbol}{recent_aov:.0f})")
+        if "conversion_drop" in flags and base_cvr > 0 and recent_cvr > 0:
+            reasons.append(f"CVR回落({base_cvr * 100:.1f}%→{recent_cvr * 100:.1f}%)")
+        if recent_acos is not None and metric_float(recent_acos) > acos_guard:
+            reasons.append(f"近期ACoS {metric_float(recent_acos) * 100:.1f}%超控制线")
+        elif "acos_worse" in flags and recent_acos is not None:
+            reasons.append(f"ACoS升至{metric_float(recent_acos) * 100:.1f}%")
+        if zero_share >= 0.50:
+            reasons.append(f"零单花费占{zero_share * 100:.0f}%")
+        reason_text = "、".join(reasons) or "近期效率承压"
+        items.append(
+            f"**预算节奏**：{reason_text}，当前**不建议加太高预算**，小预算分批验证{pool_hint}、转化企稳再扩量。"
+        )
+    elif mature_growth_context.get("recommendation_mode") == "ready_for_controlled_discovery" and recent_acos is not None and metric_float(recent_acos) <= acos_guard:
+        items.append(
+            f"**预算节奏**：整体盈利健康（ACoS {metric_float(recent_acos) * 100:.1f}%/CVR {recent_cvr * 100:.1f}%），可向高转化精准词小步加预算放量。"
+        )
+    elif recent_acos is not None:
+        items.append(
+            f"**预算节奏**：近期ACoS {metric_float(recent_acos) * 100:.1f}%（零单花费占{zero_share * 100:.0f}%），保持小预算控速验证{pool_hint}。"
+        )
+
+    return items[:max_items]
+
+
 def build_account_macro_summary(
     recent_ad_data: dict[str, Any],
     baseline_ad_data: dict[str, Any] | None,
@@ -6497,7 +6790,10 @@ def build_manual_targeting_candidates(
         compact_term_evidence(
             term,
             "converting_or_high_intent_manual_exact_candidate",
-            period_evidence(comparison_lookup.get(clean_text(term.get("search_term")))),
+            {
+                "historical_evidence_independent": history_independent,
+                **period_evidence(comparison_lookup.get(clean_text(term.get("search_term")))),
+            },
         )
         for term in manual_exact_source_terms[:25]
     ]
@@ -6511,7 +6807,11 @@ def build_manual_targeting_candidates(
                 compact_term_evidence(
                     term,
                     "recently_improved_manual_exact_candidate",
-                    {"period_category": "recently_improved", **period_evidence(row)},
+                    {
+                        "period_category": "recently_improved",
+                        "historical_evidence_independent": history_independent,
+                        **period_evidence(row),
+                    },
                 )
             )
 
@@ -7217,6 +7517,104 @@ def calculate_campaign_daily_budget(
     }
 
 
+def _build_plan_history_reference(row: dict[str, Any], campaign_count: int) -> dict[str, Any]:
+    """Build cross-campaign aggregated historical orders, weighted ACoS, and weighted CPC."""
+    independent = row.get("historical_evidence_independent") is not False
+    recent_orders = row.get("recent_orders") if row.get("recent_orders") is not None else row.get("orders")
+    recent_spend = row.get("recent_spend") if row.get("recent_spend") is not None else row.get("spend")
+    recent_clicks = row.get("recent_clicks") if row.get("recent_clicks") is not None else row.get("clicks")
+    recent_sales = row.get("recent_ad_sales") if row.get("recent_ad_sales") is not None else row.get("ad_sales")
+    recent_acos = row.get("recent_acos") if row.get("recent_acos") is not None else row.get("acos")
+    recent_cpc = row.get("cpc", row.get("source_cpc"))
+
+    if recent_orders is None and recent_spend is None and recent_clicks is None:
+        recent_orders = row.get("source_orders", row.get("supporting_orders"))
+        recent_spend = row.get("source_spend", row.get("supporting_spend"))
+        recent_clicks = row.get("source_clicks", row.get("supporting_clicks"))
+        recent_acos = row.get("source_acos", row.get("supporting_acos"))
+        recent_cpc = row.get("source_cpc", row.get("supporting_cpc"))
+
+    hist_orders = row.get("historical_orders")
+    hist_spend = row.get("historical_spend")
+    hist_clicks = row.get("historical_clicks")
+    hist_sales = row.get("historical_ad_sales")
+    hist_acos = row.get("historical_acos")
+
+    def inferred_sales(spend_val: Any, acos_val: Any, sales_val: Any) -> float | None:
+        if sales_val is not None:
+            return metric_float(sales_val)
+        spend_num = metric_float(spend_val)
+        acos_num = metric_float(acos_val)
+        if spend_num > 0 and acos_num > 0:
+            return spend_num / acos_num
+        return None
+
+    r_sales = inferred_sales(recent_spend, recent_acos, recent_sales)
+    h_sales = inferred_sales(hist_spend, hist_acos, hist_sales)
+    has_recent = any(v is not None for v in (recent_orders, recent_spend, recent_clicks))
+    has_hist = independent and any(metric_float(v) > 0 for v in (hist_orders, hist_spend, hist_clicks))
+
+    if has_recent and has_hist:
+        total_orders = metric_float(recent_orders) + metric_float(hist_orders)
+        total_spend = metric_float(recent_spend) + metric_float(hist_spend)
+        total_clicks = metric_float(recent_clicks) + metric_float(hist_clicks)
+        total_sales = (r_sales or 0.0) + (h_sales or 0.0)
+        agg_cpc = safe_ratio(total_spend, total_clicks) if total_clicks > 0 else (
+            metric_float(recent_cpc) if recent_cpc is not None and metric_float(recent_cpc) > 0 else None
+        )
+        agg_acos = safe_ratio(total_spend, total_sales) if total_sales > 0 else None
+        combined = True
+    elif has_recent:
+        total_orders = metric_float(recent_orders)
+        total_spend = metric_float(recent_spend) if recent_spend is not None else None
+        total_clicks = metric_float(recent_clicks) if recent_clicks is not None else None
+        total_sales = r_sales
+        agg_cpc = (
+            safe_ratio(total_spend, total_clicks)
+            if total_spend is not None and total_clicks is not None and total_clicks > 0
+            else (metric_float(recent_cpc) if recent_cpc is not None and metric_float(recent_cpc) > 0 else None)
+        )
+        agg_acos = (
+            safe_ratio(total_spend, total_sales)
+            if total_spend is not None and total_sales is not None and total_sales > 0
+            else (metric_float(recent_acos) if recent_acos is not None and metric_float(recent_acos) > 0 else None)
+        )
+        combined = False
+    elif has_hist:
+        total_orders = metric_float(hist_orders)
+        total_spend = metric_float(hist_spend) if hist_spend is not None else None
+        total_clicks = metric_float(hist_clicks) if hist_clicks is not None else None
+        total_sales = h_sales
+        agg_cpc = (
+            safe_ratio(total_spend, total_clicks)
+            if total_spend is not None and total_clicks is not None and total_clicks > 0
+            else None
+        )
+        agg_acos = (
+            safe_ratio(total_spend, total_sales)
+            if total_spend is not None and total_sales is not None and total_sales > 0
+            else (metric_float(hist_acos) if hist_acos is not None and metric_float(hist_acos) > 0 else None)
+        )
+        combined = False
+    else:
+        return {}
+
+    return {
+        "orders": int(total_orders) if float(total_orders).is_integer() else round(total_orders, 2),
+        "spend": round(total_spend, 2) if total_spend is not None else None,
+        "clicks": (
+            int(total_clicks)
+            if total_clicks is not None and float(total_clicks).is_integer()
+            else (round(total_clicks, 2) if total_clicks is not None else None)
+        ),
+        "ad_sales": round(total_sales, 2) if total_sales is not None else None,
+        "cpc": round(agg_cpc, 4) if agg_cpc is not None else None,
+        "acos": round(agg_acos, 4) if agg_acos is not None else None,
+        "scope_count": int(row.get("source_scope_count") or campaign_count or 1),
+        "combined_windows": combined,
+    }
+
+
 def _campaign_plan_row(
     row: dict[str, Any],
     family: str,
@@ -7381,11 +7779,16 @@ def _campaign_plan_row(
         "profit_cpc_cap": profit_cap,
         "historical_orders": historical_orders,
         "historical_spend": historical_spend,
+        "historical_clicks": row.get("historical_clicks"),
+        "historical_ad_sales": row.get("historical_ad_sales"),
         "historical_acos": historical_acos,
+        "historical_evidence_independent": row.get("historical_evidence_independent"),
         "recent_orders": recent_orders,
         "recent_spend": recent_spend,
+        "recent_ad_sales": row.get("recent_ad_sales", row.get("ad_sales")),
         "recent_acos": recent_acos,
         "recent_clicks": row.get("recent_clicks", row.get("clicks")),
+        "history_reference": _build_plan_history_reference(row, campaign_count),
         "zero_order_potential": bool(row.get("zero_order_potential")),
         "recommended_discovery_match_type": row.get("recommended_discovery_match_type"),
         "discovery_score": row.get("discovery_score"),
@@ -7804,12 +8207,31 @@ def build_rebuild_campaign_plan(
                 )
             )
             seen.add((family, term))
+    exact_history_by_term = {
+        clean_text(item.get("search_term")).casefold(): item
+        for item in candidate_actions.get("manual_exact_candidates", []) or []
+        if clean_text(item.get("search_term"))
+    }
+
+    def enrich_phrase_history(item: dict[str, Any], term: str) -> None:
+        source_exact = exact_history_by_term.get(term.casefold())
+        if not source_exact:
+            return
+        for field in (
+            "historical_orders", "historical_spend", "historical_clicks", "historical_ad_sales",
+            "historical_acos", "historical_evidence_independent", "recent_orders", "recent_spend",
+            "recent_clicks", "recent_ad_sales", "recent_acos", "source_scope_count",
+        ):
+            if item.get(field) is None and source_exact.get(field) is not None:
+                item[field] = source_exact.get(field)
+
     if mature_growth_context.get("recommendation_mode") == "stabilize_with_micro_phrase":
         for row in mature_growth_context.get("micro_phrase_candidates", []) or []:
             row = dict(row)
             term = clean_text(row.get("search_term"))
             if not term or not row.get("direct_test_eligible") or ("manual_phrase", term) in seen:
                 continue
+            enrich_phrase_history(row, term)
             row["controlled_test_overlay"] = True
             row["compact_visibility_required"] = True
             apply_source_placement_evidence(row, "manual_phrase")
@@ -7830,6 +8252,7 @@ def build_rebuild_campaign_plan(
         row = dict(row)
         term = clean_text(row.get("search_term"))
         if term and ("manual_phrase", term) not in seen:
+            enrich_phrase_history(row, term)
             row["compact_visibility_required"] = True
             apply_source_placement_evidence(row, "manual_phrase")
             rows.append(
@@ -10124,6 +10547,19 @@ def _run_analysis() -> int:
         (account_macro_summary.get("recent") or {}).get("cvr"),
         currency_symbol,
     )
+    key_recommendations = build_key_recommendations(
+        account_macro_summary,
+        ad_data,
+        baseline_ad_data,
+        period_comparison,
+        mature_growth_context,
+        profit_context,
+        target_acos_value,
+        matched_product,
+        rebuild_campaign_plan,
+        currency_symbol,
+        scope_data,
+    )
     term_files = write_search_term_files(args.output_dir, ad_data)
     baseline_term_files = write_search_term_files(args.output_dir, baseline_ad_data, "baseline_search_terms_aggregated") if baseline_ad_data else None
     ad_group_files = write_dimension_files(args.output_dir, ad_group_data, "search_terms_by_ad_group", "ad_group")
@@ -10233,6 +10669,7 @@ def _run_analysis() -> int:
         "placement_evidence_enabled": placement_evidence_enabled,
         "campaign_plan_mode": args.campaign_plan_mode,
         "rebuild_campaign_plan": rebuild_campaign_plan,
+        "key_recommendations": key_recommendations,
     }
 
     package_path = args.output_dir / "analysis_package.json"

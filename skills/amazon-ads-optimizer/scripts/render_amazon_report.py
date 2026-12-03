@@ -16,6 +16,7 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 DECISION_POLICY = json.loads(
     (SKILL_DIR / "references" / "decision_policy.json").read_text(encoding="utf-8")
 )
+OUTPUT_POLICY = DECISION_POLICY["output"]
 NEGATIVE_POLICY = DECISION_POLICY["negative"]
 ZERO_ORDER_DISCOVERY_POLICY = DECISION_POLICY["zero_order_discovery"]
 PLACEMENT_POLICY = DECISION_POLICY["placement"]
@@ -1365,6 +1366,11 @@ def build_report_payload(package: dict[str, Any], source_package: str = "analysi
         "campaign_plan_mode": package.get("campaign_plan_mode")
         or (package.get("user_overrides") or {}).get("campaign_plan_mode")
         or "optimize-existing",
+        "key_recommendations": [
+            str(item).strip()
+            for item in _list(package.get("key_recommendations"))
+            if str(item).strip()
+        ][:int(OUTPUT_POLICY.get("key_recommendations_max_items", 3))],
         "sections": {
             "section_1": {
                 "total_converting_terms": recent.get("converting_count", len(section1)),
@@ -2195,6 +2201,133 @@ def _product_targeting_table_lines(
     return lines
 
 
+def _compact_section_one_rows(
+    rows: list[dict[str, Any]],
+    acos_cap: float | None = None,
+) -> list[dict[str, Any]]:
+    """Prioritize top-performing converting terms and immediate actions for compact Section 1."""
+    if not rows:
+        return []
+    max_rows = int(OUTPUT_POLICY.get("section_1_compact_max_rows", 15))
+    max_action_rows = int(OUTPUT_POLICY.get("section_1_compact_max_action_rows", 20))
+    cap = _num(acos_cap) if acos_cap is not None and _num(acos_cap) > 0 else 0.35
+
+    def row_acos(row: dict[str, Any]) -> float:
+        raw = row.get("acos")
+        return _num(raw) if raw is not None else 999.0
+
+    def is_excellent(row: dict[str, Any]) -> bool:
+        orders = _num(row.get("orders"))
+        if orders <= 0:
+            return False
+        if row.get("action_eligibility") == "scale_ready" or row.get("recommended_action") == "increase_test":
+            return True
+        return orders >= 2 and row.get("acos") is not None and row_acos(row) <= cap
+
+    excellent: list[dict[str, Any]] = []
+    actionable: list[dict[str, Any]] = []
+    other_converting: list[dict[str, Any]] = []
+    passive_other: list[dict[str, Any]] = []
+
+    for row in rows:
+        has_action = bool(row.get("recommended_action"))
+        orders = _num(row.get("orders"))
+        if is_excellent(row):
+            excellent.append(row)
+        elif has_action:
+            actionable.append(row)
+        elif orders > 0:
+            other_converting.append(row)
+        else:
+            passive_other.append(row)
+
+    # Preserve tiny hand-built payloads that carry neither orders nor actions.
+    if not excellent and not actionable and not other_converting:
+        return list(rows[:max_rows])
+
+    excellent.sort(key=lambda r: (-_num(r.get("orders")), row_acos(r), -_num(r.get("spend")), str(r.get("search_term") or "")))
+    actionable.sort(key=lambda r: (-_num(r.get("orders")), -_num(r.get("spend")), row_acos(r), str(r.get("search_term") or "")))
+    other_converting.sort(key=lambda r: (-_num(r.get("orders")), row_acos(r), -_num(r.get("spend")), str(r.get("search_term") or "")))
+
+    selected: list[dict[str, Any]] = list(excellent)
+    for row in actionable:
+        if len(selected) >= max(max_rows, max_action_rows):
+            break
+        selected.append(row)
+    if len(selected) < max_rows:
+        selected.extend(other_converting[: max_rows - len(selected)])
+    return selected
+
+
+def _history_reference_text(row: dict[str, Any]) -> str:
+    """Format cross-campaign aggregated historical orders, weighted ACoS, and weighted CPC."""
+    ref = row.get("history_reference")
+    if isinstance(ref, dict) and ref:
+        orders = ref.get("orders")
+        spend = ref.get("spend")
+        clicks = ref.get("clicks")
+        acos = ref.get("acos")
+        cpc = ref.get("cpc")
+    else:
+        independent = row.get("historical_evidence_independent") is not False
+        r_ord = row.get("recent_orders") if row.get("recent_orders") is not None else row.get("orders")
+        r_sp = row.get("recent_spend") if row.get("recent_spend") is not None else row.get("spend")
+        r_clk = row.get("recent_clicks") if row.get("recent_clicks") is not None else row.get("clicks")
+        r_acos = row.get("recent_acos") if row.get("recent_acos") is not None else row.get("acos")
+        r_cpc = row.get("actual_cpc") if row.get("actual_cpc") is not None else row.get("cpc")
+        if r_ord is None and r_sp is None and r_clk is None:
+            r_ord = row.get("supporting_orders")
+            r_sp = row.get("supporting_spend")
+            r_clk = row.get("supporting_clicks")
+            r_acos = row.get("supporting_acos")
+            r_cpc = row.get("supporting_cpc")
+        h_ord = row.get("historical_orders")
+        h_sp = row.get("historical_spend")
+        h_clk = row.get("historical_clicks")
+        h_acos = row.get("historical_acos")
+        has_recent = any(v is not None for v in (r_ord, r_sp, r_clk))
+        has_hist = independent and any(_num(v) > 0 for v in (h_ord, h_sp, h_clk))
+        if has_recent and has_hist:
+            orders = _num(r_ord) + _num(h_ord)
+            spend = _num(r_sp) + _num(h_sp)
+            clicks = _num(r_clk) + _num(h_clk)
+            r_sales = _num(row.get("recent_ad_sales")) if row.get("recent_ad_sales") is not None else (
+                _num(r_sp) / _num(r_acos) if _num(r_sp) > 0 and _num(r_acos) > 0 else 0.0
+            )
+            h_sales = _num(row.get("historical_ad_sales")) if row.get("historical_ad_sales") is not None else (
+                _num(h_sp) / _num(h_acos) if _num(h_sp) > 0 and _num(h_acos) > 0 else 0.0
+            )
+            total_sales = r_sales + h_sales
+            acos = (spend / total_sales) if total_sales > 0 else None
+            cpc = (spend / clicks) if clicks > 0 else r_cpc
+        elif has_recent:
+            orders = r_ord
+            spend = r_sp
+            clicks = r_clk
+            acos = r_acos
+            cpc = (_num(r_sp) / _num(r_clk)) if r_sp is not None and _num(r_clk) > 0 else r_cpc
+        elif has_hist:
+            orders = h_ord
+            spend = h_sp
+            clicks = h_clk
+            acos = h_acos
+            cpc = (_num(h_sp) / _num(h_clk)) if h_sp is not None and _num(h_clk) > 0 else None
+        else:
+            return MISSING_TEXT
+
+    if orders is None and spend is None and clicks is None:
+        return MISSING_TEXT
+    order_num = _num(orders)
+    parts: list[str] = [f"{_metric(order_num)}单"]
+    if order_num > 0:
+        parts.append(f"ACoS {_pct(acos)}" if acos is not None else f"花费 {_money(spend)}")
+    elif spend is not None and _num(spend) > 0:
+        parts.append(f"花费 {_money(spend)}")
+    if cpc is not None and _num(cpc) > 0:
+        parts.append(f"CPC {_money(cpc)}")
+    return "｜".join(parts)
+
+
 def _render_three_section_report(
     payload: dict[str, Any],
     *,
@@ -2214,7 +2347,19 @@ def _render_three_section_report(
 
     s1 = sections.get("section_1") or {}
     rows1 = _list(s1.get("rows"))
-    show_ad_group = _section_one_needs_ad_group_column(rows1)
+    profit_cap = ((payload.get("mature_growth_context") or {}).get("profitability_gate") or {}).get("profit_acos_cap")
+    raw_target_acos = context.get("target_acos")
+    target_acos_num: float | None = None
+    if raw_target_acos is not None:
+        try:
+            parsed_target = float(str(raw_target_acos).strip().replace("%", ""))
+            target_acos_num = parsed_target / 100 if parsed_target > 1 else parsed_target
+        except (TypeError, ValueError):
+            target_acos_num = None
+    section1_acos_cap = _num(profit_cap) if profit_cap is not None else target_acos_num
+    visible_rows1 = rows1 if detailed_section_2 else _compact_section_one_rows(rows1, section1_acos_cap)
+    section1_compacted = not detailed_section_2 and len(visible_rows1) < len(rows1)
+    show_ad_group = _section_one_needs_ad_group_column(visible_rows1)
     source_scope_text = "广告活动/广告组" if show_ad_group else "广告活动"
     section_one_headers = [
         "搜索词（原词＋中文）", "所在广告活动",
@@ -2222,13 +2367,19 @@ def _render_three_section_report(
         "原投放/匹配", "基础出价", "源竞价", "长期CPC目标", "源CPC", "订单", "花费", "ACoS", "具体动作",
     ]
     section_one_alignment = ["---", "---", *( ["---"] if show_ad_group else []), "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---"]
+    section_one_intro = (
+        f"近期共有{s1.get('total_converting_terms', len(rows1))}个出单搜索词；"
+        f"以下按{source_scope_text}优先展示高表现优质词与需立即调整的来源范围（共{len(visible_rows1)}/{len(rows1)}条），其余明细见完整报告。"
+        if section1_compacted
+        else f"近期共有{s1.get('total_converting_terms', len(rows1))}个出单搜索词；按{source_scope_text}拆行，避免把同一词的来源混在一起。"
+    )
     lines.extend([
         "## 1. 搜索词表现、来源与具体动作", "",
-        f"近期共有{s1.get('total_converting_terms', len(rows1))}个出单搜索词；按{source_scope_text}拆行，避免把同一词的来源混在一起。", "",
+        section_one_intro, "",
         _table_row(section_one_headers),
         "|" + "|".join(section_one_alignment) + "|",
     ])
-    if not rows1:
+    if not visible_rows1:
         empty_map = {
             "搜索词（原词＋中文）": NONE_TEXT,
             "所在广告活动": MISSING_TEXT,
@@ -2246,7 +2397,7 @@ def _render_three_section_report(
         empty_values = [empty_map.get(header, MISSING_TEXT) for header in section_one_headers]
         lines.append(_table_row(empty_values))
     else:
-        for row in rows1:
+        for row in visible_rows1:
             recommended_action = row.get("recommended_action")
             if recommended_action:
                 action = ACTION_ZH.get(str(recommended_action), "观察/诊断")
@@ -2376,11 +2527,11 @@ def _render_three_section_report(
             headers = ["新活动组/设置", "投放目标", "类型", "来源/数据", "基础出价", "CPC上限", "源竞价", "源CPC", "日预算"]
             align = ["---", "---", "---", "---", "---:", "---:", "---:", "---:", "---"]
         elif placement_enabled:
-            headers = ["活动", "投放目标", "类型", "基础出价", f"日预算({_REPORT_CURRENCY_SYMBOL})", "CPC上限", "广告位溢价"]
-            align = ["---", "---", "---", "---:", "---:", "---:", "---"]
+            headers = ["活动", "投放目标", "类型", "历史表现", "基础出价", f"日预算({_REPORT_CURRENCY_SYMBOL})", "CPC上限", "广告位溢价"]
+            align = ["---", "---", "---", "---", "---:", "---:", "---:", "---"]
         else:
-            headers = ["活动", "投放目标", "类型", "基础出价", f"日预算({_REPORT_CURRENCY_SYMBOL})", "CPC上限"]
-            align = ["---", "---", "---", "---:", "---:", "---:"]
+            headers = ["活动", "投放目标", "类型", "历史表现", "基础出价", f"日预算({_REPORT_CURRENCY_SYMBOL})", "CPC上限"]
+            align = ["---", "---", "---", "---", "---:", "---:", "---:"]
         if show_pre_negative:
             headers.append("前置否定")
             align.append("---")
@@ -2504,6 +2655,7 @@ def _render_three_section_report(
                     group_code if first_in_group else f"↳ {group_code}",
                     row.get("keyword") or MISSING_TEXT,
                     row.get("match_type") or MISSING_TEXT,
+                    _history_reference_text(row),
                     base_bid_text,
                     f"{_num(row.get('suggested_daily_budget')):.0f}",
                     _money(row.get("target_cpc")),
@@ -2728,6 +2880,15 @@ def _render_three_section_report(
                 row.get("negative_type") or "否定精准",
                 row.get("search_term") or NONE_TEXT,
             ]))
+    key_recommendations = [
+        str(item).strip()
+        for item in _list(payload.get("key_recommendations"))
+        if str(item).strip()
+    ][:int(OUTPUT_POLICY.get("key_recommendations_max_items", 3))]
+    if key_recommendations:
+        lines.extend(["", "## 关键建议", ""])
+        for rec in key_recommendations:
+            lines.append(f"- {rec}")
     return "\n".join(lines).rstrip() + "\n"
 
 

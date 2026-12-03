@@ -121,9 +121,9 @@ Return the script-generated standalone product confirmation followed by the comp
 2. 新广告创建建议
 3. 快捷复制——否定关键词
 
-Keep Section 1 as the prepared old-campaign modification table. Keep Section 2 as the prepared new-campaign execution table. Pending reports must contain no executable negatives. After successful finalization, Section 3 may contain only authorized source-language negatives at the smallest safe campaign/ad-group scope; otherwise keep `无`.
+Keep Section 1 as the compact priority view of old-campaign modifications (prioritizing top-performing converting terms and immediate source-scope actions in `report_draft.md`, while preserving every prepared scope row in `report_full.md`). Keep Section 2 as the prepared new-campaign execution table with cross-campaign aggregated historical reference (`历史表现`: summed orders, weighted ACoS, weighted CPC). Pending reports must contain no executable negatives. After successful finalization, Section 3 may contain only authorized source-language negatives at the smallest safe campaign/ad-group scope; otherwise keep `无`. Preserve the script-generated concise `## 关键建议` footer (1–3 data-backed strategic takeaways) verbatim when emitted.
 
-After the three sections, provide a local link to `report_full.md`. Do not replace the draft with a hand-written summary and do not copy detailed full-report columns into the compact response.
+After the draft, provide a local link to `report_full.md`. Do not replace the draft with a hand-written summary and do not copy detailed full-report columns into the compact response.
 
 ## Product Database Maintenance
 
