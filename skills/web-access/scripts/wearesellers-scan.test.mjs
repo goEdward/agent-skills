@@ -141,3 +141,40 @@ test('selectL2Targets reserves budget for low-reply high-follow-rate posts even 
   const lowCount = picked.filter((x) => x.replies <= 15).length;
   assert.equal(lowCount, 5);
 });
+
+test('short-question posts with high followers (>=30) are rescued into hidden gems while low-follower ones stay excluded', () => {
+  const nowMs = Date.parse('2026-12-08T00:00:00Z');
+  const shortHighFollow = {
+    id: '30001',
+    title: '新人10万做精铺还是精品？',
+    opBody: '预算10w，纠结走精铺还是精品，求真实过来人建议。',
+    replies: 4,
+    followers: 38,
+    views: 1500,
+    date: '2026-11-20'
+  };
+  const shortLowFollow = {
+    id: '30002',
+    title: '新人10万做精铺还是精品？',
+    opBody: '预算10w，纠结走精铺还是精品，求真实过来人建议。',
+    replies: 4,
+    followers: 2,
+    views: 1500,
+    date: '2026-11-20'
+  };
+
+  const highRes = scorePostQuality(shortHighFollow, { nowMs, lowReplyThreshold: 15 });
+  const lowRes = scorePostQuality(shortLowFollow, { nowMs, lowReplyThreshold: 15 });
+  assert.equal(highRes.isHiddenGem, true);
+  assert.equal(lowRes.isHiddenGem, false);
+
+  const sel = buildBalancedSelection(
+    [
+      { ...shortHighFollow, ...highRes, bodyLength: shortHighFollow.opBody.length },
+      { ...shortLowFollow, ...lowRes, bodyLength: shortLowFollow.opBody.length }
+    ],
+    { total: 2, lowReplyThreshold: 15 }
+  );
+  assert.equal(sel.hiddenGemTop.length, 1);
+  assert.equal(sel.hiddenGemTop[0].id, '30001');
+});

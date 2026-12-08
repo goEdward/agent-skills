@@ -236,9 +236,9 @@ export function scorePostQuality(item, options = {}) {
 
   const isHiddenGem =
     replies <= lowReplyThreshold &&
-    bodyLength >= 250 &&
-    qualityScore >= 42 &&
-    negHits === 0;
+    negHits === 0 &&
+    ((bodyLength >= 250 && qualityScore >= 42) ||
+      (followers >= 30 && followToReply >= 2.5 && qualityScore >= 32));
 
   return {
     qualityScore,
@@ -316,7 +316,7 @@ export function buildBalancedSelection(items, options = {}) {
     });
 
   const hiddenPool = [...items]
-    .filter((it) => (it.replies || 0) <= lowReplyThreshold && (it.bodyLength || 0) >= 150)
+    .filter((it) => (it.replies || 0) <= lowReplyThreshold && ((it.bodyLength || 0) >= 150 || (it.followers || 0) >= 30))
     .sort((a, b) => {
       const gemA = a.isHiddenGem ? 1 : 0;
       const gemB = b.isHiddenGem ? 1 : 0;
