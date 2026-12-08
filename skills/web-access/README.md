@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 2.9.1）
+# web-access（跨平台 · Antigravity & Codex 适配版 2.9.2）
 
 > **源仓库**：https://github.com/goEdward/agent-skills（路径 `skills/web-access`）  
 > **AI 更新方式**：选中本 Skill 对 AI 说“按源仓库更新 `web-access`，严禁覆盖本地隐私配置”即可。
