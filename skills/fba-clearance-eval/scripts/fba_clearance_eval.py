@@ -9,15 +9,19 @@ and batch totals are computed deterministically without LLM mental arithmetic.
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import dataclass
 from datetime import date
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any, Callable, Optional
 from urllib.error import URLError
 from urllib.request import urlopen
+import xml.etree.ElementTree as ET
+import zipfile
 
 M3_TO_FT3 = 35.3146667
 IN3_TO_FT3 = 1.0 / 1728.0
@@ -889,6 +893,300 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
     return {"items": results, "summary": summary_rmb}
 
 
+def _col_letters_to_index(col_ref: str) -> int:
+    """Convert Excel column letters (e.g. 'A', 'AA') to 0-based index."""
+    idx = 0
+    for ch in col_ref:
+        if ch.isalpha():
+            idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+    return max(0, idx - 1)
+
+
+def _read_xlsx_rows(path: Path) -> list[list[str]]:
+    """Read the first worksheet of an .xlsx file using Python stdlib only."""
+    with zipfile.ZipFile(path, "r") as zf:
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    parts = [
+                        t.text or ""
+                        for t in si.iter()
+                        if t.tag.endswith("}t") or t.tag == "t"
+                    ]
+                    shared_strings.append("".join(parts))
+
+        sheet_names = sorted(
+            n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+        )
+        if not sheet_names:
+            raise ValueError("XLSX 文件中未找到工作表")
+        ws_root = ET.fromstring(zf.read(sheet_names[0]))
+
+        rows: list[list[str]] = []
+        for row_el in ws_root.iter():
+            if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
+                continue
+            row_map: dict[int, str] = {}
+            max_col = -1
+            for cell in row_el:
+                if not (cell.tag.endswith("}c") or cell.tag == "c"):
+                    continue
+                ref = cell.attrib.get("r", "")
+                col_idx = _col_letters_to_index(ref) if ref else (max_col + 1)
+                max_col = max(max_col, col_idx)
+                ctype = cell.attrib.get("t", "")
+                val = ""
+                if ctype == "inlineStr":
+                    val = "".join(
+                        t.text or ""
+                        for t in cell.iter()
+                        if t.tag.endswith("}t") or t.tag == "t"
+                    )
+                else:
+                    v_el = next(
+                        (ch for ch in cell if ch.tag.endswith("}v") or ch.tag == "v"), None
+                    )
+                    if v_el is not None and v_el.text is not None:
+                        raw_v = v_el.text
+                        if ctype == "s" and raw_v.isdigit():
+                            s_idx = int(raw_v)
+                            val = shared_strings[s_idx] if s_idx < len(shared_strings) else raw_v
+                        else:
+                            val = raw_v
+                row_map[col_idx] = val.strip()
+            if max_col >= 0:
+                rows.append([row_map.get(i, "") for i in range(max_col + 1)])
+        return rows
+
+
+def _read_table_dicts(path: Path) -> list[dict[str, str]]:
+    """Read CSV, TSV, TXT, or XLSX file into a list of normalized header->value dicts."""
+    suffix = path.suffix.lower()
+    if suffix == ".xlsx":
+        raw_rows = _read_xlsx_rows(path)
+        if not raw_rows:
+            return []
+        headers = [h.strip() for h in raw_rows[0]]
+        return [
+            {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
+            for r in raw_rows[1:]
+            if any(cell.strip() for cell in r)
+        ]
+
+    raw_bytes = path.read_bytes()
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise ValueError(f"无法解码表格文件: {path}")
+
+    sample = "\n".join(text.splitlines()[:5])
+    delimiter = "\t" if ("\t" in sample and sample.count("\t") >= sample.count(",")) else ","
+    reader = csv.DictReader(text.splitlines(), delimiter=delimiter)
+    return [
+        {str(k).strip(): str(v).strip() for k, v in row.items() if k is not None}
+        for row in reader
+        if any(str(v or "").strip() for v in row.values())
+    ]
+
+
+def _pick_col(row_norm: dict[str, str], candidates: tuple[str, ...]) -> Optional[str]:
+    """Find first non-empty value matching normalized header candidates."""
+    for c in candidates:
+        val = row_norm.get(c)
+        if val is not None and val.strip() != "":
+            return val.strip()
+    return None
+
+
+def _parse_float_cell(raw: Optional[str]) -> Optional[float]:
+    """Parse numeric string stripping currency symbols and commas."""
+    if raw is None:
+        return None
+    cleaned = re.sub(r"[¥$€£,\s]", "", raw)
+    if not cleaned or cleaned in ("-", "--", "N/A", "nan"):
+        return None
+    return float(cleaned)
+
+
+def table_to_batch_items(
+    path: Path,
+    default_site: str = "US",
+    default_age_days: int = 0,
+    default_months: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Convert Amazon Seller Central CSV/TSV/XLSX (with cost column) to batch items."""
+    raw_rows = _read_table_dicts(path)
+    items: list[dict[str, Any]] = []
+
+    for idx, row in enumerate(raw_rows, start=1):
+        norm = {
+            re.sub(r"[\s\-]+", "_", k.strip().lower()): v.strip()
+            for k, v in row.items()
+            if k
+        }
+
+        cost_val = _parse_float_cell(
+            _pick_col(
+                norm,
+                (
+                    "cost_rmb",
+                    "cost",
+                    "成本",
+                    "总成本",
+                    "商品总成本",
+                    "采购成本",
+                    "头程+采购",
+                    "cost(rmb)",
+                    "成本(rmb)",
+                    "成本(元)",
+                ),
+            )
+        )
+        if cost_val is None or cost_val <= 0:
+            continue
+
+        site_raw = _pick_col(norm, ("site", "site_code", "country", "country_code", "marketplace", "站点", "国家"))
+        site_code = normalize_site(site_raw) if site_raw else normalize_site(default_site)
+
+        sku = _pick_col(norm, ("sku", "seller_sku", "merchant_sku", "asin", "fnsku", "product_name", "品名")) or f"ROW-{idx}"
+
+        l_side = _parse_float_cell(_pick_col(norm, ("longest_side", "length", "长")))
+        m_side = _parse_float_cell(_pick_col(norm, ("median_side", "width", "宽")))
+        s_side = _parse_float_cell(_pick_col(norm, ("shortest_side", "height", "高")))
+        dim_unit = (_pick_col(norm, ("measurement_units", "dimension_unit", "unit_of_dimension", "尺寸单位")) or "").lower()
+        vol_unit_col = (_pick_col(norm, ("volume_units", "volume_unit", "unit", "体积单位")) or "").lower()
+
+        vol_field: Any = None
+        unit_field: Optional[str] = None
+        if l_side and m_side and s_side:
+            is_in = "in" in dim_unit or (dim_unit == "" and site_code in ("US", "UK") and "cm" not in dim_unit)
+            vol_field = f"{l_side}x{m_side}x{s_side}{'in' if is_in else ''}"
+        else:
+            vol_raw = _pick_col(norm, ("vol", "volume", "item_volume", "体积", "尺寸", "长宽高"))
+            if vol_raw is None:
+                raise ValueError(f"第 {idx} 行 ({sku}) 缺少体积或长宽高列")
+            vol_field = vol_raw
+            if "ft" in vol_unit_col or "立方英尺" in vol_unit_col or "feet" in vol_unit_col:
+                unit_field = "ft3"
+            elif "m" in vol_unit_col or "立方米" in vol_unit_col or "meter" in vol_unit_col:
+                unit_field = "m3"
+
+        age_val = _parse_float_cell(_pick_col(norm, ("age_days", "age", "库龄", "库龄天数")))
+        if age_val is None:
+            # Infer from Amazon FBA Inventory age-bucket columns if present
+            bucket_map = (
+                ("inv_age_456_plus_days", 460),
+                ("inv_age_366_to_455_days", 370),
+                ("inv_age_271_to_365_days", 275),
+                ("inv_age_181_to_270_days", 200),
+                ("inv_age_91_to_180_days", 120),
+            )
+            for b_col, b_days in bucket_map:
+                b_qty = _parse_float_cell(norm.get(b_col))
+                if b_qty and b_qty > 0:
+                    age_val = float(b_days)
+                    break
+
+        w_g = _parse_float_cell(_pick_col(norm, ("weight_g", "克重", "重量(g)", "重量g")))
+        w_lb = _parse_float_cell(_pick_col(norm, ("weight_lb", "重量(lb)")))
+        if w_g is None and w_lb is None:
+            w_raw = _parse_float_cell(_pick_col(norm, ("weight", "item_weight", "重量")))
+            w_unit = (_pick_col(norm, ("weight_unit", "重量单位")) or "").lower()
+            if w_raw is not None:
+                if "lb" in w_unit or "pound" in w_unit:
+                    w_lb = w_raw
+                elif "kg" in w_unit:
+                    w_g = w_raw * 1000.0
+                else:
+                    w_g = w_raw
+
+        qty_val = _parse_float_cell(
+            _pick_col(norm, ("qty", "quantity", "available", "afn_fulfillable_quantity", "average_quantity_on_hand", "库存", "数量"))
+        )
+        daily_val = _parse_float_cell(_pick_col(norm, ("daily_sales", "日销", "日均销量")))
+        if daily_val is None:
+            t30 = _parse_float_cell(_pick_col(norm, ("units_shipped_t30", "30天销量")))
+            if t30 is not None and t30 > 0:
+                daily_val = t30 / 30.0
+        months_val = _parse_float_cell(_pick_col(norm, ("months", "预计月数", "清库月数")))
+
+        cat_raw = _pick_col(norm, ("category", "品类", "dangerous_goods_storage_type"))
+        if cat_raw and "non" in cat_raw.lower():
+            cat_raw = "standard"
+        size_raw = _pick_col(norm, ("size_tier", "product_size_tier", "尺寸分段"))
+        net_pay = _parse_float_cell(_pick_col(norm, ("expected_net_payout", "net_payout", "预期净回款")))
+
+        item: dict[str, Any] = {
+            "sku": sku,
+            "site": site_code,
+            "cost_rmb": cost_val,
+            "vol": vol_field,
+            "age_days": int(age_val) if age_val is not None else default_age_days,
+        }
+        if unit_field:
+            item["unit"] = unit_field
+        if months_val is not None:
+            item["months"] = int(months_val)
+        elif default_months is not None:
+            item["months"] = default_months
+        if w_g is not None:
+            item["weight_g"] = w_g
+        if w_lb is not None:
+            item["weight_lb"] = w_lb
+        if qty_val is not None and qty_val > 0:
+            item["qty"] = int(qty_val)
+        if daily_val is not None and daily_val > 0:
+            item["daily_sales"] = daily_val
+        if cat_raw:
+            item["category"] = cat_raw
+        if size_raw:
+            item["size_tier"] = size_raw
+        if net_pay is not None:
+            item["expected_net_payout"] = net_pay
+        items.append(item)
+
+    if not items:
+        raise ValueError("表格中未找到包含有效 RMB 成本(cost/成本) 的数据行")
+    return items
+
+
+def export_batch_csv(batch_res: dict[str, Any], out_path: Path) -> None:
+    """Write batch evaluation results to a UTF-8-BOM CSV file for Excel opening."""
+    fieldnames = [
+        "sku",
+        "site_code",
+        "size_tier_label",
+        "category",
+        "cost_rmb",
+        "cost_local",
+        "half_cost_local",
+        "months",
+        "total_base",
+        "total_aged",
+        "total_storage",
+        "total_storage_rmb",
+        "remaining_half_local",
+        "remaining_half_rmb",
+        "retention_pct",
+        "disposal_fee",
+        "removal_fee",
+        "status",
+        "verdict",
+    ]
+    with out_path.open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        for item in batch_res["items"]:
+            writer.writerow({k: item.get(k) for k in fieldnames})
+
+
 def print_report(res: dict[str, Any]) -> None:
     """Pretty-print single SKU evaluation summary."""
     s = res["symbol"]
@@ -1025,6 +1323,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="输出 JSON 格式")
     p.add_argument("--batch-file", type=str, help="批量 JSON 文件路径(数组)")
     p.add_argument("--batch-stdin", action="store_true", help="从 stdin 读取批量 JSON 数组")
+    p.add_argument("--table-file", type=str, help="直接读取卖家后台导出的 CSV/TSV/XLSX 表格路径")
+    p.add_argument("--out-csv", type=str, help="可选：将批量计算结果导出为 CSV 路径")
+    p.add_argument("--default-site", type=str, default="US", help="表格缺站点列时的默认站点 (默认 US)")
+    p.add_argument("--default-age", type=int, default=0, help="表格缺库龄列时的默认库龄天数 (默认 0)")
+    p.add_argument("--default-months", type=int, help="表格缺月数列时的默认清库月数")
     return p
 
 
@@ -1036,16 +1339,26 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.batch_file or args.batch_stdin:
-        raw_text = (
-            Path(args.batch_file).read_text(encoding="utf-8")
-            if args.batch_file
-            else sys.stdin.read()
-        )
-        items = json.loads(raw_text)
+    if args.table_file or args.batch_file or args.batch_stdin:
+        if args.table_file:
+            items = table_to_batch_items(
+                Path(args.table_file),
+                default_site=args.default_site,
+                default_age_days=args.default_age,
+                default_months=args.default_months,
+            )
+        else:
+            raw_text = (
+                Path(args.batch_file).read_text(encoding="utf-8")
+                if args.batch_file
+                else sys.stdin.read()
+            )
+            items = json.loads(raw_text)
         if not isinstance(items, list) or not items:
-            parser.error("批量输入必须是非空 JSON 数组")
+            parser.error("批量输入必须是非空数据列表")
         batch_res = evaluate_batch(items, use_live_fx=args.live_fx)
+        if args.out_csv:
+            export_batch_csv(batch_res, Path(args.out_csv))
         if args.json:
             print(json.dumps(batch_res, ensure_ascii=False, indent=2))
         else:
@@ -1055,7 +1368,7 @@ def main() -> int:
         return 0
 
     if not (args.site and args.cost is not None and args.vol):
-        parser.error("单条测算需提供 --site, --cost, --vol；批量测算请用 --batch-file 或 --batch-stdin")
+        parser.error("单条测算需提供 --site, --cost, --vol；批量测算请用 --table-file / --batch-file / --batch-stdin")
 
     site_code = normalize_site(args.site)
     default_unit = normalize_vol_unit(args.unit, SITES[site_code].vol_unit)

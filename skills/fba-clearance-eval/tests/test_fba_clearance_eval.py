@@ -2,7 +2,9 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+import zipfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -228,6 +230,69 @@ class TestFbaClearanceEval(unittest.TestCase):
         )
         self.assertAlmostEqual(uk_over["total_base"], 0.55, places=4)
         self.assertAlmostEqual(uk_over["removal_fee"], 5.27, places=2)
+
+    def test_table_file_csv_and_xlsx(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            csv_path = tmp_dir / "storage.csv"
+            csv_path.write_text(
+                "asin,country,longest_side,median_side,shortest_side,measurement_units,weight,weight_unit,inv-age-271-to-365-days,成本\n"
+                "B0TEST0001,US,16,10,3,inches,1.2,lb,50,37\n"
+                "B0TEST0002,DE,30,20,10,cm,400,g,0,55\n",
+                encoding="utf-8",
+            )
+            items = fce.table_to_batch_items(csv_path)
+            self.assertEqual(len(items), 2)
+            self.assertEqual(items[0]["site"], "US")
+            self.assertEqual(items[0]["age_days"], 275)
+            batch = fce.evaluate_batch(items)
+            self.assertEqual(batch["summary"]["count"], 2)
+
+            out_csv = tmp_dir / "out.csv"
+            fce.export_batch_csv(batch, out_csv)
+            self.assertTrue(out_csv.exists())
+
+            # Minimal valid .xlsx without openpyxl
+            xlsx_path = tmp_dir / "storage.xlsx"
+            with zipfile.ZipFile(xlsx_path, "w") as zf:
+                zf.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<si><t>sku</t></si><si><t>longest_side</t></si>"
+                    "<si><t>median_side</t></si><si><t>shortest_side</t></si>"
+                    "<si><t>measurement_units</t></si><si><t>成本</t></si>"
+                    "<si><t>SKU-XLSX</t></si><si><t>cm</t></si>"
+                    "</sst>",
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<sheetData>"
+                    '<row r="1">'
+                    '<c r="A1" t="s"><v>0</v></c>'
+                    '<c r="B1" t="s"><v>1</v></c>'
+                    '<c r="C1" t="s"><v>2</v></c>'
+                    '<c r="D1" t="s"><v>3</v></c>'
+                    '<c r="E1" t="s"><v>4</v></c>'
+                    '<c r="F1" t="s"><v>5</v></c>'
+                    "</row>"
+                    '<row r="2">'
+                    '<c r="A2" t="s"><v>6</v></c>'
+                    '<c r="B2"><v>20</v></c>'
+                    '<c r="C2"><v>15</v></c>'
+                    '<c r="D2"><v>5</v></c>'
+                    '<c r="E2" t="s"><v>7</v></c>'
+                    '<c r="F2"><v>45</v></c>'
+                    "</row>"
+                    "</sheetData></worksheet>",
+                )
+            xlsx_items = fce.table_to_batch_items(xlsx_path, default_site="DE")
+            self.assertEqual(len(xlsx_items), 1)
+            self.assertEqual(xlsx_items[0]["sku"], "SKU-XLSX")
+            self.assertEqual(xlsx_items[0]["site"], "DE")
+            self.assertEqual(xlsx_items[0]["cost_rmb"], 45.0)
 
 
 if __name__ == "__main__":

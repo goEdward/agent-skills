@@ -71,6 +71,13 @@ python3 "<skill-dir>/scripts/fba_clearance_eval.py" --live-fx --json --batch-std
 EOF
 ```
 
+**Spreadsheet / Seller Central Export (`.csv`, `.tsv`, `.txt`, `.xlsx`):**
+When the user provides a Seller Central Monthly Storage Fees or FBA Inventory table (with an added RMB cost column), pass it directly via `--table-file` (zero manual transcription, zero external pip deps):
+```bash
+python3 "<skill-dir>/scripts/fba_clearance_eval.py" \
+  --table-file "<path/to/report.xlsx>" --default-site US --live-fx --json --out-csv "<path/to/result.csv>"
+```
+
 If `--months` is not specified for a slow SKU, you may run `--months 1` and `--months 3` (or pass `qty` + `daily_sales`) so the user sees both the current month's fee and multi-month aging risk.
 
 ### 3. Present Results Clearly
