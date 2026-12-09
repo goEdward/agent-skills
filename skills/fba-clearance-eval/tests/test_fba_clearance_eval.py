@@ -1,0 +1,234 @@
+"""Unit tests for deterministic FBA clearance evaluation."""
+
+from pathlib import Path
+import sys
+import unittest
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import fba_clearance_eval as fce  # noqa: E402
+
+
+class TestFbaClearanceEval(unittest.TestCase):
+    """Verify conversions, tier boundaries, per-unit minimums, and batch summaries."""
+
+    def test_volume_parsing_cm_and_inch(self) -> None:
+        val_m3, unit_m3, dims_m3 = fce.parse_volume_input("10x10x10", "ft3")
+        self.assertEqual(unit_m3, "m3")
+        self.assertAlmostEqual(val_m3, 0.001, places=6)
+        self.assertEqual(dims_m3, (10.0, 10.0, 10.0, "cm"))
+
+        val_ft3, unit_ft3, dims_ft3 = fce.parse_volume_input("12x12x12in", "m3")
+        self.assertEqual(unit_ft3, "ft3")
+        self.assertAlmostEqual(val_ft3, 1.0, places=6)
+        self.assertEqual(dims_ft3, (12.0, 12.0, 12.0, "in"))
+
+    def test_auto_size_tier_detection_us_and_de(self) -> None:
+        # US: 16x10x3in -> Large Standard (shortest > 0.75in, within 18x14x8in)
+        _, _, dims_ls = fce.parse_volume_input("16x10x3in", "ft3")
+        res_ls = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=60.0,
+            volume_val=480 / 1728,
+            volume_unit="ft3",
+            age_days=100,
+            months=1,
+            start_month=5,
+            dims=dims_ls,
+        )
+        self.assertEqual(res_ls["size_tier"], "standard")
+        self.assertIn("Large Standard", res_ls["size_tier_label"])
+
+        # US: 20x10x5in -> longest > 18in -> Oversize
+        _, _, dims_os = fce.parse_volume_input("20x10x5in", "ft3")
+        res_os = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=120.0,
+            volume_val=1000 / 1728,
+            volume_unit="ft3",
+            age_days=100,
+            months=1,
+            start_month=5,
+            dims=dims_os,
+        )
+        self.assertEqual(res_os["size_tier"], "oversize")
+        self.assertEqual(res_os["size_tier_source"], "auto_from_dims")
+
+        # DE: 50x30x20cm -> longest > 45cm -> Oversize
+        _, _, dims_de_os = fce.parse_volume_input("50x30x20", "m3")
+        res_de_os = fce.evaluate_clearance(
+            site_code="DE",
+            cost_rmb=120.0,
+            volume_val=0.03,
+            volume_unit="m3",
+            age_days=100,
+            months=1,
+            start_month=5,
+            dims=dims_de_os,
+        )
+        self.assertEqual(res_de_os["size_tier"], "oversize")
+
+    def test_us_366_per_unit_minimum_triggered(self) -> None:
+        res = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=35.0,
+            volume_val=0.001,
+            volume_unit="ft3",
+            age_days=280,
+            months=4,
+            start_month=12,
+            fx_override=6.67,
+            weight_g=200.0,
+        )
+        m1, m2, m3, m4 = res["monthly_breakdown"]
+        self.assertEqual(m1["season"], "peak")
+        self.assertEqual(m2["season"], "offpeak")
+        self.assertFalse(m1["min_unit_triggered"])
+        self.assertTrue(m4["min_unit_triggered"])
+        self.assertAlmostEqual(m4["aged_fee"], 0.30, places=4)
+        self.assertEqual(res["status"], "KEEP_CLEARING")
+
+    def test_de_0001_m3_and_batch(self) -> None:
+        batch = fce.evaluate_batch(
+            [
+                {
+                    "sku": "DE-TEST",
+                    "site": "DE",
+                    "cost_rmb": 35.0,
+                    "vol": 0.001,
+                    "unit": "m3",
+                    "age_days": 370,
+                    "months": 2,
+                    "start_month": 12,
+                    "qty": 100,
+                    "weight_g": 300,
+                    "fx": 7.25,
+                }
+            ]
+        )
+        item = batch["items"][0]
+        self.assertAlmostEqual(item["total_storage"], 0.535, places=3)
+        self.assertEqual(item["batch_totals"]["qty"], 100)
+        self.assertEqual(batch["summary"]["total_qty"], 100)
+
+    def test_auto_months_from_sales(self) -> None:
+        res = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=50.0,
+            volume_val=0.05,
+            volume_unit="ft3",
+            age_days=300,
+            qty=180,
+            daily_sales=2.0,
+            start_month=10,
+        )
+        self.assertEqual(res["months"], 3)
+        self.assertEqual(res["months_source"], "estimated_from_sales")
+
+    def test_us_apparel_aged_exemption_2026(self) -> None:
+        res = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=57.0,
+            volume_val=0.142,
+            volume_unit="ft3",
+            age_days=220,
+            months=1,
+            start_month=12,
+            category="apparel",
+            weight_g=300.0,
+        )
+        m1 = res["monthly_breakdown"][0]
+        self.assertEqual(m1["aged_fee"], 0.0)
+        # US apparel uses Special Handling removal/disposal rate card ($3.12 <= 1 lb)
+        self.assertAlmostEqual(res["removal_fee"], 3.12, places=2)
+
+    def test_de_apparel_and_oversize_base_rates(self) -> None:
+        de_app = fce.evaluate_clearance(
+            site_code="DE",
+            cost_rmb=60.0,
+            volume_val=0.005,
+            volume_unit="m3",
+            age_days=100,
+            months=1,
+            start_month=12,
+            category="apparel",
+        )
+        self.assertAlmostEqual(de_app["total_base"], 0.005 * 29.23, places=4)
+
+        us_over = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=100.0,
+            volume_val=1.0,
+            volume_unit="ft3",
+            age_days=100,
+            months=1,
+            start_month=5,
+            size_tier="oversize",
+        )
+        self.assertAlmostEqual(us_over["total_base"], 0.56, places=4)
+
+    def test_bilingual_aliases(self) -> None:
+        res = fce.evaluate_clearance(
+            site_code="美国",
+            cost_rmb=57.0,
+            volume_val=0.142,
+            volume_unit="立方英尺",
+            age_days=200,
+            months=1,
+            start_month=12,
+            category="服装",
+            size_tier="标准大尺寸",
+            weight_g=300.0,
+        )
+        self.assertEqual(res["site_code"], "US")
+        self.assertEqual(res["category"], "apparel")
+        self.assertEqual(res["size_tier"], "standard")
+        self.assertAlmostEqual(res["removal_fee"], 3.12, places=2)
+
+    def test_hazmat_and_uk_oversize(self) -> None:
+        us_haz = fce.evaluate_clearance(
+            site_code="US",
+            cost_rmb=80.0,
+            volume_val=1.0,
+            volume_unit="ft3",
+            age_days=100,
+            months=1,
+            start_month=12,
+            category="危险品",
+            size_tier="standard",
+            weight_g=300.0,
+        )
+        self.assertAlmostEqual(us_haz["total_base"], 3.63, places=4)
+        self.assertAlmostEqual(us_haz["removal_fee"], 3.12, places=2)
+
+        de_haz_over = fce.evaluate_clearance(
+            site_code="DE",
+            cost_rmb=100.0,
+            volume_val=1.0,
+            volume_unit="m3",
+            age_days=100,
+            months=1,
+            start_month=5,
+            category="hazmat",
+            size_tier="oversize",
+        )
+        self.assertAlmostEqual(de_haz_over["total_base"], 27.50, places=4)
+
+        uk_over = fce.evaluate_clearance(
+            site_code="UK",
+            cost_rmb=90.0,
+            volume_val=1.0,
+            volume_unit="ft3",
+            age_days=100,
+            months=1,
+            start_month=5,
+            size_tier="oversize",
+            weight_g=1500.0,
+        )
+        self.assertAlmostEqual(uk_over["total_base"], 0.55, places=4)
+        self.assertAlmostEqual(uk_over["removal_fee"], 5.27, places=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

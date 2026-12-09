@@ -1,0 +1,18 @@
+{
+  "name": "fba-clearance-eval",
+  "version": "1.0.0",
+  "description": "Deterministic Amazon FBA clearance vs. removal/liquidation evaluator (US/DE/UK standard-size storage & aged inventory surcharges).",
+  "agents": [
+    "antigravity",
+    "codex",
+    "claude"
+  ],
+  "platforms": [
+    "mac",
+    "win",
+    "linux"
+  ],
+  "entry": "SKILL.md",
+  "repository": "https://github.com/goEdward/agent-skills",
+  "sourcePath": "skills/fba-clearance-eval"
+}

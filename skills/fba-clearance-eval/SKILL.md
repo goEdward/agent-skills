@@ -1,0 +1,82 @@
+---
+name: fba-clearance-eval
+description: Evaluate whether Amazon FBA slow-moving or aged standard-size inventory should continue clearing in-store or be removed/liquidated/disposed, converting RMB landed cost (procurement + shipping) into marketplace currency and computing base storage + aged inventory surcharges deterministically via script. Trigger when the user asks to evaluate FBA clearance vs. removal/liquidation/disposal, calculates FBA storage/aged fees from RMB cost and volume/dimensions, or invokes /fba-clearance-eval or $fba-clearance-eval.
+metadata:
+  repository: "https://github.com/goEdward/agent-skills"
+  source_path: "skills/fba-clearance-eval"
+---
+
+# FBA Clearance vs. Removal Evaluator
+
+## Core Rule: Zero AI Mental Math (严禁 AI 直接算数字)
+
+You MUST NOT calculate or estimate any numbers in your head or text response—including:
+- Currency conversion (`RMB -> USD / EUR / GBP`)
+- Volume conversion (`cm³ -> m³ -> ft³`, `in³ -> ft³`)
+- Weight conversion (`lb <-> g`)
+- Clearance months estimation (`qty / daily_sales / 30`)
+- Base storage fees, aged inventory surcharge tiers, or 366+ day per-unit minimums
+- Remaining 50% landed-cost benchmark, retention ratio, or batch totals
+
+Instead, always extract the raw inputs from the user and run `scripts/fba_clearance_eval.py` (with `--json`), then report the exact numbers returned by the script.
+
+## Supported Marketplaces & Defaults
+
+- `US` (`USD`, billed per `ft³`, aged surcharge starts at day 181)
+- `DE` (`EUR`, billed per `m³`, aged surcharge starts at day 241 — covers DE/EU standard rate card)
+- `UK` (`GBP`, billed per `ft³`, aged surcharge starts at day 241)
+- Default size tier: **Auto-detected when `LxWxH` dimensions are given** (`--size-tier auto`, default):
+  - When `LxWxH` (e.g. `20x15x5` cm or `19x10x5in`) is passed, the script automatically classifies **Small Standard / Large Standard / Envelope / Small Parcel / Standard Parcel** (`standard` billing) vs. **Oversize** (`oversize` billing) using US (`18"×14"×8"` / 20 lb) and DE/UK (`45×34×26 cm` / 11.9 kg / 7.96 kg dim-weight) limits.
+  - When only scalar volume (`0.142`) is given without dimensions, it defaults to `standard` unless `--size-tier oversize` is specified.
+- Category supports `--category standard` (general), `--category apparel` (clothing/shoes/bags), and `--category hazmat` (dangerous goods). Both English and Chinese aliases are accepted directly by the script. See `references/fee-schedules-2026.md`.
+
+## Workflow
+
+### 1. Extract Required Inputs (Do Not Guess Missing Costs or Sizes)
+
+Verify the user provided:
+1. **Marketplace** (`US`, `DE`, or `UK`) — if unclear, ask before running.
+2. **Landed cost per unit in RMB** (`cost_rmb`, procurement + first-leg shipping).
+3. **Unit volume or package dimensions**:
+   - Scalar volume (`0.001`) + unit (`m3` or `ft3`), OR
+   - Dimensions (`20x15x5` in cm, or `10x8x2in` in inches).
+
+Optional inputs (pass directly to script whenever mentioned, without pre-converting):
+- `age_days`: current inventory age in days (if omitted and user asks about aged stock, run with `0` or ask; if user provides a range/tier like "270天+", clarify or pass the boundary and note it).
+- `months`: expected months left to clear (or pass `qty` + `daily_sales` so the script computes months automatically).
+- `weight_g` or `weight_lb`: enables exact removal / disposal / liquidation fee comparison.
+- `net_payout`: expected post-fee net cash payout per unit in marketplace currency (selling price minus referral fee, FBA fulfillment fee, and ad spend).
+- `fx` / `--live-fx`: use `--live-fx` when user asks for current exchange rate or wants fresh conversion (falls back cleanly to built-in rates if offline).
+
+If any of the 3 required inputs (`site`, `cost_rmb`, `volume/dimensions`) is missing, ask concisely before running.
+
+### 2. Run the Deterministic Script
+
+Locate `<skill-dir>` from this `SKILL.md` directory and run via `python3` on macOS/Linux (or `py -3` / `python` on Windows):
+
+**Single SKU:**
+```bash
+python3 "<skill-dir>/scripts/fba_clearance_eval.py" \
+  --site US --cost 35 --vol 0.001 --unit ft3 --age 280 --months 4 --weight-g 200 --live-fx --json
+```
+
+**Multiple SKUs (or pasted table/list):**
+Pass a JSON array via `--batch-stdin` (no manual math):
+```bash
+python3 "<skill-dir>/scripts/fba_clearance_eval.py" --live-fx --json --batch-stdin <<'EOF'
+[
+  {"sku": "SKU-A", "site": "US", "cost_rmb": 35, "vol": "20x15x5", "age_days": 280, "qty": 120, "daily_sales": 1.5, "weight_g": 220},
+  {"sku": "SKU-B", "site": "DE", "cost_rmb": 48, "vol": 0.001, "unit": "m3", "age_days": 370, "months": 2, "weight_g": 350}
+]
+EOF
+```
+
+If `--months` is not specified for a slow SKU, you may run `--months 1` and `--months 3` (or pass `qty` + `daily_sales`) so the user sees both the current month's fee and multi-month aging risk.
+
+### 3. Present Results Clearly
+
+Using only the exact numbers from the JSON output:
+- Lead with the **verdict** (`KEEP_CLEARING` / `BORDERLINE` / `STOP_OR_FLASH_CLEAR`) and the **50% landed-cost remaining value & retention %**.
+- Show a compact breakdown: exchange rate used, converted total cost & 50% benchmark, monthly base storage + aged surcharge (explicitly highlight if `min_unit_triggered` is `true` at 366+ days), and cumulative cost over the clearance window.
+- If `weight_g` was provided, show disposal vs. local removal vs. liquidation fee reference.
+- Remind about key operational dates when relevant: aged inventory snapshots occur on the **15th of each month**, and Amazon US has announced consolidating aged/utilization fees into age-based storage rates starting **February 1, 2027**.
