@@ -7,7 +7,7 @@
 | AI、编程、API、软件与 IT | 官方技术文档、发布说明、标准、源码及 GitHub Issues/Discussions；必要时查 OpenAI Developer Community、Cursor Forum | Linux.do、V2EX、NodeSeek、Reddit、Hacker News 及对应工具论坛；关注复现步骤、版本、性能数据、故障与修复 |
 | 数码、消费电子及购物 | 品牌规格、保修和支持资料；相关标准与独立测试 | V2EX、Linux.do、Reddit、酷安、小红书、知乎、品牌社区及垂直论坛；关注长期体验、缺陷、耐用性、舒适度、版本差异和价格 |
 | 服装、鞋类、运动与户外装备 | 品牌尺码、材料、保修说明及专业测试 | 小红书、知乎、Reddit、日本及欧美垂直户外论坛、品牌社区；重点核对尺码、使用条件、季节和长期磨损 |
-| 亚马逊及跨境电商 | 对应国家/站点的官方卖家帮助、政策公告、费用文件及税务/监管机构 | 知无不言、小红书、相关 Reddit 子版块、Amazon Seller Forums、雨果跨境及对应平台商家社区；卖家讨论的触发条件见 [亚马逊卖家讨论参考](amazon-seller-discussions.md) |
+| 亚马逊及跨境电商 | 对应国家/站点的官方卖家帮助、政策公告、费用文件及税务/监管机构；国内货源核价以 [1688站点经验](site-patterns/1688.com.md) 按产品完整属性匹配对应 SKU 与均摊运费 | 知无不言、小红书、相关 Reddit 子版块、Amazon Seller Forums、雨果跨境及对应平台商家社区；卖家讨论的触发条件见 [亚马逊卖家讨论参考](amazon-seller-discussions.md) |
 | 投资与金融 | 监管机构、交易所、上市公司公告、基金公司文件及可靠市场数据 | Reuters、Bloomberg、Financial Times、财新、Bogleheads、相关 Reddit 社区；区分数据、历史回测、预测和个人观点 |
 | 旅游、徒步与交通 | 当地旅游部门、景区、交通运营商、路线管理机构及天气来源 | 小红书、Reddit、当地论坛、专业户外社区和近期游记；按目的地使用中文、英文、日文或当地语言 |
 | 新闻与行业动态 | 事件相关机构公告、原始文件、财报和数据 | 国际新闻优先 Reuters、Bloomberg、Financial Times、AP；中文新闻可查财新、澎湃；科技商业可查 The Information、晚点 LatePost、36氪；跨境电商可查雨果跨境 |

@@ -79,6 +79,7 @@ metadata:
 | Jina 资格初筛、网址脱敏 | `scripts/url-safety.mjs`：`classifyUrlForJina()` / `redactUrl()` |
 | 查本人历史或书签 | [references/local-resources.md](references/local-resources.md) |
 | 卖家讨论 | [references/amazon-seller-discussions.md](references/amazon-seller-discussions.md) |
+| 1688 找货源与采购核价（按属性匹配 SKU + 运费均摊） | [1688 站点经验](references/site-patterns/1688.com.md) |
 | 个人配置迁移、升级与服务维护 | [README.md](README.md) |
 
 Jina 仅用于已确认公开、非敏感的文章、文档或 PDF，完整 URL 前加 `https://r.jina.ai/`。先调用资格初筛；通过初筛也不证明页面公开，不发送用户数据、私有或签名链接。静态直读够用时无需额外引入第三方；限流或提取缺失就回原页。不得把原始凭据或签名网址复制到搜索、第三方服务、日志、经验文件或答复。
