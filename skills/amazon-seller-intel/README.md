@@ -1,0 +1,33 @@
+# amazon-seller-intel
+
+> **源仓库**：https://github.com/goEdward/agent-skills（路径 `skills/amazon-seller-intel`）  
+> **AI 更新方式**：选中本 Skill 对 AI 说“按源仓库更新 `amazon-seller-intel`，严禁覆盖本地隐私配置”即可。
+
+全站点跨境卖家与公司「滚雪球递归背调」Skill（从任意有限线索出发，尽可能挖全公司背景、持有品牌、多平台电商店铺、业务打法特点与 1688 货源词），一份源码同时适配 **Antigravity / Codex / Claude Code** 及 **macOS / Windows**。
+
+## 核心能力
+
+- **全站点支持**：自动识别全球亚马逊站点（US / CA / MX / UK / DE / FR / IT / ES / NL / SE / PL / BE / JP / AU / SG / AE / SA / IN / BR 等），映射标准 `marketplaceID` 与本土参考邮编。
+- **防风控取数流程**：浏览器层复用 `web-access` 路由，优先通过卖家主页点击进入店铺商品页，降低人机验证触发概率；遇 `I am human` / CAPTCHA 严禁绕过，如实报告已取范围；单轮取数完毕自动关闭新建标签页。
+- **确定性体量估算**：通过 `scripts/seller_intel_helper.py` 按站点留评率区间估算年/月单量、GMV 区间与卖家分层，避免拍脑袋。
+- **任意有限线索入口与两档路由（由店查企 + 由企查店）**：
+  - 支持输入任意亚马逊站点卖家链接 / Seller ID、中国公司中英文名、统一社会信用代码、品牌名或单个 ASIN。
+  - **轻量单店模式（默认）**：输入亚马逊卖家链接或 Seller ID，快速完成体量估算（含首页 `bought in past month` 月销徽章）、4 跳穿透、IP 风险评估与 1688 反查词。
+  - **递归深挖 / 由企查店模式**：输入公司名/品牌名或发现多平台/多主体线索时，用**新旧注册地址 + 英文非标拼写 + 信用代码 + 强制公示平台（Wildberries / Coupang / 欧盟页）反向抓品牌词 + `uspto.report` 整企商标 + 加州 65 / TTAB 公告**滚雪球递归穿透全平台店铺（Amazon / AliExpress / Wildberries / Coupang / eBay / Walmart / SHEIN / 独立站等），并输出**可点击表 + 一键复制导出块**。
+- **多跳交叉穿透（地址 + 品牌 + 商标 + 同楼 + 招聘）**：
+  - 用卖家页精确门牌地址反查企查查，破解生僻字拼音企业名；
+  - 抽取头部爆款 ASIN 实际挂牌 Brand 反查 USPTO/EUIPO 商标持有人，穿透“店铺主体与商标主体分离”的跨省双主体架构与多平台铺货（eBay / Walmart / SHEIN 等）；
+  - 排查同门牌（一址多照）与同栋楼近邻弱线索；
+  - 交叉核验企查查招聘栏与 BOSS 直聘在招信息，判断真实团队形态（自营小团队 vs 矩阵壳主体）。
+- **IP 风险与 1688 供应链反查**：自动区分知名强 IP / 流行文化通用梗 / 组合商标词陷阱 / 局部外观擦边，并按固定规则输出去营销词后的 **1688 底层反查词与打样建议**。
+- **单店 & 多店对比**：输入 1 个链接输出深度背调；输入 2 个及以上链接自动追加横向对比表与矩阵号关联度判断。
+
+## 依赖与测试
+
+- `scripts/seller_intel_helper.py` 仅使用 Python 3 标准库，支持 macOS/Linux（`python3`）与 Windows（`py -3` / `python`）。
+- 浏览器访问与联网核验复用已安装的 `web-access` Skill。
+- 隐私状态：**无本地私有配置或业务数据依赖**。
+- 运行单元测试：
+  ```bash
+  python3 -m unittest discover -s tests
+  ```
