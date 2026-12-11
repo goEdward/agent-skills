@@ -13,7 +13,7 @@ Always pick the highest-hit-rate source first instead of shotgunning generic sea
 | **US Trademarks & Brand Owners** | `search_web` (`site:trademarkia.com` / `site:justia.com` / `site:uspto.report`) | Do NOT open `trademarks.justia.com` directly in browser (almost always hits Cloudflare verification). |
 | **SME Overseas Footprint & Brand Pivots** | `search_web` on `site:wildberries.ru` + `site:coupang.com` (often exposes credit code, English name, old address & brand tags) | Do NOT burn turns hammering `site:amazon.com/sp` alone (most US `/sp` pages are unindexed). |
 | **Established / Large Seller Hidden Links** | `search_web` on `site:oag.ca.gov` (CA Prop 65) + `site:uspto.report` full-company trademarks | Skip for brand-new micro-sellers to save tokens. |
-| **Recruitment / Team Size Check** | Check Qichacha firm page `招聘` count first; if `0`, stop | Do NOT run multiple BOSS Zhipin browser lookups on `招聘 = 0` shell companies (triggers `about:blank` rate-limit). |
+| **Recruitment / Team Size Check** | Check Qichacha `招聘` count **AND** run zero-cost `search_web` (`site:zhipin.com` with company name, brand, or industrial park/building); note that `招聘 = 0` does **not** rule out hiring via a sister payroll/social-insurance entity | Avoid *repeated* BOSS Zhipin browser loops on a single `招聘 = 0` shell company (triggers `about:blank` rate-limit); reserve browser BOSS checks for 1 targeted query or the discovered parent/operating entity. |
 
 ## 1. The 4-Hop Recursive Chain
 

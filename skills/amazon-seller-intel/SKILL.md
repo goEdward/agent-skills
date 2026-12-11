@@ -22,7 +22,7 @@ metadata:
    - Always follow the **High-Yield Source Priority Table** in `references/multi-hop-intel.md` and use the **compact field-level JS extractors** in `references/site-configs.md` (never dump raw 6,000-char page text full of navbars/footers).
    - **Default Tool Budgets**: Track A (Lightweight Single Store) targets **≤ 2 browser calls + ≤ 4 `search_web` calls**; Track B (Snowball Deep Dive) targets **≤ 5 browser calls + ≤ 8 `search_web` calls**. If the budget is reached, deliver verified findings first and ask whether to dig deeper.
    - **Qichacha Quota Conservation**: Run `search_web` first for routine corporate summaries; reserve unlogged Qichacha browser lookups for high-value tasks (exact-room lookup to crack rare-character Pinyin, key entity shareholder/recruitment check, and same-building neighbor scan).
-   - **Skip Redundant Hops**: If Qichacha shows `招聘 = 0`, skip BOSS Zhipin browser lookups. If any site hits a challenge/login wall/blank redirect, pivot immediately without retrying the same path.
+   - **Smart Recruitment Check (Never Skip Blindly)**: Even when Qichacha shows `招聘 = 0`, cross-border sellers may still recruit under another linked entity (that handles payroll/social insurance) or have fresh listings unindexed by Qichacha. Always run a zero-cost `search_web` (`site:zhipin.com`) covering the company name, brand name, and office park/address first; only throttle *repeated* BOSS Zhipin browser navigations for `招聘 = 0` shell entities to avoid `about:blank` rate-limits. If any site hits a challenge/login wall/blank redirect, pivot immediately without retrying the same path.
 
 ## Workflow & Two-Tier Routing
 
