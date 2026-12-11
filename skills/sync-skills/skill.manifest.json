@@ -13,11 +13,6 @@
     "linux"
   ],
   "entry": "SKILL.md",
-  "agentOverrides": {
-    "antigravity": "agents/antigravity/SKILL.md",
-    "codex": "agents/codex/SKILL.md",
-    "claude": "agents/claude/SKILL.md"
-  },
   "localSecretsTemplate": "templates/config.example.env",
   "localSecretsTarget": "~/.config/agent-secrets/sync-skills.env",
   "repository": "https://github.com/goEdward/agent-skills",

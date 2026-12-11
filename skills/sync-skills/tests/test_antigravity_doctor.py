@@ -207,6 +207,17 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
         resolved = self.sync_tool.read_managed_copy_repo_root(dst)
         self.assertEqual(resolved, self.fake_repo.resolve())
 
+    def test_doctor_detects_broken_rule_symlink_and_quotes_fix_command(self) -> None:
+        self._link_sync_skill()
+        res_ok = self.sync_tool.run_doctor(self.fake_repo, {})
+        self.assertIn(f'"{self.fake_repo / "setup.py"}"', res_ok["fixCommand"])
+        if platform.system() != "Windows":
+            self.fake_agy_rule.unlink()
+            os.symlink(self.fake_repo / "rules" / "missing-target.md", self.fake_agy_rule)
+            res = self.sync_tool.run_doctor(self.fake_repo, {})
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["antigravity"]["globalRule"], "broken")
+
 
 if __name__ == "__main__":
     unittest.main()

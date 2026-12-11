@@ -157,6 +157,8 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         ps1 = (skill_root / "platforms" / "win" / "pull-skills.ps1").read_text(encoding="utf-8")
         cmd = (skill_root / "platforms" / "mac" / "pull-skills.command").read_text(encoding="utf-8")
         self.assertIn('--repo "$RepoDir" pull --refresh-setup', ps1)
+        self.assertIn("$LASTEXITCODE", ps1)
+        self.assertIn("py -3", ps1)
         self.assertIn('--repo "$REPO_DIR" pull --refresh-setup', cmd)
         self.assertIn("pwd -P", cmd)
 
@@ -264,16 +266,22 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
 
     def test_watch_ci_fails_fast_on_gh_auth_error_and_handles_in_progress(self) -> None:
         repo = Path(".")
-        git_outputs = [
-            subprocess.CompletedProcess(["git"], 0, stdout="1234567890abcdef\n", stderr=""),
-            subprocess.CompletedProcess(["git"], 0, stdout="https://github.com/example/repo.git\n", stderr=""),
-            subprocess.CompletedProcess(["git"], 0, stdout="setup.py\n", stderr=""),
-        ]
+
+        def fake_run_git(_repo: Path, args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+            if args[:1] == ["rev-parse"] and "@{u}" in args:
+                return subprocess.CompletedProcess(["git"], 1, stdout="", stderr="no upstream")
+            if args[:1] == ["rev-parse"]:
+                return subprocess.CompletedProcess(["git"], 0, stdout="1234567890abcdef\n", stderr="")
+            if args[:2] == ["remote", "get-url"]:
+                return subprocess.CompletedProcess(["git"], 0, stdout="https://github.com/example/repo.git\n", stderr="")
+            if args[:1] == ["diff-tree"]:
+                return subprocess.CompletedProcess(["git"], 0, stdout="setup.py\x00", stderr="")
+            return subprocess.CompletedProcess(["git"], 1, stdout="", stderr="")
 
         # 1. Auth error must fail fast with exit 1 (not return ok=True after 25s)
         buf = io.StringIO()
         with (
-            mock.patch.object(SYNC, "run_git", side_effect=git_outputs),
+            mock.patch.object(SYNC, "run_git", side_effect=fake_run_git),
             mock.patch.object(SYNC, "find_gh_cli", return_value="gh"),
             mock.patch.object(SYNC.time, "sleep"),
             mock.patch.object(
@@ -316,7 +324,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             ),
         ]
         with (
-            mock.patch.object(SYNC, "run_git", side_effect=git_outputs),
+            mock.patch.object(SYNC, "run_git", side_effect=fake_run_git),
             mock.patch.object(SYNC, "find_gh_cli", return_value="gh"),
             mock.patch.object(SYNC.time, "sleep"),
             mock.patch.object(SYNC.subprocess, "run", side_effect=gh_seq),
@@ -328,6 +336,242 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         self.assertEqual(payload2["status"], "in_progress")
         self.assertFalse(payload2["ok"])
         self.assertIn("interrupted", payload2.get("note", ""))
+
+    def _init_git_repo_with_origin(self, root: Path) -> tuple[Path, Path, str]:
+        bare = root / "origin.git"
+        repo = root / "work"
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "clone", str(bare), str(repo)], check=True, capture_output=True)
+        for cfg in (
+            ["config", "user.email", "ci@example.com"],
+            ["config", "user.name", "CI Tester"],
+        ):
+            subprocess.run(["git", "-C", str(repo), *cfg], check=True, capture_output=True)
+        (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+        branch = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "-C", str(repo), "push", "-u", "origin", branch],
+            check=True,
+            capture_output=True,
+        )
+        return bare, repo, branch
+
+    def test_new_branch_without_upstream_is_audited_and_tested(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/no-upstream"], check=True, capture_output=True)
+
+            script_file = repo / "skills" / "demo" / "scripts" / "leak.py"
+            script_file.parent.mkdir(parents=True)
+            fake_token = "ghp_" + "A" * 24
+            script_file.write_text(f'TOKEN = "{fake_token}"\n', encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "add leak"], check=True, capture_output=True)
+
+            self.assertEqual(SYNC.detect_changed_skills_with_code(repo), ["demo"])
+            audit = SYNC.run_audit(repo, {}, scan_all=False)
+            self.assertFalse(audit["ok"], audit)
+            self.assertTrue(any("[secret]" in e for e in audit["errors"]), audit["errors"])
+
+    def test_unpushed_commit_history_catches_reverted_or_deleted_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            secret_file = repo / "notes.txt"
+            fake_token = "ghp_" + "B" * 24
+            secret_file.write_text(f"token={fake_token}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "accidental leak"], check=True, capture_output=True)
+
+            # Second unpushed commit deletes the leaked file completely
+            secret_file.unlink()
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "delete leaked file"], check=True, capture_output=True)
+
+            audit = SYNC.run_audit(repo, {}, scan_all=False)
+            self.assertFalse(audit["ok"], audit)
+            self.assertTrue(any("[secret]" in e and "commit " in e for e in audit["errors"]), audit["errors"])
+
+    def test_utf16_text_scanned_while_true_binary_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            fake_token = "ghp_" + "C" * 24
+            utf16_bom = repo / "ps_out.txt"
+            utf16_bom.write_bytes(f"API={fake_token}\r\n".encode("utf-16"))
+            utf16_nobom = repo / "nobom.txt"
+            utf16_nobom.write_bytes(f"API={fake_token}\n".encode("utf-16-le"))
+            binary_file = repo / "img.bin"
+            binary_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + fake_token.encode("ascii"))
+
+            self.assertFalse(SYNC.is_binary_bytes(utf16_bom.read_bytes()))
+            self.assertFalse(SYNC.is_binary_bytes(utf16_nobom.read_bytes()))
+            self.assertTrue(SYNC.is_binary_bytes(binary_file.read_bytes()))
+
+            audit = SYNC.run_audit(repo, {}, scan_all=False)
+            self.assertFalse(audit["ok"], audit)
+            self.assertTrue(any("ps_out.txt" in e and "[secret]" in e for e in audit["errors"]), audit["errors"])
+            self.assertTrue(any("nobom.txt" in e and "[secret]" in e for e in audit["errors"]), audit["errors"])
+            self.assertFalse(any("img.bin" in e for e in audit["errors"]), audit["errors"])
+
+    def test_audit_and_test_reject_invalid_repo_and_unknown_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            non_repo = Path(tmp).resolve()
+            audit = SYNC.run_audit(non_repo, {}, scan_all=False)
+            self.assertFalse(audit["ok"])
+            self.assertTrue(any("Not a git repository" in e for e in audit["errors"]), audit["errors"])
+
+            test_all = SYNC.run_skill_tests(non_repo, run_all=True)
+            self.assertFalse(test_all["ok"])
+
+            (non_repo / "skills").mkdir()
+            test_missing = SYNC.run_skill_tests(non_repo, skill_names=["does-not-exist"])
+            self.assertFalse(test_missing["ok"])
+            self.assertTrue(any("not found" in r["summary"] for r in test_missing["results"]))
+
+    def test_test_gate_triggers_for_platforms_policy_json_rules_and_keeps_stdout_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            ps1 = repo / "skills" / "demo-a" / "platforms" / "win" / "run.ps1"
+            ps1.parent.mkdir(parents=True)
+            ps1.write_text("Write-Host ok\n", encoding="utf-8")
+
+            policy = repo / "skills" / "demo-b" / "references" / "decision_policy.json"
+            policy.parent.mkdir(parents=True)
+            policy.write_text("{}\n", encoding="utf-8")
+
+            rule = repo / "rules" / "skills-management.md"
+            rule.parent.mkdir(parents=True)
+            rule.write_text("# rule\n", encoding="utf-8")
+
+            self.assertEqual(SYNC.detect_changed_skills_with_code(repo), ["demo-a", "demo-b"])
+            self.assertTrue(SYNC.detect_changed_root_tests(repo))
+
+            # selftest.py prints assertion failure to stdout while stderr has only a warning/blank line
+            selftest = repo / "skills" / "demo-a" / "scripts" / "selftest.py"
+            selftest.parent.mkdir(parents=True)
+            selftest.write_text(
+                "import sys\n"
+                "print('STDOUT_FAILURE_MARKER')\n"
+                "sys.stderr.write('\\n')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            res = SYNC.run_skill_tests(repo, skill_names=["demo-a"])
+            self.assertFalse(res["ok"])
+            self.assertIn("STDOUT_FAILURE_MARKER", res["results"][0]["details"])
+
+    def test_porcelain_z_handles_spaces_quotes_renames_and_arrows(self) -> None:
+        # 1. Unit-test porcelain -z parser on all OSes (including characters forbidden on Windows NTFS)
+        porcelain_payload = (
+            '?? skills/demo/scripts/a -> "b".py\x00'
+            "R  skills/demo/scripts/new name.py\x00skills/demo/scripts/old name.py\x00"
+            " M skills/demo/SKILL.md\x00"
+        )
+        with mock.patch.object(
+            SYNC,
+            "run_git",
+            return_value=subprocess.CompletedProcess(["git"], 0, stdout=porcelain_payload, stderr=""),
+        ):
+            ok, entries = SYNC.parse_porcelain_z(Path("."))
+        self.assertTrue(ok)
+        self.assertEqual(
+            entries,
+            [
+                ("??", 'skills/demo/scripts/a -> "b".py'),
+                ("R ", "skills/demo/scripts/new name.py"),
+                (" M", "skills/demo/SKILL.md"),
+            ],
+        )
+
+        # 2. Real git repo test with spaces (and arrow on POSIX)
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            fname = "a -- b.py" if os.name == "nt" else "a -> b.py"
+            weird = repo / "skills" / "demo" / "scripts" / fname
+            weird.parent.mkdir(parents=True)
+            fake_token = "ghp_" + "D" * 24
+            weird.write_text(f'K = "{fake_token}"\n', encoding="utf-8")
+
+            files = SYNC.list_files_for_audit(repo, scan_all=False)
+            self.assertIn(weird, files)
+            audit = SYNC.run_audit(repo, {}, scan_all=False)
+            self.assertFalse(audit["ok"])
+            self.assertTrue(any(fname in e and "[secret]" in e for e in audit["errors"]), audit["errors"])
+
+    def test_watch_ci_multi_commit_push_includes_earlier_code_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, branch = self._init_git_repo_with_origin(Path(tmp).resolve())
+            # Commit 1: code change
+            (repo / "setup.py").write_text("# code change\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "code"], check=True, capture_output=True)
+            # Commit 2: docs-only change on top
+            (repo / "README.md").write_text("# updated docs\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "docs"], check=True, capture_output=True)
+            # Push both commits at once -> origin/<branch>@{1} points to pre-push commit
+            subprocess.run(["git", "-C", str(repo), "push", "origin", branch], check=True, capture_output=True)
+
+            sha = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            changed = SYNC.list_ci_watch_changed_files(repo, sha, commit_ref=None)
+            self.assertIn("setup.py", changed)
+            self.assertIn("README.md", changed)
+            self.assertTrue(SYNC.files_need_ci_watch(changed))
+
+    def test_bom_frontmatter_and_extended_privacy_patterns_and_posix_tilde_backslash(self) -> None:
+        bom_md = "\ufeff---\nname: demo\ndescription: ok\n---\n# Body\n"
+        fm = SYNC.parse_frontmatter(bom_md)
+        self.assertIsNotNone(fm)
+        assert fm is not None
+        self.assertEqual(fm["name"], "demo")
+        self.assertEqual(SYNC.strip_frontmatter(bom_md), "# Body")
+
+        sample = "\n".join(
+            [
+                "/home/" + "realdev" + "/work",
+                "C:\\Users\\" + "John Doe" + "\\Desktop\\file.txt",
+                "asin=" + "b09k" + "x8m2qr",
+            ]
+        )
+        errs = SYNC.scan_text_for_privacy("demo.md", sample, set(), [])
+        self.assertTrue(any("hardcoded Linux user path" in e for e in errs), errs)
+        self.assertTrue(any("hardcoded Windows user path" in e for e in errs), errs)
+        self.assertTrue(any("Amazon ASIN" in e for e in errs), errs)
+
+        # Backslash tilde target outside repo must not falsely fail on POSIX when cwd is inside repo
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "repo"
+            sdir = repo / "skills" / "demo"
+            sdir.mkdir(parents=True)
+            (sdir / "SKILL.md").write_text("---\nname: demo\ndescription: ok\n---\n", encoding="utf-8")
+            (sdir / "skill.manifest.json").write_text(
+                json.dumps(
+                    {
+                        "name": "demo",
+                        "repository": "https://github.com/example/repo",
+                        "localSecretsTarget": "~\\.config\\agent-secrets\\demo.env",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(repo)
+                struct_errs = SYNC.audit_skills_structure(repo)
+            finally:
+                os.chdir(prev_cwd)
+            self.assertEqual(struct_errs, [])
 
 
 if __name__ == "__main__":

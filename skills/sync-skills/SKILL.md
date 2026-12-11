@@ -25,7 +25,7 @@ python3 <skill-dir>/scripts/sync_tool.py doctor
 ```
 （Windows 下若无 `python3` 命令，使用 `py -3` 或 `python`。）
 
-`doctor` 会联动 `<repo>/setup.py --verify --json`，一次性检查：
+`doctor` 会联动 `<repo>/setup.py --maintainer --verify --json`，一次性检查：
 1. **Antigravity 全局规则**：`~/.gemini/config/rules/skills-management.md` 是否已挂载；
 2. **Codex 全局规则**：`~/.codex/AGENTS.md` 是否已包含受管的 `<!-- agent-skills:start --> ... <!-- agent-skills:end -->` 规则块；
 3. **本机挂载与运行时依赖**：各 Skill 挂载是否有效、Python/Node/`openpyxl` 与本地隐私文件状态；

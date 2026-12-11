@@ -7,6 +7,7 @@ Pure Python 3 standard library implementation for macOS, Windows, and Linux.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -62,9 +63,10 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 MAC_USER_PATH_RE = re.compile(r"/Users/([A-Za-z0-9._-]+)/")
-WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+([A-Za-z0-9._-]+)[\\/]")
+LINUX_USER_PATH_RE = re.compile(r"/home/([A-Za-z0-9._-]+)/")
+WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)?)[\\/]")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
-ASIN_RE = re.compile(r"\b(B0[A-Z0-9]{8})\b")
+ASIN_RE = re.compile(r"\b(B0[A-Z0-9]{8})\b", re.IGNORECASE)
 
 PLACEHOLDER_USERS = {
     "user",
@@ -234,17 +236,49 @@ def run_git_network(repo: Path, args: list[str]) -> subprocess.CompletedProcess[
     return res
 
 
+def run_git_bytes(repo: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    cmd = ["git", "-C", str(repo), "-c", "core.quotepath=false", *args]
+    return subprocess.run(cmd, capture_output=True)
+
+
+def parse_porcelain_z(repo: Path) -> tuple[bool, list[tuple[str, str]]]:
+    """Parse `git status --porcelain=v1 -z -uall` safely for all filenames (spaces, quotes, arrows)."""
+    res = run_git(repo, ["status", "--porcelain=v1", "-z", "-uall"])
+    if res.returncode != 0:
+        return False, []
+    entries: list[tuple[str, str]] = []
+    tokens = res.stdout.split("\x00")
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token:
+            i += 1
+            continue
+        if len(token) < 4:
+            i += 1
+            continue
+        xy = token[:2]
+        rel = token[3:]
+        entries.append((xy, rel))
+        # In porcelain -z mode, rename/copy entries are followed by an extra NUL-terminated source path
+        if xy[0] in ("R", "C"):
+            i += 2
+        else:
+            i += 1
+    return True, entries
+
+
 def strip_frontmatter(md_text: str) -> str:
-    lines = md_text.splitlines()
+    lines = md_text.lstrip("\ufeff").splitlines()
     if lines and lines[0].strip() == "---":
         for idx in range(1, len(lines)):
             if lines[idx].strip() == "---":
                 return "\n".join(lines[idx + 1 :]).strip()
-    return md_text.strip()
+    return md_text.lstrip("\ufeff").strip()
 
 
 def parse_frontmatter(md_text: str) -> dict[str, str] | None:
-    lines = md_text.splitlines()
+    lines = md_text.lstrip("\ufeff").splitlines()
     if not lines or lines[0].strip() != "---":
         return None
     end_idx = None
@@ -293,12 +327,39 @@ def parse_frontmatter(md_text: str) -> dict[str, str] | None:
     return result
 
 
+def decode_text_bytes(raw: bytes) -> str | None:
+    """Decode UTF-8 or UTF-16 text bytes; return None for genuine binary files."""
+    if not raw:
+        return ""
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return None
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16", errors="replace").lstrip("\ufeff")
+        except UnicodeError:
+            return None
+    sample = raw[:8192]
+    if b"\x00" in sample:
+        even_len = len(sample) - (len(sample) % 2)
+        if even_len >= 4:
+            evens = sample[0:even_len:2]
+            odds = sample[1:even_len:2]
+            half = even_len // 2
+            if odds.count(0) >= half * 0.6 and evens.count(0) == 0:
+                return raw.decode("utf-16-le", errors="replace").lstrip("\ufeff")
+            if evens.count(0) >= half * 0.6 and odds.count(0) == 0:
+                return raw.decode("utf-16-be", errors="replace").lstrip("\ufeff")
+        return None
+    return raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+
+
 def is_binary_bytes(raw: bytes) -> bool:
-    return b"\x00" in raw[:8192]
+    return decode_text_bytes(raw) is None
 
 
 def is_synthetic_asin(asin: str) -> bool:
-    return any(p.fullmatch(asin) for p in SYNTHETIC_ASIN_PATTERNS)
+    upper = asin.upper()
+    return any(p.fullmatch(upper) for p in SYNTHETIC_ASIN_PATTERNS)
 
 
 def find_python_for_tests() -> str:
@@ -359,56 +420,94 @@ def remote_to_actions_url(remote_url: str) -> str:
     return ""
 
 
-def list_unpushed_changed_rels(repo: Path) -> list[str]:
-    """Return repo-relative paths changed in unpushed commits (@{u}..HEAD) when upstream exists."""
+def list_unpushed_commits(repo: Path) -> list[str]:
+    """Return unpushed commit SHAs (oldest-first), covering both tracked branches and new branches without upstream."""
     upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-    if upstream_res.returncode != 0 or not upstream_res.stdout.strip():
+    if upstream_res.returncode == 0 and upstream_res.stdout.strip():
+        rev_res = run_git(repo, ["rev-list", "--reverse", "@{u}..HEAD"])
+    else:
+        rev_res = run_git(repo, ["rev-list", "--reverse", "HEAD", "--not", "--remotes"])
+    if rev_res.returncode != 0:
         return []
-    diff_res = run_git(repo, ["diff", "--name-only", "@{u}..HEAD"])
-    if diff_res.returncode != 0:
+    return [ln.strip() for ln in rev_res.stdout.splitlines() if ln.strip()]
+
+
+def list_commit_changed_entries(repo: Path, sha: str) -> list[tuple[str, str]]:
+    """Return (status, repo-relative path) pairs for files touched in a single commit."""
+    res = run_git(repo, ["diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "-m", "-z", sha])
+    if res.returncode != 0 or not res.stdout:
         return []
-    return [ln.strip() for ln in diff_res.stdout.splitlines() if ln.strip()]
+    tokens = [t for t in res.stdout.split("\x00") if t != ""]
+    entries: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        if status and status[0] in ("R", "C"):
+            if i + 2 < len(tokens):
+                entries.append((status, tokens[i + 2]))
+            i += 3
+        else:
+            if i + 1 < len(tokens):
+                entries.append((status, tokens[i + 1]))
+            i += 2
+    return entries
+
+
+def list_unpushed_changed_rels(repo: Path) -> list[str]:
+    """Return repo-relative paths changed in unpushed commits (tracked upstream or new unpushed branch)."""
+    upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    if upstream_res.returncode == 0 and upstream_res.stdout.strip():
+        diff_res = run_git(repo, ["diff", "--name-only", "-z", "@{u}..HEAD"])
+        if diff_res.returncode != 0:
+            return []
+        return [p for p in diff_res.stdout.split("\x00") if p]
+
+    rels: list[str] = []
+    seen: set[str] = set()
+    for sha in list_unpushed_commits(repo):
+        for status, rel in list_commit_changed_entries(repo, sha):
+            if status.startswith("D"):
+                continue
+            if rel not in seen:
+                seen.add(rel)
+                rels.append(rel)
+    return rels
 
 
 def detect_changed_skills_with_code(repo: Path) -> list[str]:
-    """Return skill names whose scripts/ or tests/ changed in working tree or unpushed commits."""
-    status = run_git(repo, ["status", "--porcelain=v1", "-uall"])
-    rels: list[str] = []
-    for line in status.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        rel = line[3:].strip()
-        if " -> " in rel:
-            rel = rel.split(" -> ", 1)[1].strip()
-        rels.append(rel)
+    """Return skill names whose tested code, platform scripts, manifests, or structured configs changed."""
+    ok, entries = parse_porcelain_z(repo)
+    rels: list[str] = [rel for _, rel in entries] if ok else []
     rels.extend(list_unpushed_changed_rels(repo))
 
     touched: set[str] = set()
     for rel in rels:
         parts = Path(rel).parts
-        if len(parts) >= 3 and parts[0] == "skills" and parts[2] in {"scripts", "tests"}:
+        if len(parts) < 3 or parts[0] != "skills":
+            continue
+        if parts[2] in {"scripts", "tests", "platforms", "templates"} or parts[2] == "skill.manifest.json":
+            touched.add(parts[1])
+        elif parts[2] == "references" and Path(rel).suffix.lower() in {".json", ".yml", ".yaml"}:
             touched.add(parts[1])
     return sorted(touched)
 
 
 def detect_changed_root_tests(repo: Path) -> bool:
-    """Return True if setup.py or repo-root tests/ changed in working tree or unpushed commits."""
-    status = run_git(repo, ["status", "--porcelain=v1", "-uall"])
-    rels: list[str] = []
-    for line in status.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        rel = line[3:].strip()
-        if " -> " in rel:
-            rel = rel.split(" -> ", 1)[1].strip()
-        rels.append(rel)
+    """Return True if setup.py, rules/, or repo-root tests/ changed in working tree or unpushed commits."""
+    ok, entries = parse_porcelain_z(repo)
+    rels: list[str] = [rel for _, rel in entries] if ok else []
     rels.extend(list_unpushed_changed_rels(repo))
 
     for rel in rels:
         parts = Path(rel).parts
-        if rel == "setup.py" or (parts and parts[0] == "tests"):
+        if rel == "setup.py" or (parts and parts[0] in {"tests", "rules"}):
             return True
     return False
+
+
+def _combine_process_output(proc: subprocess.CompletedProcess[str]) -> list[str]:
+    parts = [p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip()]
+    return "\n".join(parts).splitlines()
 
 
 def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: bool = False) -> dict[str, Any]:
@@ -417,6 +516,20 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
     if skill_names is not None:
         targets = skill_names
     elif run_all:
+        if not skills_root.is_dir():
+            return {
+                "ok": False,
+                "targets": [],
+                "results": [
+                    {
+                        "skill": "repo-root",
+                        "runner": "lookup",
+                        "ok": False,
+                        "summary": f"skills directory not found: {skills_root}",
+                        "details": "",
+                    }
+                ],
+            }
         targets = sorted(
             p.name for p in skills_root.iterdir() if p.is_dir() and not p.name.startswith(".")
         )
@@ -447,7 +560,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
         )
         ok = proc.returncode == 0
         all_ok = all_ok and ok
-        tail = (proc.stderr or proc.stdout).strip().splitlines()
+        tail = _combine_process_output(proc)
         results.append(
             {
                 "skill": "repo-root",
@@ -461,6 +574,17 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
     for name in targets:
         sdir = skills_root / name
         if not sdir.is_dir():
+            if skill_names is not None:
+                all_ok = False
+                results.append(
+                    {
+                        "skill": name,
+                        "runner": "lookup",
+                        "ok": False,
+                        "summary": f"skill directory not found: skills/{name}",
+                        "details": "",
+                    }
+                )
             continue
 
         # 1. scripts/selftest.py
@@ -477,7 +601,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
             )
             ok = proc.returncode == 0
             all_ok = all_ok and ok
-            tail_lines = (proc.stderr or proc.stdout).strip().splitlines()
+            tail_lines = _combine_process_output(proc)
             results.append(
                 {
                     "skill": name,
@@ -502,7 +626,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
             )
             ok = proc.returncode == 0
             all_ok = all_ok and ok
-            tail = (proc.stderr or proc.stdout).strip().splitlines()
+            tail = _combine_process_output(proc)
             results.append(
                 {
                     "skill": name,
@@ -701,10 +825,14 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     agy_rule_status = "missing"
     if ANTIGRAVITY_RULE_FILE.is_symlink():
         try:
+            resolved_rule = ANTIGRAVITY_RULE_FILE.resolve(strict=True)
+            expected_rule = rule_src.resolve(strict=True)
             agy_rule_status = (
-                "ok" if ANTIGRAVITY_RULE_FILE.resolve() == rule_src.resolve() else "outdated"
+                "ok"
+                if normalize_path_for_compare(resolved_rule) == normalize_path_for_compare(expected_rule)
+                else "outdated"
             )
-        except OSError:
+        except (OSError, RuntimeError):
             agy_rule_status = "broken"
     elif ANTIGRAVITY_RULE_FILE.is_file():
         if rule_src.is_file() and ANTIGRAVITY_RULE_FILE.read_text(
@@ -762,6 +890,7 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     # Integrate setup.py --maintainer --verify --json if available
     setup_verify: dict[str, Any] | None = None
     setup_script = repo / "setup.py"
+    setup_reported_missing_secrets = False
     if setup_script.is_file():
         vproc = subprocess.run(
             [sys.executable, str(setup_script), "--maintainer", "--verify", "--json"],
@@ -775,9 +904,13 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             try:
                 setup_verify = json.loads(vproc.stdout)
                 for err in setup_verify.get("errors", []):
+                    if err in agy_legacy_errors:
+                        continue
                     if err not in issues and f"setup.py verify: {err}" not in issues:
                         issues.append(f"setup.py verify: {err}")
                 for warn in setup_verify.get("warnings", []):
+                    if "[secrets] sync-skills local config not found" in warn:
+                        setup_reported_missing_secrets = True
                     if warn not in notices:
                         notices.append(warn)
                 if vproc.returncode != 0 and not setup_verify.get("errors"):
@@ -795,10 +928,11 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
         t.strip() for t in local_env.get("CUSTOM_REDACT_TERMS", "").split(",") if len(t.strip()) >= 2
     ]
     if not DEFAULT_SECRETS_FILE.is_file():
-        notices.append(
-            f"Optional local secrets file not created yet: {DEFAULT_SECRETS_FILE} "
-            "(copy from templates/config.example.env to enable custom redaction terms)"
-        )
+        if not setup_reported_missing_secrets:
+            notices.append(
+                f"Optional local secrets file not created yet: {DEFAULT_SECRETS_FILE} "
+                "(copy from templates/config.example.env to enable custom redaction terms)"
+            )
     elif not custom_terms:
         notices.append(
             f"CUSTOM_REDACT_TERMS is empty in {DEFAULT_SECRETS_FILE} "
@@ -832,9 +966,9 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
         "issues": issues,
         "notices": notices,
         "fixCommand": (
-            f"python3 {repo / 'setup.py'} --maintainer"
+            f'python3 "{repo / "setup.py"}" --maintainer'
             if platform.system() != "Windows"
-            else f"python {repo / 'setup.py'} --maintainer"
+            else f'python "{repo / "setup.py"}" --maintainer'
         ),
     }
 
@@ -849,18 +983,14 @@ def get_status_info(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     remote_res = run_git(repo, ["remote", "get-url", "origin"])
     remote_url = remote_res.stdout.strip() if remote_res.returncode == 0 else ""
 
-    porcelain = run_git(repo, ["status", "--porcelain=v1", "-uall"])
+    ok_status, porcelain_entries = parse_porcelain_z(repo)
+    if not ok_status:
+        return {"ok": False, "error": f"Failed to read git status in {repo}"}
     staged: list[str] = []
     modified: list[str] = []
     untracked: list[str] = []
 
-    for line in porcelain.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        xy = line[:2]
-        rel = line[3:].strip()
-        if " -> " in rel:
-            rel = rel.split(" -> ", 1)[1].strip()
+    for xy, rel in porcelain_entries:
         if xy == "??":
             untracked.append(rel)
         else:
@@ -905,20 +1035,18 @@ def get_status_info(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
 
 def list_files_for_audit(repo: Path, scan_all: bool) -> list[Path]:
     if scan_all:
-        res = run_git(repo, ["ls-files", "--cached", "--others", "--exclude-standard"])
-        rels = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        res = run_git(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        if res.returncode != 0:
+            raise RuntimeError(f"git ls-files failed in {repo}: {(res.stderr or '').strip()}")
+        rels = [p for p in res.stdout.split("\x00") if p]
     else:
-        status = run_git(repo, ["status", "--porcelain=v1", "-uall"])
+        ok, entries = parse_porcelain_z(repo)
+        if not ok:
+            raise RuntimeError(f"git status failed in {repo}")
         rels = []
-        for line in status.stdout.splitlines():
-            if len(line) < 4:
-                continue
-            xy = line[:2]
+        for xy, rel in entries:
             if "D" in xy and xy != "??":
                 continue
-            rel = line[3:].strip()
-            if " -> " in rel:
-                rel = rel.split(" -> ", 1)[1].strip()
             rels.append(rel)
         rels.extend(list_unpushed_changed_rels(repo))
     paths: list[Path] = []
@@ -1012,8 +1140,15 @@ def audit_skills_structure(repo: Path) -> list[str]:
                     f"[manifest] skills/{expected_name}: localSecretsTarget '{tgt}' must be an absolute or '~/' path OUTSIDE the Git repo"
                 )
             else:
+                if is_tilde_path(tgt_str):
+                    if tgt_str == "~":
+                        resolved_tgt = Path.home().resolve()
+                    else:
+                        resolved_tgt = (Path.home() / Path(tgt_str[2:].replace("\\", "/"))).resolve()
+                else:
+                    resolved_tgt = tgt_path.resolve()
                 try:
-                    tgt_path.expanduser().resolve().relative_to(repo.resolve())
+                    resolved_tgt.relative_to(repo.resolve())
                     errors.append(
                         f"[manifest] skills/{expected_name}: localSecretsTarget '{tgt}' must live OUTSIDE the Git repo"
                     )
@@ -1086,9 +1221,8 @@ def check_portability_warnings(rel: str, text: str) -> list[str]:
         return warnings
     skill_name = parts[1]
 
-    # 1. Shared SKILL.md (not inside agents/<agent>/) should avoid single-agent-only tool/path hardcoding
-    # Exempt sync-skills itself (which explicitly documents both Antigravity and Codex setup paths)
-    # and skills that intentionally maintain separate agents/<agent>/SKILL.md overrides.
+    # 1. Shared SKILL.md (not inside agents/<agent>/) should avoid single-agent-only tool/path hardcoding.
+    # Exempt sync-skills itself (which explicitly documents both Antigravity and Codex setup paths).
     if parts[2] == "SKILL.md" and skill_name != "sync-skills":
         for line_no, line in enumerate(text.splitlines(), start=1):
             if "audit:ignore" in line:
@@ -1121,13 +1255,130 @@ def check_portability_warnings(rel: str, text: str) -> list[str]:
     return warnings
 
 
+def scan_text_for_privacy(
+    display_loc: str,
+    text: str,
+    allowed_emails: set[str],
+    custom_terms: list[str],
+) -> list[str]:
+    """Scan decoded text lines for secrets, hardcoded local paths, personal emails, real ASINs, and custom terms."""
+    errors: list[str] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if "audit:ignore" in line:
+            continue
+
+        for label, pat in SECRET_PATTERNS:
+            if pat.search(line):
+                errors.append(f"[secret] {display_loc}:{line_no}: matched {label}")
+
+        for m in MAC_USER_PATH_RE.finditer(line):
+            user = m.group(1).lower()
+            if user not in PLACEHOLDER_USERS:
+                errors.append(
+                    f"[local-path] {display_loc}:{line_no}: hardcoded macOS user path (/Users/{m.group(1)}/)"
+                )
+
+        for m in LINUX_USER_PATH_RE.finditer(line):
+            user = m.group(1).lower()
+            if user not in PLACEHOLDER_USERS:
+                errors.append(
+                    f"[local-path] {display_loc}:{line_no}: hardcoded Linux user path (/home/{m.group(1)}/)"
+                )
+
+        for m in WIN_USER_PATH_RE.finditer(line):
+            user = m.group(1).lower()
+            if user not in PLACEHOLDER_USERS:
+                errors.append(
+                    f"[local-path] {display_loc}:{line_no}: hardcoded Windows user path (Users\\{m.group(1)})"
+                )
+
+        for m in EMAIL_RE.finditer(line):
+            email = m.group(0).lower()
+            domain = m.group(1).lower()
+            if email.startswith("git@"):
+                continue
+            if domain not in SAFE_EMAIL_DOMAINS and email not in allowed_emails:
+                errors.append(f"[email] {display_loc}:{line_no}: possible personal email detected")
+
+        for m in ASIN_RE.finditer(line):
+            asin = m.group(1)
+            if not is_synthetic_asin(asin):
+                errors.append(
+                    f"[business-data] {display_loc}:{line_no}: possible real Amazon ASIN detected (use synthetic placeholder like B0EXAMPLE1)"
+                )
+
+        lower_line = line.lower()
+        for term in custom_terms:
+            if term.lower() in lower_line:
+                errors.append(
+                    f"[custom-redact] {display_loc}:{line_no}: matched a custom redacted term from local config"
+                )
+    return errors
+
+
+def audit_unpushed_commit_history(
+    repo: Path,
+    allowed_emails: set[str],
+    custom_terms: list[str],
+    scanned_blobs: set[tuple[str, bytes]],
+) -> list[str]:
+    """Scan blobs introduced in unpushed commits that differ from or were deleted in the working tree."""
+    errors: list[str] = []
+    for sha in list_unpushed_commits(repo):
+        short_sha = sha[:7]
+        for status, rel in list_commit_changed_entries(repo, sha):
+            if status.startswith("D"):
+                continue
+            rel_posix = Path(rel).as_posix()
+            if not check_filename_allowed(rel_posix):
+                if (rel_posix, b"__forbidden__") not in scanned_blobs:
+                    errors.append(
+                        f"[forbidden-file] commit {short_sha} {rel_posix}: file pattern is blocked for public repo (rewrite unpushed history)"
+                    )
+                continue
+            blob_res = run_git_bytes(repo, ["show", f"{sha}:{rel_posix}"])
+            if blob_res.returncode != 0:
+                continue
+            raw = blob_res.stdout
+            digest = hashlib.sha256(raw).digest()
+            if (rel_posix, digest) in scanned_blobs:
+                continue
+            scanned_blobs.add((rel_posix, digest))
+            text = decode_text_bytes(raw)
+            if text is None:
+                continue
+            errors.extend(
+                scan_text_for_privacy(f"commit {short_sha} {rel_posix}", text, allowed_emails, custom_terms)
+            )
+    return errors
+
+
 def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> dict[str, Any]:
+    if not (repo / ".git").exists():
+        return {
+            "ok": False,
+            "scannedFiles": 0,
+            "scope": "all" if scan_all else "changed",
+            "errors": [f"[repo] Not a git repository: {repo}"],
+            "warnings": [],
+        }
+
     errors: list[str] = []
     warnings: list[str] = []
 
     errors.extend(audit_skills_structure(repo))
 
-    files = list_files_for_audit(repo, scan_all=scan_all)
+    try:
+        files = list_files_for_audit(repo, scan_all=scan_all)
+    except RuntimeError as exc:
+        return {
+            "ok": False,
+            "scannedFiles": 0,
+            "scope": "all" if scan_all else "changed",
+            "errors": [f"[repo] {exc}"],
+            "warnings": [],
+        }
+
     if not scan_all:
         warnings.extend(check_cross_agent_override_drift(repo, files))
     allowed_emails = {
@@ -1139,64 +1390,28 @@ def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> 
         if len(t.strip()) >= 2
     ]
 
+    scanned_blobs: set[tuple[str, bytes]] = set()
     for file_path in files:
         rel = file_path.relative_to(repo).as_posix()
         if not check_filename_allowed(rel):
+            scanned_blobs.add((rel, b"__forbidden__"))
             errors.append(f"[forbidden-file] {rel}: file pattern is blocked for public repo")
             continue
 
         raw = file_path.read_bytes()
-        if is_binary_bytes(raw):
+        scanned_blobs.add((rel, hashlib.sha256(raw).digest()))
+        text = decode_text_bytes(raw)
+        if text is None:
             continue
 
-        if b"\r\n" in raw and file_path.suffix.lower() not in CRLF_ALLOWED_SUFFIXES:
+        if (b"\r\n" in raw or "\r\n" in text) and file_path.suffix.lower() not in CRLF_ALLOWED_SUFFIXES:
             warnings.append(f"[line-ending] {rel}: contains CRLF (expected LF)")
 
-        text = raw.decode("utf-8", errors="replace")
         warnings.extend(check_portability_warnings(rel, text))
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            if "audit:ignore" in line:
-                continue
+        errors.extend(scan_text_for_privacy(rel, text, allowed_emails, custom_terms))
 
-            for label, pat in SECRET_PATTERNS:
-                if pat.search(line):
-                    errors.append(f"[secret] {rel}:{line_no}: matched {label}")
-
-            for m in MAC_USER_PATH_RE.finditer(line):
-                user = m.group(1).lower()
-                if user not in PLACEHOLDER_USERS and not user.startswith("<"):
-                    errors.append(
-                        f"[local-path] {rel}:{line_no}: hardcoded macOS user path (/Users/{m.group(1)}/)"
-                    )
-
-            for m in WIN_USER_PATH_RE.finditer(line):
-                user = m.group(1).lower()
-                if user not in PLACEHOLDER_USERS and not user.startswith("<"):
-                    errors.append(
-                        f"[local-path] {rel}:{line_no}: hardcoded Windows user path (Users\\{m.group(1)})"
-                    )
-
-            for m in EMAIL_RE.finditer(line):
-                email = m.group(0).lower()
-                domain = m.group(1).lower()
-                if email.startswith("git@"):
-                    continue
-                if domain not in SAFE_EMAIL_DOMAINS and email not in allowed_emails:
-                    errors.append(f"[email] {rel}:{line_no}: possible personal email detected")
-
-            for m in ASIN_RE.finditer(line):
-                asin = m.group(1)
-                if not is_synthetic_asin(asin):
-                    errors.append(
-                        f"[business-data] {rel}:{line_no}: possible real Amazon ASIN detected (use synthetic placeholder like B0EXAMPLE1)"
-                    )
-
-            lower_line = line.lower()
-            for term in custom_terms:
-                if term.lower() in lower_line:
-                    errors.append(
-                        f"[custom-redact] {rel}:{line_no}: matched a custom redacted term from local config"
-                    )
+    if not scan_all:
+        errors.extend(audit_unpushed_commit_history(repo, allowed_emails, custom_terms, scanned_blobs))
 
     return {
         "ok": len(errors) == 0,
@@ -1399,6 +1614,10 @@ def cmd_commit_push(
     repo: Path, local_env: dict[str, str], message: str, no_push: bool, skip_tests: bool
 ) -> int:
     audit_res = run_audit(repo, local_env, scan_all=False)
+    if audit_res["warnings"]:
+        print(f"Pre-commit audit warnings ({len(audit_res['warnings'])}):")
+        for w in audit_res["warnings"]:
+            print(f"  WARN  {w}")
     if not audit_res["ok"]:
         print("ERROR: Pre-commit audit failed. Aborting commit/push.", file=sys.stderr)
         for e in audit_res["errors"]:
@@ -1424,6 +1643,10 @@ def cmd_commit_push(
         print(f"ERROR: {status['error']}", file=sys.stderr)
         return 1
 
+    if status["branch"] == "HEAD":
+        print("ERROR: Repository is in detached HEAD state. Check out a branch before commit-push.", file=sys.stderr)
+        return 1
+
     if status["hasChanges"]:
         add_res = run_git(repo, ["add", "-A"])
         if add_res.returncode != 0:
@@ -1437,6 +1660,9 @@ def cmd_commit_push(
             print(commit_res.stderr, file=sys.stderr)
             return commit_res.returncode
     else:
+        if status["upstream"] != "(none)" and status["ahead"] == 0:
+            print("No local changes or unpushed commits to push.")
+            return 0
         print("No local file changes to commit.")
 
     if no_push:
@@ -1467,6 +1693,29 @@ def cmd_commit_push(
     return push_res.returncode
 
 
+def list_ci_watch_changed_files(repo: Path, sha: str, commit_ref: str | None) -> list[str]:
+    """Return files changed in the pushed commit range (covering multi-commit pushes when detectable)."""
+    if commit_ref is None:
+        upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        upstream = upstream_res.stdout.strip() if upstream_res.returncode == 0 else ""
+        if upstream:
+            prev_res = run_git(repo, ["rev-parse", "--verify", "-q", f"{upstream}@{{1}}"])
+            prev_sha = prev_res.stdout.strip() if prev_res.returncode == 0 else ""
+            if prev_sha and prev_sha != sha:
+                anc = run_git(repo, ["merge-base", "--is-ancestor", prev_sha, sha])
+                if anc.returncode == 0:
+                    range_res = run_git(repo, ["diff", "--name-only", "-z", f"{prev_sha}..{sha}"])
+                    if range_res.returncode == 0 and range_res.stdout:
+                        return [p for p in range_res.stdout.split("\x00") if p]
+
+    changed_res = run_git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-m", "-z", sha])
+    if changed_res.returncode != 0 or not changed_res.stdout:
+        return []
+    if "\x00" in changed_res.stdout:
+        return [p for p in changed_res.stdout.split("\x00") if p]
+    return [ln.strip() for ln in changed_res.stdout.splitlines() if ln.strip()]
+
+
 def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool) -> int:
     """Watch GitHub Actions cross-platform CI for the latest commit and return failed logs on failure."""
     sha_res = run_git(repo, ["rev-parse", commit_ref or "HEAD"])
@@ -1480,8 +1729,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
     actions_url = remote_to_actions_url(remote_url)
 
     # Skip CI wait when only docs (.md) changed unless --force is given
-    changed_res = run_git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha])
-    changed_files = [ln.strip() for ln in changed_res.stdout.splitlines() if ln.strip()]
+    changed_files = list_ci_watch_changed_files(repo, sha, commit_ref)
     if not force and changed_files and not files_need_ci_watch(changed_files):
         payload = {
             "status": "skipped_docs_only",
@@ -1719,7 +1967,12 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         for j in jobs:
-            mark = "PASS" if j["conclusion"] == "success" else "FAIL"
+            if j["conclusion"] == "success":
+                mark = "PASS"
+            elif j["conclusion"] in ("skipped", "neutral"):
+                mark = "SKIP"
+            else:
+                mark = "FAIL"
             print(f"  {mark}  {j['name']} ({j['conclusion'] or j['status']})")
         if ok:
             print(f"CI PASSED on all platforms ({payload['url']}).")
