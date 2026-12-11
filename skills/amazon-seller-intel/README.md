@@ -8,6 +8,7 @@
 ## 核心能力
 
 - **全站点支持**：自动识别全球亚马逊站点（US / CA / MX / UK / DE / FR / IT / ES / NL / SE / PL / BE / JP / AU / SG / AE / SA / IN / BR 等），映射标准 `marketplaceID` 与本土参考邮编。
+- **高命中率路由与省 Token 预算**：内置高命中率站点优先级表（企查查精确门牌 / `trademarkia`·`justia`·`uspto.report` 搜索 / `wildberries`·`coupang` 品牌中转 / `oag.ca.gov`）、字段级紧凑 DOM 提取（砍掉 70% 导航页脚噪声）、企查查未登录节流与早停预算（单店 `≤2` 浏览器 + `≤4` 搜索）。
 - **防风控取数流程**：浏览器层复用 `web-access` 路由，优先通过卖家主页点击进入店铺商品页，降低人机验证触发概率；遇 `I am human` / CAPTCHA 严禁绕过，如实报告已取范围；单轮取数完毕自动关闭新建标签页。
 - **确定性体量估算**：通过 `scripts/seller_intel_helper.py` 按站点留评率区间估算年/月单量、GMV 区间与卖家分层，避免拍脑袋。
 - **任意有限线索入口与两档路由（由店查企 + 由企查店）**：

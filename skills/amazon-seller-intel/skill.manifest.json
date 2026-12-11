@@ -1,6 +1,6 @@
 {
   "name": "amazon-seller-intel",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Snowball OSINT skill for cross-border e-commerce sellers & companies: starting from any limited clue (Amazon URL/ID, company name, brand, ASIN, or credit code), recursively uncovers corporate entities, historical addresses, trademarks, multi-platform storefronts (Amazon, AliExpress, Wildberries, Coupang, Walmart, eBay, SHEIN, DTC), business model/traits, IP risk, and 1688 sourcing keywords.",
   "agents": [
     "antigravity",

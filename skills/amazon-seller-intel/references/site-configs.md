@@ -26,28 +26,39 @@ All entries below are mirrored in `scripts/seller_intel_helper.py`:
 | `IN` | `www.amazon.in` | `A21TJRUUN4KGV` | INR | `110001` | 0.5% – 1.2% |
 | `BR` | `www.amazon.com.br` | `A2Q3Y263D00KWC` | BRL | `01310-100` | 0.5% – 1.2% |
 
-## 2. Lightweight Single-Line DOM Extractors
+## 2. Compact Field-Level DOM Extractors (Token-Lean)
 
-When using a browser tool with single-line `eval`, avoid dumping full HTML. Use concise extractors:
+Never dump raw `document.body.innerText.slice(0, 6000)` full of navbars, category dropdowns, and footers. Use these compact single-line extractors (~70% fewer tokens, zero truncation of first results):
 
-**Seller Profile Page (`/sp?seller=...`):**
+**Amazon Seller Profile Page (`/sp?seller=...`):**
 ```js
-() => ({ deliverTo: document.querySelector('#glow-ingress-line2')?.innerText?.trim() || '', storefrontLink: document.querySelector('a[href*="me="]')?.href || '', text: (document.body ? document.body.innerText : '').slice(0, 6000) })
+() => { const txt = document.body ? document.body.innerText : ''; const pick = (re) => (txt.match(re) || [''])[0].trim(); const fb = Array.from(document.querySelectorAll('#feedback-content .a-row, [id*="feedback"] .a-section')).map(e => e.innerText.replace(/\s+/g, ' ').trim()).filter(s => /out of 5 stars.*By /i.test(s)).slice(0, 5); return { deliverTo: document.querySelector('#glow-ingress-line2')?.innerText?.trim() || '', storefront: document.querySelector('#seller-name, h1')?.innerText?.trim() || '', ratingSummary: pick(/[\d.]+\s*out of 5 stars[\s\S]{0,120}/i), businessBlock: pick(/Detailed Seller Information[\s\S]{0,450}/i), storefrontLink: document.querySelector('a[href*="me="]')?.href || '', latestFeedbacks: fb }; }
 ```
 
-**Storefront Products Page (`/s?me=...`) — includes monthly-sales badge:**
+**Amazon Storefront Products Page (`/s?me=...`) — includes monthly-sales badge:**
 ```js
-() => { const results = Array.from(document.querySelectorAll('[data-component-type="s-search-result"]')).slice(0, 30).map(el => { const txt = el.innerText || ''; const badge = (txt.match(/[\d,.]+K?\+?\s*(?:bought in past month|Mal im letzten Monat gekauft|achet[ée]s? au cours du mois dernier|过去一个月内有.*购买)/i) || [''])[0]; return { asin: el.getAttribute('data-asin'), title: el.querySelector('h2')?.innerText?.trim() || '', price: el.querySelector('.a-price .a-offscreen')?.innerText?.trim() || '', rating: el.querySelector('.a-icon-alt')?.innerText?.trim() || '', reviews: el.querySelector('a[href*="customerReviews"] span')?.innerText?.trim() || '', boughtInPastMonth: badge }; }); const countText = document.querySelector('[data-component-type="s-result-info-bar"]')?.innerText?.trim() || ''; const bodyHead = (document.body ? document.body.innerText : '').slice(0, 1200); return { deliverTo: document.querySelector('#glow-ingress-line2')?.innerText?.trim() || '', countText, totalFound: results.length, results, isHumanCheck: /I am human|Check the box|Enter the characters you see/i.test(bodyHead) }; }
+() => { const results = Array.from(document.querySelectorAll('[data-component-type="s-search-result"]')).slice(0, 24).map(el => { const txt = el.innerText || ''; const badge = (txt.match(/[\d,.]+K?\+?\s*(?:bought in past month|Mal im letzten Monat gekauft|achet[ée]s? au cours du mois dernier|过去一个月内有.*购买)/i) || [''])[0]; return { asin: el.getAttribute('data-asin'), title: el.querySelector('h2')?.innerText?.trim() || '', price: el.querySelector('.a-price .a-offscreen')?.innerText?.trim() || '', rating: el.querySelector('.a-icon-alt')?.innerText?.trim() || '', reviews: el.querySelector('a[href*="customerReviews"] span')?.innerText?.trim() || '', boughtInPastMonth: badge }; }); const countText = document.querySelector('[data-component-type="s-result-info-bar"]')?.innerText?.trim() || ''; const bodyHead = (document.body ? document.body.innerText : '').slice(0, 1200); return { deliverTo: document.querySelector('#glow-ingress-line2')?.innerText?.trim() || '', countText, totalFound: results.length, results, isHumanCheck: /I am human|Check the box|Enter the characters you see/i.test(bodyHead) }; }
 ```
 
-**Product Detail Page (`/dp/<ASIN>`) — extract Brand & `Sold by` Seller ID (for Reverse Mode):**
+**Amazon Product Detail Page (`/dp/<ASIN>`) — extract Brand & `Sold by` Seller ID (for Reverse Mode):**
 ```js
 () => { const sellerLink = document.querySelector('#sellerProfileTriggerId, a[href*="/sp?seller="], a[href*="seller="]'); const brand = document.querySelector('#bylineInfo')?.innerText?.trim() || ''; return { brand, sellerName: sellerLink?.innerText?.trim() || '', sellerHref: sellerLink?.href || '' }; }
+```
+
+**Qichacha Search Results Page (`qcc.com/web/search?key=...`) — never truncates #1 result:**
+```js
+() => { const txt = document.body ? document.body.innerText : ''; if (/扫码登录|短信\/密码登录/.test(txt) && !txt.includes('为您找到')) return { loginWall: true }; const idx = txt.indexOf('为您找到'); const firms = Array.from(document.querySelectorAll('a[href*="/firm/"]')).slice(0, 8).map(a => ({ name: a.innerText.trim(), href: a.href })); return { loginWall: false, summary: idx >= 0 ? txt.slice(idx, idx + 2200) : txt.slice(0, 1200), firms }; }
+```
+
+**Qichacha Firm Detail Page (`qcc.com/firm/...`) — core entity fields only:**
+```js
+() => { const txt = document.body ? document.body.innerText : ''; const pick = (re) => (txt.match(re) || [''])[0].trim(); return { title: document.title, header: pick(/统一社会信用代码[\s\S]{0,450}/), counts: { recruit: pick(/招聘\s*\n?\s*\d+/), trademark: pick(/商标信息\s*\n?\s*\d+/), patent: pick(/专利信息\s*\n?\s*\d+/), invest: pick(/对外投资\s*\n?\s*\d+/) }, info: pick(/工商信息[\s\S]{0,1400}/), shareholders: pick(/股东信息[\s\S]{0,600}/) }; }
 ```
 
 ## 3. Anti-Bot & Navigation Hygiene
 
 - Always open `profile_url` first, then click the visible storefront link (`Visit the ... storefront` or localized equivalent like `Schaufenster besuchen` / `ストアフロントにアクセス`) instead of firing rapid direct reloads on `/s?me=...`.
+- **Never `reload` directly on `/s?me=...` after changing zip code** (high chance of triggering `/checkpoint/continue`). If you switch zip code, return to `profile_url` and click the storefront link cleanly.
 - If `Deliver to` already matches the target country (e.g., `New York 10001` on `amazon.com`), do **not** touch the location modal.
 - If `isHumanCheck` is `true` or URL redirects to `/checkpoint/continue`, **stop immediately**—do not click checkboxes or solve challenges. Close the tab and report the already-captured scope cleanly.
 - Always close any tab opened by this skill before replying.

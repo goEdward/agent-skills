@@ -1,6 +1,19 @@
 # Multi-Hop Entity, Brand & Recruitment Penetration Playbook
 
-Use this recursive chain when an Amazon seller's storefront only exposes a Pinyin company name and address, or when a newly registered micro-entity unexpectedly runs hundreds of SKUs.
+Use this recursive chain when an Amazon seller's storefront only exposes a Pinyin company name and address, or when starting from a limited company/brand clue.
+
+## 0. High-Yield Source Priority Table (Minimize Wasted Searches & Tokens)
+
+Always pick the highest-hit-rate source first instead of shotgunning generic searches:
+
+| Target Data | First-Choice Source | What to Avoid (Saves Tokens & Rounds) |
+| :--- | :--- | :--- |
+| **Crack Rare-Character CN Name from Pinyin** | Browser `qcc.com` search by **exact room/building address** (1-shot hit) | Do NOT guess 10+ homophone combinations via `search_web`; avoid `aiqicha.baidu.com` (anti-devtools redirect to `about:blank`). |
+| **Routine CN Corporate Summary** | `search_web` (`"<公司名>" site:qcc.com OR site:tianyancha.com`) | Save unlogged `qcc.com` browser quota (~5–6 pages before login wall) for exact-address lookups and core firm detail pages. |
+| **US Trademarks & Brand Owners** | `search_web` (`site:trademarkia.com` / `site:justia.com` / `site:uspto.report`) | Do NOT open `trademarks.justia.com` directly in browser (almost always hits Cloudflare verification). |
+| **SME Overseas Footprint & Brand Pivots** | `search_web` on `site:wildberries.ru` + `site:coupang.com` (often exposes credit code, English name, old address & brand tags) | Do NOT burn turns hammering `site:amazon.com/sp` alone (most US `/sp` pages are unindexed). |
+| **Established / Large Seller Hidden Links** | `search_web` on `site:oag.ca.gov` (CA Prop 65) + `site:uspto.report` full-company trademarks | Skip for brand-new micro-sellers to save tokens. |
+| **Recruitment / Team Size Check** | Check Qichacha firm page `招聘` count first; if `0`, stop | Do NOT run multiple BOSS Zhipin browser lookups on `招聘 = 0` shell companies (triggers `about:blank` rate-limit). |
 
 ## 1. The 4-Hop Recursive Chain
 

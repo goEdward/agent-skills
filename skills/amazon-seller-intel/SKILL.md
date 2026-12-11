@@ -18,6 +18,11 @@ metadata:
 4. **Deterministic Parsing & Volume Math**: Always use `scripts/seller_intel_helper.py` to normalize Amazon URLs/Seller IDs across marketplaces and compute estimated annual/monthly order ranges and seller tier—do not eyeball math.
 5. **Always Include 1688 Reverse-Sourcing Guidance**: Unless the user explicitly opts out, every report MUST classify the supply-chain model (stock public mold / bundled public mold / light custom sampling / private mold) and provide de-marketed **1688 reverse-search keywords** following `references/seller-rubric.md`.
 6. **Fact vs. Inference & Shared-Label Caution**: Clearly separate verified facts, inferences, and unverified public boundaries (e.g., anonymous Shopify DTC or unindexed Amazon `/sp` pages). When a brand tag discovered on AliExpress/Wildberries/DHgate is a **shared white-label**, warn explicitly that not all listings under that tag necessarily belong exclusively to the target company. Attach inline source links (`[站点·极短主题](url)`).
+7. **Token & Search Efficiency Budget (Stop-Budget & High-Yield Routing)**:
+   - Always follow the **High-Yield Source Priority Table** in `references/multi-hop-intel.md` and use the **compact field-level JS extractors** in `references/site-configs.md` (never dump raw 6,000-char page text full of navbars/footers).
+   - **Default Tool Budgets**: Track A (Lightweight Single Store) targets **≤ 2 browser calls + ≤ 4 `search_web` calls**; Track B (Snowball Deep Dive) targets **≤ 5 browser calls + ≤ 8 `search_web` calls**. If the budget is reached, deliver verified findings first and ask whether to dig deeper.
+   - **Qichacha Quota Conservation**: Run `search_web` first for routine corporate summaries; reserve unlogged Qichacha browser lookups for high-value tasks (exact-room lookup to crack rare-character Pinyin, key entity shareholder/recruitment check, and same-building neighbor scan).
+   - **Skip Redundant Hops**: If Qichacha shows `招聘 = 0`, skip BOSS Zhipin browser lookups. If any site hits a challenge/login wall/blank redirect, pivot immediately without retrying the same path.
 
 ## Workflow & Two-Tier Routing
 
