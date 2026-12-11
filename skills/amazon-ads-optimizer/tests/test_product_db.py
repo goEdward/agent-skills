@@ -156,6 +156,18 @@ class ProductDatabaseTests(unittest.TestCase):
             )
             self.assertFalse(db_path.with_suffix(".json.tmp").exists())
 
+    def test_load_db_accepts_utf8_bom_and_rejects_alpha_only_asin(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "products.json"
+            db_path.write_text(
+                json.dumps({"products": [{"key": "bom-item", "asin": "B012345678"}]}),
+                encoding="utf-8-sig",
+            )
+            data = PRODUCT_DB.load_db(db_path)
+            self.assertEqual([item["key"] for item in data["products"]], ["bom-item"])
+            with self.assertRaises(SystemExit):
+                PRODUCT_DB.cmd_upsert(upsert_args(db_path, key="bad", asin="TOOTHBRUSH"))
+
     def test_ambiguous_identifier_collision_stops(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "products.json"

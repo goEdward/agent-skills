@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import tempfile
+import zlib
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -2058,11 +2059,11 @@ def load_table(path: Path, marketplace: Any = None) -> list[dict[str, Any]]:
             for ws in workbook.worksheets:
                 try:
                     ws.reset_dimensions()
-                except Exception:
+                except AttributeError:
                     pass
                 rows = [tuple(row) for row in ws.iter_rows(values_only=True)]
                 raw_sheets.append((ws.title, rows))
-        except (BadZipFile, InvalidFileException, ParseError, OSError, ValueError, KeyError, EOFError) as exc:
+        except (BadZipFile, InvalidFileException, ParseError, OSError, ValueError, KeyError, EOFError, zlib.error) as exc:
             raise ActionRequired(
                 "fix_input_file",
                 f"报表文件不是有效或完整的Excel工作簿，请重新导出：{path}",
@@ -2161,7 +2162,7 @@ def load_product_db(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ActionRequired(
             "fix_product_database",
@@ -2197,7 +2198,7 @@ def load_product_db(path: Path) -> list[dict[str, Any]]:
                 f"产品数据库第{index + 1}条记录的item_highlights必须是字符串或字符串数组：{path}",
             )
         asin = clean_text(product.get("asin")).upper()
-        if asin and not re.fullmatch(r"[A-Z0-9]{10}", asin):
+        if asin and not is_asin_token(asin):
             raise ActionRequired(
                 "fix_product_database",
                 f"产品数据库第{index + 1}条记录的ASIN无效：{product.get('asin')!r}",
@@ -2247,8 +2248,11 @@ def text_tokens_from_identifier_columns(tables: list[dict[str, Any]]) -> str:
 
 
 def normalize_asin(value: Any) -> str:
-    match = re.search(r"(?i)\b[a-z0-9]{10}\b", clean_text(value))
-    return match.group(0).upper() if match else ""
+    for match in re.finditer(r"(?i)\b[a-z0-9]{10}\b", clean_text(value)):
+        token = match.group(0)
+        if re.search(r"\d", token):
+            return token.upper()
+    return ""
 
 
 def is_asin_token(value: Any) -> bool:
@@ -2299,7 +2303,13 @@ def extract_report_product_identifiers(tables: list[dict[str, Any]]) -> dict[str
                     if header.startswith("__"):
                         kind = "skip"
                     elif "asin" in header:
-                        kind = "asin"
+                        if any(
+                            token in header
+                            for token in ("purchased", "target", "competitor", "matched", "投放", "竞品", "购买")
+                        ):
+                            kind = "skip"
+                        else:
+                            kind = "asin"
                     elif "fnsku" in header:
                         kind = "skip"
                     elif any(token in header for token in ["sku", "msku", "商品编码"]):
@@ -2313,7 +2323,11 @@ def extract_report_product_identifiers(tables: list[dict[str, Any]]) -> dict[str
                 if not cleaned_value:
                     continue
                 if kind == "asin":
-                    found = {match.upper() for match in re.findall(r"(?i)\b[a-z0-9]{10}\b", cleaned_value)}
+                    found = {
+                        match.upper()
+                        for match in re.findall(r"(?i)\b[a-z0-9]{10}\b", cleaned_value)
+                        if is_asin_token(match)
+                    }
                     asins.update(found)
                     identifier_type = "asin"
                     normalized_values = sorted(found)

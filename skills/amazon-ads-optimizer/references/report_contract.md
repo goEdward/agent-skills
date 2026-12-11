@@ -1,6 +1,6 @@
 # Amazon Ads Report Contract
 
-Use this file for development or an explicitly requested full audit. During normal generation, read only the `Semantic finalization` section below; the remaining sections are audit references.
+Use this file for development, an explicitly requested full audit, or troubleshooting `review_invalid`. During normal generation, rely on `semantic_review_input.json` (`review_format_hint`) without reading this file.
 
 ## Sources of truth
 
@@ -69,7 +69,7 @@ Return the product confirmation line followed by exactly these sections:
 
 ## Semantic audit
 
-Audit only candidates exposed in `semantic_review`. Product facts may approve or remove a provisional negative, but may not change calculated metrics, ranking, budgets, bids, campaign groups, placement math, or unaffected draft rows. A scope conflict always preserves good scopes and blocks global negatives.
+Audit only candidates exposed in `semantic_review_input.json` (`actionable_candidates`, derived from `report_payload.json`'s `semantic_review`). Product facts may approve or remove a provisional negative, but may not change calculated metrics, ranking, budgets, bids, campaign groups, placement math, or unaffected draft rows. A scope conflict always preserves good scopes and blocks global negatives.
 
 ## Semantic finalization
 
@@ -80,7 +80,7 @@ Create a JSON object with the four required top-level fields and optional `bulk_
 ```json
 {
   "schema_version": 1,
-  "payload_fingerprint": "<copy semantic_review.payload_fingerprint>",
+  "payload_fingerprint": "<copy payload_fingerprint from semantic_review_input.json (or semantic_review.payload_fingerprint in report_payload.json)>",
   "review_json": "semantic_review.json",
   "verdicts": [
     {
@@ -122,4 +122,4 @@ The finalizer validates and renders all three artifacts before replacing `report
 
 ## Validation
 
-Before delivery, require automated contract tests to confirm the three headings, zero-order caps, placement fallback, group completeness, protected-term negative safety, semantic-review completeness, unchanged Section 1/2 content, and absence of internal display codes. If validation fails, do not publish the draft.
+During development or rule/script changes, run the automated contract test suite (`tests/`) to confirm the three headings, zero-order caps, placement fallback, group completeness, protected-term negative safety, semantic-review completeness, unchanged Section 1/2 content, and absence of internal display codes. During runtime report delivery, require `scripts/finalize_amazon_report.py` validation to succeed; if validation fails, do not publish the draft.

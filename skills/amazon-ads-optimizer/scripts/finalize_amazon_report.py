@@ -473,7 +473,7 @@ def finalize(output_dir: Path, review_path: Path) -> dict[str, Any]:
     draft_path = output_dir / "report_draft.md"
     full_path = output_dir / "report_full.md"
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
-    review = json.loads(review_path.read_text(encoding="utf-8"))
+    review = json.loads(review_path.read_text(encoding="utf-8-sig"))
     finalized, approved = validate_review(payload, review)
     payload_text = json.dumps(finalized, ensure_ascii=False, separators=(",", ":"))
     draft_text = RENDERER.render_report(finalized)

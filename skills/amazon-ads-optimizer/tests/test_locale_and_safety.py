@@ -537,6 +537,58 @@ class LocaleInputTests(unittest.TestCase):
         self.assertTrue(PREPARE.is_auto_product_targeting_term({"search_term": "A123456789"}))
         self.assertFalse(PREPARE.is_auto_product_targeting_term({"search_term": "toothbrush"}))
 
+    def test_plain_ten_letter_words_are_not_extracted_as_asins(self) -> None:
+        self.assertEqual(PREPARE.normalize_asin("toothbrush"), "")
+        self.assertEqual(PREPARE.normalize_asin("waterproof B012345678"), "B012345678")
+        owned = PREPARE.product_owned_asins({
+            "key": "brush",
+            "asin": "B012345678",
+            "aliases": ["toothbrush", "waterproof case", "B087654321"],
+        })
+        self.assertEqual(owned, {"B012345678", "B087654321"})
+        tables = PREPARE.rows_to_tables(
+            "Report",
+            [
+                ("Search Term", "Orders", "Spend", "Clicks", "ASIN"),
+                ("term", 1, 1, 1, "B012345678 standalone"),
+                ("term2", 0, 1, 1, "unavailable"),
+            ],
+            "US",
+        )
+        identifiers = PREPARE.extract_report_product_identifiers(tables)
+        self.assertEqual(identifiers["asins"], ["B012345678"])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "products.json"
+            db_path.write_text(
+                json.dumps({"products": [{"key": "bad", "asin": "TOOTHBRUSH"}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(PREPARE.ActionRequired) as raised:
+                PREPARE.load_product_db(db_path)
+            self.assertEqual(raised.exception.code, "fix_product_database")
+
+    def test_non_owned_asin_columns_are_ignored_for_product_identity(self) -> None:
+        tables = PREPARE.rows_to_tables(
+            "Report",
+            [
+                ("Search Term", "Orders", "Spend", "Clicks", "Advertised ASIN", "Purchased ASIN", "Target ASIN", "竞品ASIN", "投放ASIN"),
+                ("term", 1, 1, 1, "B012345678", "B087654321", "B076543210", "B000000001", "B000000002"),
+            ],
+            "US",
+        )
+        identifiers = PREPARE.extract_report_product_identifiers(tables)
+        self.assertEqual(identifiers["asins"], ["B012345678"])
+
+    def test_load_product_db_accepts_utf8_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "products.json"
+            db_path.write_text(
+                json.dumps({"products": [{"key": "bom-item", "asin": "B012345678"}]}),
+                encoding="utf-8-sig",
+            )
+            products = PREPARE.load_product_db(db_path)
+        self.assertEqual([item["key"] for item in products], ["bom-item"])
+
     def test_duplicate_product_database_is_rejected_on_load(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "products.json"
@@ -673,6 +725,18 @@ class ActionProtocolTests(unittest.TestCase):
             self.assertEqual(result["action_details"]["reason"], "BadZipFile")
             self.assertNotIn("Traceback", stdout.getvalue())
             self.assertEqual(list(output_dir.iterdir()), [])
+
+    def test_corrupt_xlsx_zlib_error_is_structured_action_required(self) -> None:
+        if PREPARE.load_workbook is None:
+            self.skipTest("openpyxl is required for the advertised Excel input path")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_path = Path(temp_dir) / "broken_stream.xlsx"
+            report_path.write_bytes(b"placeholder")
+            with patch.object(PREPARE, "load_workbook", side_effect=PREPARE.zlib.error("corrupt stream")):
+                with self.assertRaises(PREPARE.ActionRequired) as raised:
+                    PREPARE.load_table(report_path, "US")
+        self.assertEqual(raised.exception.code, "fix_input_file")
+        self.assertEqual(raised.exception.details["reason"], "error")
 
     def test_non_utf8_csv_is_structured_action_required_without_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

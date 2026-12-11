@@ -2976,7 +2976,7 @@ Read `{review_input_name}` first for the normal semantic-audit workflow (it cont
 13. After finalization, provide a local link to `{full_name}` for complete source evidence, original bids, placement rationale, effective bid ceilings, and stop rules. Do not copy those detailed columns back into the default response.
 14. On `review_invalid` or nonzero finalizer exit, stop delivery; do not bypass validation by editing reports. After success, verify `"status": "finalized"` from the finalizer stdout, read `{draft_name}` once, and deliver it verbatim.
 
-The structured review schema and finalization command are documented in `{review_input_name}` (`review_format_hint`) and the `Semantic finalization` section of `references/report_contract.md`. Do not read other audit-only contract sections, `{payload_name}`, `analysis_package.json`, or sidecar files unless `source_review_required=true` or the user explicitly requests a full audit. This is one rule system; fallback files contain audit detail, not different rules.
+The structured review schema and finalization command are documented in `{review_input_name}` (`review_format_hint`); consult the `Semantic finalization` section of `references/report_contract.md` only during development, full audit, or when troubleshooting `review_invalid`. Do not read `references/report_contract.md`, `{payload_name}`, `analysis_package.json`, or sidecar files during the normal workflow unless `source_review_required=true` or the user explicitly requests a full audit. This is one rule system; fallback files contain audit detail, not different rules.
 """
 
 

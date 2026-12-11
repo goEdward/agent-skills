@@ -61,7 +61,7 @@ def load_db(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {"products": []}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise SystemExit(f"Invalid product database {path}: expected valid JSON.") from exc
     validate_product_database(data, path)
@@ -195,7 +195,7 @@ def validate_product_database(data: Any, path: Path | None = None) -> None:
                 f"Invalid product database{location}: product {index + 1} item_highlights must be a string or string array."
             )
         asin = str(product.get("asin") or "").strip().upper()
-        if asin and not re.fullmatch(r"[A-Z0-9]{10}", asin):
+        if asin and not (re.fullmatch(r"[A-Z0-9]{10}", asin) and re.search(r"\d", asin)):
             raise SystemExit(
                 f"Invalid product database{location}: product {index + 1} has invalid ASIN {product.get('asin')!r}."
             )
@@ -259,8 +259,8 @@ def cmd_upsert(args: argparse.Namespace) -> int:
     data = load_db(args.db)
     products = data.setdefault("products", [])
     normalized_asin = args.asin.strip().upper() if args.asin else None
-    if normalized_asin and not re.fullmatch(r"[A-Z0-9]{10}", normalized_asin):
-        raise SystemExit(f"Invalid ASIN {args.asin!r}: expected exactly 10 letters or digits.")
+    if normalized_asin and not (re.fullmatch(r"[A-Z0-9]{10}", normalized_asin) and re.search(r"\d", normalized_asin)):
+        raise SystemExit(f"Invalid ASIN {args.asin!r}: expected 10 letters or digits including at least one digit.")
     normalized_sku = args.sku.strip() if args.sku else None
     normalized_marketplace = args.marketplace.strip().upper() if args.marketplace else None
     if normalized_marketplace and normalized_marketplace not in {"US", "DE"}:

@@ -32,15 +32,15 @@
           "target": "SKILL.md"
         },
         "rule-pair:SKILL.md<->references/report_contract.md": {
-          "auditedAt": "2026-12-03",
+          "auditedAt": "2026-12-11",
           "files": [
             "skills/amazon-ads-optimizer/SKILL.md",
             "skills/amazon-ads-optimizer/references/report_contract.md"
           ],
-          "hash": "354f58ee34d0",
+          "hash": "40caf546e312",
           "kind": "rule-pair",
           "lines": null,
-          "note": "Aligned streamlined semantic_review_input.json read order, bulk_verdicts schema, and stdout status verification across SKILL.md and report_contract.md",
+          "note": "Align report_contract.md and runtime prompt with semantic_review_input.json single-read flow, top-level payload_fingerprint, and dev vs runtime validation scope",
           "status": "fixed",
           "target": "SKILL.md<->references/report_contract.md"
         },
@@ -67,6 +67,18 @@
           "note": "Include zero-order clicks in compute_cvr_baseline denominator and add regression test",
           "status": "fixed",
           "target": "scripts/prepare_amazon_analysis.py:B4"
+        },
+        "script-block:scripts/prepare_amazon_analysis.py:B5": {
+          "auditedAt": "2026-12-11",
+          "files": [
+            "skills/amazon-ads-optimizer/scripts/prepare_amazon_analysis.py"
+          ],
+          "hash": "16815aa9abd9",
+          "kind": "script-block",
+          "lines": "1870-2369",
+          "note": "Require digit in ASIN matching, exclude non-owned ASIN headers, support UTF-8 BOM JSON, narrow reset_dimensions catch and handle zlib.error",
+          "status": "fixed",
+          "target": "scripts/prepare_amazon_analysis.py:B5"
         }
       }
     },
