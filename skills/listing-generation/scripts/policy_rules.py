@@ -89,10 +89,53 @@ DE_NON_COMMERCIAL_DISCLAIMER_RE = re.compile(
     re.IGNORECASE,
 )
 
+NEGATIVE_RISK_DISCLAIMER_RE = re.compile(
+    r"\b(?:"
+    # English negative capability disclaimers (exclude safety claims like non-toxic)
+    r"(?:not\s+|non[\s-])(?:"
+    r"water[\s-]?(?:proof|resistant)|leak[\s-]?proof|heat[\s-]?resistant|"
+    r"(?:flame|fire)[\s-]?resistant|scratch[\s-]?resistant|shatter[\s-]?proof|"
+    r"food[\s-]?(?:grade|safe|contact)|medical[\s-]?grade|"
+    r"child[\s-]?safe|pet[\s-]?safe|antibacterial|antimicrobial"
+    r")|"
+    r"not\s+(?:safe\s+for\s+(?:food|children|pets)|for\s+food\s+contact|"
+    r"suitable\s+for\s+allergy\s+sufferers)|"
+    # German negative capability disclaimers
+    r"nicht\s+(?:"
+    r"wasserdicht\w*|wasserabweisend\w*|auslaufsicher\w*|leckagefrei\w*|"
+    r"hitzebest(?:ä|a)ndig\w*|temperaturbest(?:ä|a)ndig\w*|"
+    r"flammhemmend\w*|feuerfest\w*|kratzfest\w*|bruchsicher\w*|"
+    r"lebensmittelecht\w*|lebensmittelgeeignet\w*|kindersicher\w*|"
+    r"tiersicher\w*|antibakteriell\w*|antimikrobiell\w*|"
+    r"allergikergeeignet\w*|für\s+allergiker\s+geeignet|"
+    r"für\s+(?:den\s+)?kontakt\s+mit\s+lebensmitteln"
+    r")"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+ZH_NEGATIVE_RISK_DISCLAIMER_RE = re.compile(
+    r"(?:不防水|非防水|不防漏|非防漏|不耐高温|不耐热|不耐温|"
+    r"非食品级|不是食品级|不可接触食品|不适用于食品接触|"
+    r"不防火|非防火|非阻燃|不阻燃|不抗菌|非抗菌|不抑菌|"
+    r"不适合过敏人群|非儿童安全|非宠物安全)"
+)
+
 
 def strip_non_commercial_disclaimer(text: str) -> str:
     """Remove German non-commercial disclaimers before marketing-claim scans."""
     return DE_NON_COMMERCIAL_DISCLAIMER_RE.sub("", text or "")
+
+
+def strip_negative_risk_disclaimers(text: str) -> str:
+    """Remove explicit negative capability caveats before high-risk claim scans."""
+    return NEGATIVE_RISK_DISCLAIMER_RE.sub("", text or "")
+
+
+def strip_zh_negative_risk_disclaimers(text: str) -> str:
+    """Remove explicit Chinese negative capability caveats before translation risk scans."""
+    return ZH_NEGATIVE_RISK_DISCLAIMER_RE.sub("", text or "")
 
 # These claims remain prohibited even when a seller asks to enable them.
 NONRECOVERABLE_PATTERNS = {
@@ -166,7 +209,10 @@ HIGH_RISK_TRANSLATION_PATTERNS = (
     ("抗菌声明", r"(?:抗菌|抑菌)"),
     ("防水或防漏声明", r"(?:防水|防漏|不漏水)"),
     ("防火声明", r"(?:阻燃|防火)"),
-    ("环保声明", r"(?:环保|可持续|可回收|可降解|碳中和)"),
+    (
+        "环保声明",
+        r"(?:环保|可持续(?!(?:使用|照明|工作|运行|运转|输出|供电|保温|保冷|加热|制冷|亮灯|发光|续航|喷雾|冲洗|提供|\s*\d))|可回收|可降解|碳中和)",
+    ),
     (
         "过滤等级",
         r"(?<![A-Za-z0-9])(?:true[\s-]+)?hepa(?![A-Za-z0-9])|"

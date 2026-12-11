@@ -872,10 +872,16 @@ class FinalValidationTests(unittest.TestCase):
         self.assertNotIn("KEYWORD_TARGET", {item.code for item in results if item.level == "FAIL"})
         self.assertIn("KEYWORD_BELOW_PREFERRED", {item.code for item in results if item.level == "WARN"})
 
-    def test_keyword_large_shortfall_still_fails(self):
+    def test_keyword_large_shortfall_warns_when_present_and_fails_when_omitted(self):
         data = valid_us_data()
         data["keywords"] = [{"phrase": "64 oz", "target": "3", "reported_used": 1}]
-        self.assertIn("KEYWORD_TARGET", failure_codes(data))
+        results = validate_final.validate(data)
+        self.assertNotIn("KEYWORD_TARGET", {item.code for item in results if item.level == "FAIL"})
+        self.assertIn("KEYWORD_BELOW_PREFERRED", {item.code for item in results if item.level == "WARN"})
+
+        omitted = valid_us_data()
+        omitted["keywords"] = [{"phrase": "blender jar", "target": "3", "reported_used": 0}]
+        self.assertIn("KEYWORD_TARGET", failure_codes(omitted))
 
     def test_user_priority_keyword_requires_a_bullet(self):
         data = valid_us_data()
@@ -3586,22 +3592,22 @@ class PipelineTests(unittest.TestCase):
     def test_partial_keyword_override_keeps_other_frequency_requirements(self):
         data = self.compact_input()
         data["competitor_bullets"] = [[
-            "Side handle for pouring", "Side handle on body", "Side handle grip",
-            "Copolyester body construction", "Copolyester body material",
-            "Copolyester body shell",
+            "Pour spout for control", "Pour spout on pitcher", "Pour spout lid",
+            "Blender jar construction", "Blender jar material",
+            "Blender jar shell",
         ]] * 3
-        data["keyword_candidates"] = ["side handle", "Copolyester body"]
+        data["keyword_candidates"] = ["pour spout", "Blender jar"]
         data["draft"]["keywords"] = [{
-            "phrase": "SIDE HANDLE", "source": "competitor", "target": "3",
+            "phrase": "POUR SPOUT", "source": "competitor", "target": "3",
             "override_reason": (
-                "Bullet 2 answers pouring control; repeating the handle in material, "
-                "package or care adds no new buyer information"
+                "Bullet 2 answers pouring control with the side handle; adding an "
+                "unverified pour spout phrase would invent a feature"
             ),
         }]
         result = pipeline.run(data)
         self.assertFalse(result["hard_pass"])
         self.assertTrue(any(
-            row["code"] == "KEYWORD_TARGET" and "Copolyester body" in row["message"]
+            row["code"] == "KEYWORD_TARGET" and "Blender jar" in row["message"]
             for row in result["validation"]
         ))
         self.assertTrue(any(
@@ -3610,10 +3616,10 @@ class PipelineTests(unittest.TestCase):
         ))
         self.assertNotIn("## Final Listing", pipeline.render_listing_markdown(result))
         data["draft"]["keywords"].append({
-            "phrase": "Copolyester body", "source": "competitor", "target": "3",
+            "phrase": "Blender jar", "source": "competitor", "target": "3",
             "override_reason": (
-                "Bullet 3 states the body material; repeating it in fit, "
-                "package or care would add no distinct buyer information"
+                "Listing consistently uses pitcher as the single product noun; "
+                "rotating to blender jar would add an alias stack"
             ),
         })
         result = pipeline.run(data)
@@ -3629,9 +3635,11 @@ class PipelineTests(unittest.TestCase):
             "64 oz capacity", "Holds 64 oz", "64 oz vessel",
             "Copolyester body construction", "Copolyester body material",
             "Copolyester body shell",
+            "Blender jar construction", "Blender jar material",
+            "Blender jar shell",
         ]] * 3
         data["keyword_candidates"] = [
-            "64 oz", "Copolyester body",
+            "64 oz", "Copolyester body", "Blender jar",
             {"term": "side handles", "variants": ["side handle"],
              "eligible_locations": ["Bullet 2"]},
         ]
@@ -3641,9 +3649,23 @@ class PipelineTests(unittest.TestCase):
         keywords = {item["phrase"].casefold(): item for item in result["final_payload"]["keywords"]}
         self.assertNotIn("target", keywords["64 oz"])
         self.assertEqual(keywords["copolyester body"]["target"], "3")
+        self.assertEqual(keywords["blender jar"]["target"], "3")
         self.assertNotIn("target", keywords["side handles"])
         self.assertEqual(keywords["side handles"]["reported_used"], 1)
         self.assertEqual(keywords["side handles"]["eligible_locations"], ["Bullet 2"])
+        self.assertTrue(any(
+            row["code"] == "KEYWORD_BELOW_PREFERRED" and "Copolyester body" in row["message"]
+            for row in result["validation"]
+        ))
+        self.assertTrue(any(
+            row["code"] == "KEYWORD_TARGET" and "Blender jar" in row["message"]
+            for row in result["validation"]
+        ))
+        data["keyword_candidates"] = [
+            "64 oz", "Copolyester body",
+            {"term": "side handles", "variants": ["side handle"],
+             "eligible_locations": ["Bullet 2"]},
+        ]
         data["priority_keywords"] = ["Copolyester body"]
         result = pipeline.run(data)
         self.assertTrue(result["hard_pass"])
@@ -4618,6 +4640,189 @@ class PlanBRegressionTests(unittest.TestCase):
                 self.assertEqual(mod.read_input(str(bom_path)), sample)
                 with patch.object(sys, "stdin", io.StringIO(bom_json)):
                     self.assertEqual(mod.read_input(None), sample)
+
+    def test_chinese_package_counts_allow_modifiers_without_crossing_conjunctions(self):
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("包含2个硅胶垫片", ["垫片"]),
+            [2],
+        )
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("包含2个硅胶垫片与1个不锈钢滤网", ["垫片", "滤网"]),
+            [2, 1],
+        )
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("包含2个杯体和杯盖", ["杯盖"]),
+            [],
+        )
+        self.assertEqual(
+            validate_final.chinese_counts_near_terms("包含2个杯体、杯盖", ["杯盖"]),
+            [],
+        )
+
+    def test_indefinite_article_in_usage_clause_does_not_conflict_with_multi_pack_count(self):
+        data = valid_us_data()
+        data["bullets"][3] = "SET CONTENTS: Includes 2 lids and pitcher"
+        data["bullets"][4] = "CARE: Hand wash a lid after use"
+        data["translations"]["bullets"][3] = "套装内容：包含2个杯盖和搅拌杯"
+        data["translations"]["bullets"][4] = "保养：使用后手洗杯盖"
+        data["claim_audit"][5].update(
+            phrase="Includes 2 lids and pitcher",
+            locations={"Bullet 4": "Includes 2 lids and pitcher"},
+            translation_locations={"Bullet 4": "套装内容：包含2个杯盖和搅拌杯"},
+        )
+        data["claim_audit"][6].update(
+            phrase="Hand wash a lid after use",
+            locations={"Bullet 5": "Hand wash a lid after use", "Description": "Hand wash"},
+            translation_locations={"Bullet 5": "保养：使用后手洗杯盖", "Description": "手洗"},
+        )
+        data["package_components"][0]["listing_matches"] = {"Title": "Blender Pitcher", "Bullet 4": "pitcher"}
+        data["package_components"][0]["translation_matches"] = {"Title": "搅拌杯", "Bullet 4": "搅拌杯"}
+        data["package_components"][1].update(
+            count=2,
+            listing_matches={"Bullet 4": "Includes 2 lids", "Bullet 5": "a lid"},
+            translation_matches={"Bullet 4": "包含2个杯盖", "Bullet 5": "杯盖"},
+        )
+        self.assertNotIn("PACKAGE_COUNT", failure_codes(data))
+
+        bad_disclosure = copy.deepcopy(data)
+        bad_disclosure["bullets"][3] = "SET CONTENTS: Package includes a lid and pitcher"
+        bad_disclosure["claim_audit"][5].update(
+            phrase="Package includes a lid and pitcher",
+            locations={"Bullet 4": "Package includes a lid and pitcher"},
+        )
+        bad_disclosure["package_components"][1]["listing_matches"]["Bullet 4"] = "Package includes a lid"
+        self.assertIn("PACKAGE_COUNT", failure_codes(bad_disclosure))
+
+    def test_priority_keyword_explicitly_scoped_to_title_passes_in_full_listing(self):
+        data = valid_us_data()
+        data["keywords"] = [{
+            "phrase": "Blender Pitcher",
+            "source": "user_priority",
+            "reported_used": 0,
+            "eligible_locations": ["Title"],
+        }]
+        self.assertNotIn("KEYWORD_PRIORITY", failure_codes(data))
+
+        unplanned = valid_us_data()
+        unplanned["keywords"] = [{
+            "phrase": "Blender Pitcher",
+            "source": "user_priority",
+            "reported_used": 0,
+        }]
+        self.assertIn("KEYWORD_PRIORITY", failure_codes(unplanned))
+
+    def test_numbers_and_units_handle_german_thousands_and_sentence_punctuation(self):
+        self.assertEqual(
+            validate_final.normalized_numbers("Fassungsvermögen 1.000 ml und 1.250,5 ml", "DE"),
+            ["1000", "1250.5"],
+        )
+        self.assertEqual(
+            validate_final.normalized_numbers("Fits 2020, 2021, and 2022.", "US"),
+            ["2020", "2021", "2022"],
+        )
+        de = valid_de_data()
+        de["bullets"][0] = "Fassungsvermögen: Behälter fasst 1.000 ml und 1.250,5 ml"
+        de["translations"]["bullets"][0] = "容量：容器容量 1000 ml 和 1250.5 ml"
+        de["claim_audit"][2].update(
+            phrase="Behälter fasst 1.000 ml und 1.250,5 ml",
+            locations={"Bullet 1": "Behälter fasst 1.000 ml und 1.250,5 ml"},
+            translation_locations={"Bullet 1": "容量：容器容量 1000 ml 和 1250.5 ml"},
+        )
+        de_codes = failure_codes(de)
+        self.assertNotIn("TRANSLATION_NUMBER", de_codes)
+        self.assertNotIn("TRANSLATION_UNIT", de_codes)
+
+    def test_translation_polarity_allows_item_no_and_idiomatic_negation(self):
+        data = valid_us_data()
+        data["bullets"][0] = "CHECK SIZE: Fits No. 4 cone coffee filter with non-stick rim"
+        data["translations"]["bullets"][0] = "检查尺寸：适配4号锥形咖啡滤纸，配防粘边缘"
+        data["claim_audit"][2].update(
+            phrase="Fits No. 4 cone coffee filter with non-stick rim",
+            locations={"Bullet 1": "Fits No. 4 cone coffee filter with non-stick rim"},
+            translation_locations={"Bullet 1": "检查尺寸：适配4号锥形咖啡滤纸，配防粘边缘"},
+        )
+        self.assertNotIn("TRANSLATION_POLARITY", failure_codes(data))
+
+        de = valid_de_data()
+        de["bullets"][1] = "Zwei Tassen: Doppelauslauf ohne Tropfen beim Einschenken"
+        de["translations"]["bullets"][1] = "同时两杯：双出水口倾倒防滴"
+        de["claim_audit"][3].update(
+            phrase="Doppelauslauf ohne Tropfen beim Einschenken",
+            locations={"Bullet 2": "Doppelauslauf ohne Tropfen beim Einschenken", "Description": "Zwei Ausläufe für Espresso"},
+            translation_locations={"Bullet 2": "同时两杯：双出水口倾倒防滴", "Description": "两个浓缩咖啡出水口"},
+        )
+        self.assertNotIn("TRANSLATION_POLARITY", failure_codes(de))
+
+    def test_negative_capability_caveats_and_zh_continuous_use_avoid_false_high_risk(self):
+        cons = consensus.resolve({
+            "mode": "target_anchored",
+            "attributes": [
+                {"field": "water_limit", "target": "Not waterproof"},
+                {"field": "de_water_limit", "target": "Nicht wasserdicht"},
+                {"field": "body", "target": "Copolyester body"},
+            ],
+        })
+        self.assertEqual(len(cons["group_b"]), 0)
+        self.assertEqual(len(cons["confirmed"]), 3)
+
+        review = claim_review.classify({
+            "marketplace": "US",
+            "claims": [
+                {"claim": "Not waterproof", "claim_zh": "不防水", "locations": ["Bullet 5"]},
+                {"claim": "Non-toxic material", "claim_zh": "无毒材料", "locations": ["Bullet 3"]},
+            ],
+        })
+        self.assertEqual([item["claim"] for item in review["a_claims"]], ["Not waterproof"])
+        self.assertEqual([item["claim"] for item in review["b_claims"]], ["Non-toxic material"])
+
+        data = valid_us_data()
+        data["bullets"][4] = "CARE: Hand wash the pitcher; unit is not waterproof"
+        data["translations"]["bullets"][4] = "保养：手洗搅拌杯；机身不防水，底座可持续供电"
+        data["claim_audit"][6].update(
+            phrase="Hand wash the pitcher; unit is not waterproof",
+            locations={"Bullet 5": "Hand wash the pitcher; unit is not waterproof", "Description": "Hand wash"},
+            translation_locations={"Bullet 5": data["translations"]["bullets"][4], "Description": "手洗"},
+        )
+        codes = failure_codes(data)
+        self.assertNotIn("RISK_CLAIM_CONFIRMATION", codes)
+        self.assertNotIn("TRANSLATION_RISK_CLAIM_CONFIRMATION", codes)
+
+        eco = valid_us_data()
+        eco["translations"]["bullets"][2] = "材料：可持续材料杯体"
+        eco["claim_audit"][4]["translation_locations"]["Bullet 3"] = "材料：可持续材料杯体"
+        self.assertIn("TRANSLATION_RISK_CLAIM_CONFIRMATION", failure_codes(eco))
+
+    def test_bullet_number_style_and_unit_spacing_ignore_decimals_fractions_and_wireless_bands(self):
+        data = valid_us_data()
+        data["bullets"][2] = "MATERIAL: Copolyester body with 1.5 mm wall, 1/2 inch rim, and 5G and 2.4G tag"
+        data["translations"]["bullets"][2] = "材料：共聚酯杯体，1.5 mm 壁厚，1/2 inch 边缘，支持 5G 与 2.4G 标签"
+        data["claim_audit"][4].update(
+            phrase="Copolyester body with 1.5 mm wall, 1/2 inch rim, and 5G and 2.4G tag",
+            locations={"Bullet 3": "Copolyester body with 1.5 mm wall, 1/2 inch rim, and 5G and 2.4G tag"},
+            translation_locations={"Bullet 3": data["translations"]["bullets"][2]},
+        )
+        warnings = {item.code for item in validate_final.validate(data) if item.level == "WARN"}
+        self.assertNotIn("BULLET_NUMBER_STYLE", warnings)
+        self.assertNotIn("BULLET_UNIT_SPACING", warnings)
+
+    def test_item_highlights_checks_prohibited_chars_and_title_duplication(self):
+        bad_char = valid_us_data()
+        bad_char["highlights"] = "Copolyester body, side handle!"
+        bad_char["claim_audit"][1].update(
+            phrase="Copolyester body, side handle!",
+            locations={"Product Highlights": "Copolyester body, side handle!"},
+        )
+        self.assertIn("HIGHLIGHTS_CHAR", failure_codes(bad_char))
+
+        dup = valid_us_data()
+        dup["highlights"] = "Kavora 64 oz blender pitcher"
+        dup["claim_audit"][1].update(
+            phrase="Kavora 64 oz blender pitcher",
+            locations={"Product Highlights": "Kavora 64 oz blender pitcher"},
+        )
+        results = validate_final.validate(dup)
+        self.assertNotIn("HIGHLIGHTS_DUPLICATE_TITLE", {item.code for item in results if item.level == "FAIL"})
+        self.assertIn("HIGHLIGHTS_DUPLICATE_TITLE", {item.code for item in results if item.level == "WARN"})
 
 
 if __name__ == "__main__":

@@ -45,7 +45,10 @@ For fit-dependent parts, assign the five buyer questions in this order:
 
 Give each Bullet one primary buyer question and normally two or three directly
 related supports. Package lists are the narrow multi-item exception. Bullet 5
-must not substantially repeat Bullet 1.
+must not substantially repeat Bullet 1. When input evidence supports a specific
+use case or buyer scenario, integrate it into the relevant functional Bullet
+rather than appending a catch-all chain of generic scenarios; never invent
+unsupported scenarios.
 
 Lock keyword choice before prose optimization. Improve naturalness by changing
 the sentence, clause order, or related field placement; do not silently replace
@@ -71,13 +74,13 @@ the preferred upper signal. Cap a multi-token phrase at three uses and a
 one-token term at six uses. A zero-frequency benchmark is informational, not a
 prohibition on natural factual wording.
 
-Treat the preferred competitor lower signal as flexible by one occurrence: a
-draft exactly one below it and still using the term at least once gets a WARN
-when another use would require an unrelated or repetitive sentence; a larger
-shortfall requires the existing per-keyword exception below or remains blocking.
-Record the affected field and naturalness reason.
-Never satisfy a missing count by appending a keyword to an unrelated buyer
-question.
+Treat the preferred competitor lower signal as a non-blocking review signal
+whenever a draft uses the term at least once: any shortfall below the competitor
+lower bound with at least one Bullet use emits a WARN rather than forcing
+unnatural repetition. Only an omitted term (zero Bullet uses) without a
+justified per-keyword exception remains blocking. Record the affected field and
+naturalness reason. Never satisfy a missing count by appending a keyword to an
+unrelated buyer question.
 
 For a justified frequency exception in `full_listing`, add only the affected
 term to `draft.keywords` using its `phrase`, the unchanged benchmark `target`,
@@ -92,13 +95,14 @@ the script checks its form, not its truth. Do not lower `target` to match the
 draft. User-required words and locations remain mandatory.
 
 Treat user priority keywords separately. Require at least one use across the
-five Bullets. Permit Item Highlights as the sole placement only under the room
-and relevance rule in the core reference. After the first valid placement, use
-the term as many additional times as distinct buyer questions naturally
-support; absence of another natural placement is not a failure. Title or
-Description alone does not satisfy the requirement. Preserve the exact phrase
-when grammar permits; otherwise use only declared formatting or inflection
-variants. Put accepted forms in `variants`.
+five Bullets unless `eligible_locations` explicitly restricts the term to
+`Title` or `Item Highlights` (under the room and relevance rule in the core
+reference). After the first valid placement, use the term as many additional
+times as distinct buyer questions naturally support; absence of another natural
+placement is not a failure. Unplanned Title-only or Description-only placement
+does not satisfy the requirement. Preserve the exact phrase when grammar
+permits; otherwise use only declared formatting or inflection variants. Put
+accepted forms in `variants`.
 
 Plan each submitted keyword's eligible locations before drafting, using the
 calculated benchmark and any explicit user placements. Verify the complete

@@ -31,6 +31,10 @@ checks, not idiomatic German. Keep factual and compliance gates authoritative.
   is its planned placement; do not append a bare keyword or stack aliases.
 - Use one winning visible term for each search concept in Item Highlights; do
   not stack aliases or regional variants merely to increase coverage.
+- Hängen Sie keine unkommentierte Kette allgemeiner Einsatzorte oder Szenarien
+  (z. B. `für Büro, Reisen, Camping, Sport, Zuhause`) an einen Bullet Point oder
+  an Item Highlights an; nennen Sie nur belegte Anwendungen im Zusammenhang mit
+  einer konkreten Funktion.
 - Break up long supplier compounds when ordinary German permits it. Preserve a
   locked compound, but place it in a grammatical clause instead of a keyword list.
 - Apply correct capitalization, articles, case, adjective endings, compounds,

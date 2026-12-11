@@ -40,7 +40,11 @@ import re
 import sys
 from pathlib import Path
 
-from policy_rules import ALL_HIGH_RISK_SOURCE_PATTERNS, HIGH_RISK_TYPES
+from policy_rules import (
+    ALL_HIGH_RISK_SOURCE_PATTERNS,
+    HIGH_RISK_TYPES,
+    strip_negative_risk_disclaimers,
+)
 from schema_validation import boolean_field, nonnegative_integer
 
 
@@ -203,11 +207,12 @@ def resolve(data: dict[str, object]) -> dict[str, object]:
             continue
 
         use_text = render_value(raw, value)
+        risk_scan_text = strip_negative_risk_disclaimers(use_text)
         high_risk = (
             boolean_field(raw, "high_risk", field=f"{field}.high_risk")
             or claim_type in HIGH_RISK_TYPES
             or any(
-                re.search(pattern, use_text, re.IGNORECASE)
+                re.search(pattern, risk_scan_text, re.IGNORECASE)
                 for pattern in ALL_HIGH_RISK_SOURCE_PATTERNS
             )
         )

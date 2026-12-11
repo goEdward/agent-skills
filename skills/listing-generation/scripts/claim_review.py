@@ -88,6 +88,7 @@ from policy_rules import (
     EXACT_MATERIAL_GRADE_PATTERNS,
     HIGH_RISK_TYPES,
     UNSUPPORTED_MARKETING_PATTERNS,
+    strip_negative_risk_disclaimers,
     strip_non_commercial_disclaimer,
 )
 from schema_validation import boolean_field
@@ -276,8 +277,12 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
     proposed_marketing = contains_any(
         strip_non_commercial_disclaimer(proposed), UNSUPPORTED_MARKETING_PATTERNS
     )
-    proposed_high_risk = contains_any(proposed, HIGH_RISK_PATTERNS)
-    original_high_risk = contains_any(original, HIGH_RISK_PATTERNS)
+    proposed_high_risk = contains_any(
+        strip_negative_risk_disclaimers(proposed), HIGH_RISK_PATTERNS
+    )
+    original_high_risk = contains_any(
+        strip_negative_risk_disclaimers(original), HIGH_RISK_PATTERNS
+    )
 
     match_text = str(claim.get("match_text", "")).strip() or proposed
     result: dict[str, object] = {
@@ -361,11 +366,11 @@ def expand_claim(raw: dict[str, object]) -> list[dict[str, object]]:
     high_risk = (
         boolean_field(raw, "high_risk")
         or claim_type in HIGH_RISK_TYPES
-        or contains_any(original, HIGH_RISK_PATTERNS)
+        or contains_any(strip_negative_risk_disclaimers(original), HIGH_RISK_PATTERNS)
     )
     adjusted_is_factual = (
         adjusted
-        and not contains_any(adjusted, HIGH_RISK_PATTERNS)
+        and not contains_any(strip_negative_risk_disclaimers(adjusted), HIGH_RISK_PATTERNS)
         and not contains_any(
             strip_non_commercial_disclaimer(adjusted), UNSUPPORTED_MARKETING_PATTERNS
         )

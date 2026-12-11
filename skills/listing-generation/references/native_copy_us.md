@@ -32,6 +32,9 @@ checks, not idiomatic US English. Keep factual and compliance gates authoritativ
   placement; do not append a bare keyword or stack aliases.
 - Use one winning visible term for each search concept in Item Highlights. Do
   not stack aliases such as `Christmas tree`, `Xmas tree`, and `holiday tree`.
+- Do not append a catch-all chain of unexpanded generic scenarios (such as
+  `for gym, yoga, travel, camping, office`) to a Bullet or Item Highlights;
+  mention only supported use cases tied to a concrete feature.
 - Avoid supplier noun stacks. Preserve a locked multiword keyword, but place it
   inside a grammatical clause rather than extending the noun chain.
 - When supported noun fragments describe one product, make their relation

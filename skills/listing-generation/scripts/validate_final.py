@@ -61,7 +61,9 @@ from policy_rules import (
     PACKAGE_DISCLOSURE_PATTERNS,
     REGULATED_DELIVERABLE_PATTERNS,
     UNSUPPORTED_MARKETING_PATTERNS,
+    strip_negative_risk_disclaimers,
     strip_non_commercial_disclaimer,
+    strip_zh_negative_risk_disclaimers,
 )
 
 TOKEN_RE = kwfreq.TOKEN_RE
@@ -106,8 +108,9 @@ JOINED_BULLET_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 STANDALONE_SINGLE_DIGIT_RE = re.compile(
-    r"(?<![A-Za-z0-9])([1-9])(?![A-Za-z0-9])"
-    r"(?!\s*-?\s*(?:mm|cm|ml|kg|oz|lbs?|in|ft|m|l|g)\b)",
+    r"(?<![A-Za-z0-9/×])(?<!\d[.,:/-])([1-9])(?![A-Za-z0-9/×])(?![.,]\d)"
+    r"(?!\s*-?\s*(?:mm|cm|ml|kg|oz|lbs?|in|inch(?:es)?|zoll|ft|m|l|g|w|v|a|mah|°\s*[cf])\b)"
+    r"(?!\s*%)",
     re.IGNORECASE,
 )
 EMOJI_RE = re.compile(
@@ -231,9 +234,11 @@ NEGATIVE_ZH_RE = re.compile(r"(?:不|非|无|未|勿|没|禁|不能|不可|仅�
 IDIOMATIC_NEGATION_PAIRS = (
     (r"\b(?:non|no)[\s-]slip\b", r"防滑"),
     (r"\b(?:non|no)[\s-]skid\b", r"防滑"),
+    (r"\b(?:non|no)[\s-]stick\b", r"(?:防粘|不粘)"),
     (r"\b(?:non|no)[\s-]spill\b", r"(?:防漏|防溢|防洒)"),
     (r"\b(?:non|no)[\s-]drip\b", r"(?:防滴|防漏)"),
     (r"\b(?:non|no)[\s-]leak\b", r"防漏"),
+    (r"\b(?:ohne\s+auslaufen|ohne\s+tropfen|kein\s+tropfen)\b", r"(?:防漏|防滴)"),
     (r"\b(?:non|no)[\s-]scratch\b", r"(?:防刮|防划)"),
     (r"\b(?:non|no)[\s-]rust\b", r"防锈"),
     (r"\b(?:non|no)[\s-]fog\b", r"防雾"),
@@ -251,10 +256,15 @@ IDIOMATIC_NEGATION_PAIRS = (
     (r"\b(?:no[\s-]wash|without\s+washing)\b", r"免洗"),
     (r"\b(?:no[\s-]iron\w*|without\s+ironing|ohne\s+bügeln)\b", r"(?:免熨烫|免烫)"),
 )
-NUMBER_RE = re.compile(r"(?<![A-Za-z0-9.,])\d+(?:,\d{3})*(?:[.,]\d+)?(?![A-Za-z0-9.,])")
+SIZE_OR_ITEM_NO_RE = re.compile(r"\bno\.\s*\d+\b", re.IGNORECASE)
+NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<!\d[.,])"
+    r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)"
+    r"(?![A-Za-z0-9])(?![.,]\d)"
+)
 UNIT_RE = re.compile(
     r"(?<![A-Za-z0-9])"
-    r"(\d+(?:,\d{3})*(?:[.,]\d+)?)\s*-?\s*(?:°\s*)?"
+    r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)\s*-?\s*(?:°\s*)?"
     r"(mm|cm|km|kg|mg|ml|cl|oz|lbs?|in|ft|µm|μm|m|g|l|c|f)"
     r"(?![A-Za-zµμ])",
     re.IGNORECASE,
@@ -330,6 +340,9 @@ ZH_DIGITS = {
     "5": "五", "6": "六", "7": "七", "8": "八", "9": "九",
 }
 
+INDEFINITE_ARTICLE_WORDS = {
+    "a", "an", "ein", "eine", "einen", "einem", "einer", "eines",
+}
 COUNT_WORDS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
     "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -531,6 +544,8 @@ ZH_PACKAGE_MEASURE_WORDS = (
 
 def latin_counts_near_terms(
     text: str, terms: list[str], component_terms: list[str] | None = None,
+    *, include_articles: bool = True,
+    disclosure_pattern: re.Pattern[str] | None = None,
 ) -> list[int]:
     found: list[int] = []
     terms = [UNIT_RE.sub(" ", term).strip() for term in terms]
@@ -544,6 +559,9 @@ def latin_counts_near_terms(
             # Ignore sizes only for quantity extraction; original copy still goes
             # through measurement and mapping checks. Never borrow another
             # component's quantity after removing an intervening size.
+            segment_counts_articles = include_articles or bool(
+                disclosure_pattern and disclosure_pattern.search(segment)
+            )
             segment = UNIT_RE.sub(" ", segment)
             haystack = tokens(segment)
             component_ends = [
@@ -564,9 +582,14 @@ def latin_counts_near_terms(
                             found.append(int(multiplier.group(1)))
                             break
                         if token in COUNT_WORDS:
+                            if token in INDEFINITE_ARTICLE_WORDS and not segment_counts_articles:
+                                continue
                             found.append(COUNT_WORDS[token])
                             break
     return found
+
+
+ZH_PACKAGE_MODIFIER_CHARS = rf"[^\s，。；：、,.;:!?！？和与及跟\d{ZH_NUMERAL_CHARS}]{{0,6}}"
 
 
 def chinese_counts_near_terms(text: str, terms: list[str]) -> list[int | None]:
@@ -582,7 +605,7 @@ def chinese_counts_near_terms(text: str, terms: list[str]) -> list[int | None]:
                 ZH_NUMBER_LEFT
                 + rf"(?P<count>\d+(?:[.,]\d+)?|[{ZH_NUMERAL_CHARS}]+"
                 rf"(?:点[{NUMBER_NEIGHBORS}]+|分之[{NUMBER_NEIGHBORS}]+)?)"
-                rf"\s*(?:[x×]|(?:{ZH_PACKAGE_MEASURE_WORDS}))?\s*{escaped}"
+                rf"\s*(?:(?:[x×]|(?:{ZH_PACKAGE_MEASURE_WORDS}))\s*{ZH_PACKAGE_MODIFIER_CHARS}\s*)?{escaped}"
             )
             for match in re.finditer(pattern, segment, re.IGNORECASE):
                 raw = match.group("count")
@@ -757,7 +780,13 @@ def validate_package_components(
         mapped_translation_text = "\n".join(
             translated_fields[location] for location in translation_component_locations
         )
-        source_counts = latin_counts_near_terms(mapped_source_text, source_terms, component_terms)
+        source_counts = latin_counts_near_terms(
+            mapped_source_text,
+            source_terms,
+            component_terms,
+            include_articles=(count is None or count == 1),
+            disclosure_pattern=disclosure_pattern,
+        )
         translated_counts = chinese_counts_near_terms(mapped_translation_text, translated_terms)
         plural_found = any(phrase_found(mapped_source_text, term, "phrase") for term in plural)
         if count is None:
@@ -809,6 +838,8 @@ def compatible_target_ok(marketplace: str, text: str, target: str) -> bool:
 
 
 def normalize_numeric_token(value: str, marketplace: str = "US") -> str:
+    if marketplace == "DE" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?", value):
+        return value.replace(".", "").replace(",", ".")
     if marketplace != "DE" and re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
         return value.replace(",", "")
     return value.replace(",", ".")
@@ -1000,8 +1031,8 @@ def translation_consistency(
     for target in compatibility_targets:
         if target.casefold() in source.casefold() and target.casefold() not in translated.casefold():
             add(results, "FAIL", "TRANSLATION_TARGET", f"{field} translation is missing compatibility target {target!r}", location=field)
-    # "No." inside a numeric model label means "number", not negation.
-    polarity_source = NUMERIC_MODEL_RE.sub("", source)
+    # "No." inside a numeric model/size label means "number", not negation.
+    polarity_source = SIZE_OR_ITEM_NO_RE.sub("", NUMERIC_MODEL_RE.sub("", source))
     # "不锈钢" (stainless steel) contains "不" as part of a material noun, not negation.
     polarity_translated = translated.replace("不锈钢", "")
     if NEGATIVE_SOURCE_RE.search(polarity_source) and not NEGATIVE_ZH_RE.search(polarity_translated):
@@ -1253,7 +1284,10 @@ def validate(data: dict[str, object]) -> list[Result]:
         first_alpha = next((char for char in bullet if char.isalpha()), "")
         if first_alpha and not first_alpha.isupper():
             add(results, "WARN", "BULLET_CAPITALIZATION", f"Bullet {index} does not start with a capitalized lead", location=bullet_loc)
-        if JOINED_BULLET_UNIT_RE.search(bullet):
+        if any(
+            not (match.group(0).endswith("G") and WIRELESS_G_RE.fullmatch(match.group(0)))
+            for match in JOINED_BULLET_UNIT_RE.finditer(bullet)
+        ):
             add(results, "WARN", "BULLET_UNIT_SPACING", f"Bullet {index} joins a measurement number and unit", location=bullet_loc)
         if STANDALONE_SINGLE_DIGIT_RE.search(bullet):
             wording = "one through nine" if marketplace == "US" else "eins bis neun"
@@ -1307,6 +1341,24 @@ def validate(data: dict[str, object]) -> list[Result]:
     title_prohibited = sorted(set(title) & PROHIBITED_TITLE_CHARS)
     if title_prohibited:
         add(results, "FAIL", "TITLE_CHAR", f"Title contains prohibited characters: {''.join(title_prohibited)}", location="Title")
+    highlights_prohibited = sorted(set(highlights) & PROHIBITED_TITLE_CHARS)
+    if highlights_prohibited:
+        add(
+            results,
+            "FAIL",
+            "HIGHLIGHTS_CHAR",
+            f"Item Highlights contains prohibited characters: {''.join(highlights_prohibited)}",
+            location="Product Highlights",
+        )
+    th_ratio, th_shared = overlap_ratio(title, highlights)
+    if th_ratio >= 0.70 and len(th_shared) >= 4:
+        add(
+            results,
+            "WARN",
+            "HIGHLIGHTS_DUPLICATE_TITLE",
+            "Item Highlights substantially repeats Title wording; use Item Highlights for distinct buyer facts and search terms",
+            location="Product Highlights",
+        )
     if EMOJI_RE.search(listing_text):
         add(results, "FAIL", "EMOJI", "listing fields contain an emoji or symbol from an emoji range")
     if ASIN_RE.search(listing_text):
@@ -1463,20 +1515,24 @@ def validate(data: dict[str, object]) -> list[Result]:
                             f"{phrase!r}: locked keyword has a valid Title/Item Highlights placement",
                         )
                 else:
+                    title_allowed = (
+                        "Title" in eligible
+                        and keyword_count(title, item) > 0
+                    )
                     highlight_allowed = (
                         "Product Highlights" in eligible
                         and highlight_used > 0
                     )
-                    if actual < 1 and not highlight_allowed:
+                    if actual < 1 and not highlight_allowed and not title_allowed:
                         add(
                             results, "FAIL", "KEYWORD_PRIORITY",
                             f"{phrase!r}: user priority keyword must appear in a Bullet; "
-                            "an Item-Highlights-only placement requires an explicit relevant location",
+                            "a Title-only or Item-Highlights-only placement requires an explicit relevant location",
                         )
                     else:
                         add(
                             results, "PASS", "KEYWORD_PRIORITY",
-                            f"{phrase!r}: user priority keyword has a valid Bullet or Item Highlights placement",
+                            f"{phrase!r}: user priority keyword has a valid Title, Item Highlights, or Bullet placement",
                         )
             elif "target" in item:
                 try:
@@ -1484,16 +1540,8 @@ def validate(data: dict[str, object]) -> list[Result]:
                 except ValueError as error:
                     add(results, "FAIL", "KEYWORD_TARGET", str(error))
                     continue
-                if actual < lower and lower - actual == 1 and actual >= 1:
-                    add(
-                        results,
-                        "WARN",
-                        "KEYWORD_BELOW_PREFERRED",
-                        f"{phrase!r}: actual {actual} is one below preferred {lower}-{upper}; "
-                        "keep only when another use would make a related field repetitive or unnatural",
-                    )
-                elif not lower <= actual <= upper:
-                    reason = str(item.get("override_reason", "")).strip()
+                reason = str(item.get("override_reason", "")).strip()
+                if not lower <= actual <= upper:
                     if reason and keyword_override_reason_valid(reason):
                         add(
                             results,
@@ -1507,6 +1555,14 @@ def validate(data: dict[str, object]) -> list[Result]:
                             "FAIL",
                             "KEYWORD_OVERRIDE",
                             f"{phrase!r}: override reason is too vague or uses SEO/ranking justification",
+                        )
+                    elif actual < lower and actual >= 1:
+                        add(
+                            results,
+                            "WARN",
+                            "KEYWORD_BELOW_PREFERRED",
+                            f"{phrase!r}: actual {actual} is below competitor median {lower}-{upper}; "
+                            "keep natural coverage rather than repeating for legacy keyword density",
                         )
                     elif actual > upper:
                         warning_cap = 6 if len(tokens(phrase)) == 1 else 3
@@ -1829,14 +1885,15 @@ def validate(data: dict[str, object]) -> list[Result]:
                         f"{field_name} uses {label} wording without a matching confirmed Group B claim in the same field",
                         location=field_name,
                     )
+        risk_scan_text = strip_negative_risk_disclaimers(field_text)
         for label, pattern in REGULATED_DELIVERABLE_PATTERNS:
             if pattern in filter_pattern_strings:
                 continue
-            matches = list(re.finditer(pattern, field_text, re.IGNORECASE))
+            matches = list(re.finditer(pattern, risk_scan_text, re.IGNORECASE))
             for risk_match in matches:
                 if not any(
                     _risk_claim_covered(
-                        field_text, risk_match, text
+                        risk_scan_text, risk_match, text
                     )
                     for text in confirmed_for_field
                 ):
@@ -1878,12 +1935,13 @@ def validate(data: dict[str, object]) -> list[Result]:
                         location=field_name,
                     )
         confirmed_for_field = confirmed_b_translation_by_field.get(field_name, [])
+        zh_risk_scan_text = strip_zh_negative_risk_disclaimers(translated_text)
         for label, pattern in HIGH_RISK_TRANSLATION_PATTERNS:
-            matches = list(re.finditer(pattern, translated_text, re.IGNORECASE))
+            matches = list(re.finditer(pattern, zh_risk_scan_text, re.IGNORECASE))
             for risk_match in matches:
                 if not any(
                     _risk_claim_covered(
-                        translated_text, risk_match, text
+                        zh_risk_scan_text, risk_match, text
                     )
                     for text in confirmed_for_field
                 ):

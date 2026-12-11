@@ -217,7 +217,9 @@ prevents misunderstanding, affects installation/display, or provides a clear
 advantage; otherwise move it later or omit it.
 
 For US, capitalize the first alphabetic word and each new sentence; for DE,
-follow standard German capitalization. Use only one visible alias for a search
+follow standard German capitalization. Keep Item Highlights free of the
+prohibited Title characters (`! $ ? _ { } ^ ¬ ¦`) and avoid substantially
+duplicating the Title wording. Use only one visible alias for a search
 concept. A selected phrase may appear in both Title and Item Highlights when
 those placements carry distinct truthful roles. A priority keyword may appear
 only when directly relevant and natural without displacing a stronger fact. The
