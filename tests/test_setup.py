@@ -93,6 +93,28 @@ class SetupAntigravityMountTests(unittest.TestCase):
             "to_portable_path should be removed so tilde paths are never written to skills.json",
         )
 
+    def test_codex_override_view_materializes_and_refreshes_entrypoint(self) -> None:
+        skill_root = self.fake_skills_dir / "beta-override"
+        override_dir = skill_root / "agents" / "codex"
+        override_dir.mkdir()
+        source = override_dir / "SKILL.md"
+        source.write_text("---\nname: beta-override\ndescription: Codex override\n---\n", encoding="utf-8")
+        skill = next(skill for skill in self.setup.discover_skills() if skill["name"] == "beta-override")
+
+        for managed_copy in (False, True):
+            with self.subTest(managed_copy=managed_copy), mock.patch.object(
+                self.setup, "use_managed_copy_mode", return_value=managed_copy
+            ):
+                view = self.setup.build_agent_override_view(skill, "codex", dry_run=False)
+                entrypoint = view / "SKILL.md"
+                self.assertFalse(entrypoint.is_symlink())
+                self.assertEqual(entrypoint.read_bytes(), source.read_bytes())
+
+                with source.open("a", encoding="utf-8") as stream:
+                    stream.write("\nUpdated entrypoint.\n")
+                self.setup.build_agent_override_view(skill, "codex", dry_run=False)
+                self.assertEqual(entrypoint.read_bytes(), source.read_bytes())
+
     def test_fresh_mount_uses_direct_links_with_absolute_targets_and_no_skills_json(self) -> None:
         all_skills = self.setup.discover_skills()
         selected, excluded = self.setup.select_skills(all_skills, maintainer_mode=True, only_arg=None)

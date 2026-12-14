@@ -510,7 +510,11 @@ def build_agent_override_view(skill: dict[str, Any], agent_name: str, dry_run: b
     root: Path = skill["root"]
     override_dir: Path = skill["overrides"][agent_name]
 
-    link_or_copy_file(override_dir / "SKILL.md", view_skill_dir / "SKILL.md")
+    if agent_name == "codex":
+        # Codex follows the skill directory link but skips symlinked SKILL.md entries.
+        shutil.copy2(override_dir / "SKILL.md", view_skill_dir / "SKILL.md")
+    else:
+        link_or_copy_file(override_dir / "SKILL.md", view_skill_dir / "SKILL.md")
 
     for fname in ("README.md", "skill.manifest.json"):
         if (override_dir / fname).is_file():
