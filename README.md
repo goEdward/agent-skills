@@ -53,6 +53,7 @@
 | [`amazon-st-search-terms`](./skills/amazon-st-search-terms/README.md) | Amazon 后台 Search Terms 生成与 250-byte 严格裁剪 | ✅ | 无 |
 | [`amazon-ads-optimizer`](./skills/amazon-ads-optimizer/README.md) | Amazon US/DE 广告搜索词报表分析与重建规划 | ✅ | `~/.config/agent-secrets/amazon-ads-optimizer/products.json` |
 | [`web-access`](./skills/web-access/README.md) | 联网研究、事实核实、静态抓取与外部浏览器 CDP 自动化 | ✅ | `~/.web-access/config.env` |
+| [`blender`](./skills/blender/README.md) | Blender 后台建模与渲染 | ❌（含维护者模式，按需使用 `--only blender --no-rules`） | `~/.config/agent-secrets/blender.env`（可选） |
 | [`sync-skills`](./skills/sync-skills/README.md) | 仅仓库作者 / Fork 维护者手动启用：规则体检、脱敏扫描与 GitHub 同步 | ❌（仅 `--maintainer` 或 `--only sync-skills`） | `~/.config/agent-secrets/sync-skills.env`（可选） |
 | [`skill-auditor`](./skills/skill-auditor/README.md) | 仅仓库作者 / Fork 维护者手动启用：省额度切片式 Skill 巡检（AST 脚本切片、规则冲突对、哈希账本） | ❌（仅 `--maintainer` 或 `--only skill-auditor`） | 无（纯技术 `ledger.json` 随仓库同步） |
 

@@ -481,6 +481,19 @@ class SetupAntigravityMountTests(unittest.TestCase):
         )
         self.assertEqual([s["name"] for s in only_selected], ["skill-auditor"])
 
+    def test_opt_in_skill_requires_explicit_selection(self):
+        optional = {"name": "blender", "manifest": {"optInOnly": True}}
+        normal = {"name": "example", "manifest": {}}
+        for mode in (False, True):
+            skills = [normal, optional]
+            selected, excluded = self.setup.select_skills(
+                skills, maintainer_mode=mode, only_arg=None)
+            self.assertEqual(selected, [normal])
+            self.assertEqual(excluded, ["blender"])
+            selected, _ = self.setup.select_skills(
+                skills, maintainer_mode=mode, only_arg="blender")
+            self.assertEqual(selected, [optional])
+
     def test_windows_managed_copy_mode_sync_migrate_adopt_and_verify(self) -> None:
         all_skills = self.setup.discover_skills()
         selected, excluded = self.setup.select_skills(all_skills, maintainer_mode=True, only_arg=None)

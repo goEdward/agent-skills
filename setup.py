@@ -7,7 +7,7 @@ Works regardless of which local directory the GitHub repository is cloned into.
 Modes:
   - Default (clean consumer): installs business skills only; NEVER installs maintainer-only skills
     (sync-skills, skill-auditor) or maintainer sync rules (skills-management.md / Codex AGENTS.md).
-  - --maintainer: installs all skills including sync-skills & skill-auditor plus maintainer global sync rules.
+  - --maintainer: installs default skills plus sync-skills & skill-auditor plus maintainer global sync rules.
   - --only a,b: mount only the specified skill names (maintainer sync rules are installed ONLY if
     sync-skills is explicitly included in --only or --maintainer is set).
   - --init-secrets: create missing local secret files from templates (STRICTLY NEVER overwrites existing files).
@@ -146,10 +146,12 @@ def select_skills(
                 f"ERROR: Unknown skill(s) in --only: {', '.join(unknown)}. Available: {available}"
             )
         selected = [by_name[name] for name in dict.fromkeys(requested)]
-    elif maintainer_mode:
-        selected = list(all_skills)
     else:
-        selected = [s for s in all_skills if s["name"] not in MAINTAINER_ONLY_SKILLS]
+        selected = [
+            s for s in all_skills
+            if not s.get("manifest", {}).get("optInOnly", False)
+            and (maintainer_mode or s["name"] not in MAINTAINER_ONLY_SKILLS)
+        ]
 
     selected_names = {s["name"] for s in selected}
     excluded_names = sorted(name for name in by_name if name not in selected_names)
@@ -581,7 +583,12 @@ def mount_link_based_agent(
         return report
 
     desired_names = {s["name"] for s in selected_skills}
-    if target_dir.is_dir():
+    # Installing only opt-in skills is additive. Normal refreshes retain
+    # existing opt-ins per agent, including managed copies on Windows.
+    additive = bool(selected_skills) and all(
+        s.get("manifest", {}).get("optInOnly", False) for s in selected_skills
+    )
+    if target_dir.is_dir() and not additive:
         for child in sorted(target_dir.iterdir()):
             if child.name not in desired_names and is_managed_mount(child):
                 report["pruned"].append(child.name)
@@ -1680,10 +1687,19 @@ def main() -> int:
         "excludedSkills": excluded_names,
     }
 
+    def for_target(target):
+        if args.only or args.uninstall:
+            return selected_skills
+        return selected_skills + [
+            skill for skill in all_skills
+            if skill["manifest"].get("optInOnly", False)
+            and is_managed_mount(target / skill["name"])
+        ]
+
     if not args.rules_only:
         if args.agent in ("all", "antigravity"):
             summary["antigravitySkills"] = mount_antigravity_skills(
-                selected_skills,
+                for_target(ANTIGRAVITY_SKILLS_DIR),
                 excluded_names,
                 dry_run=args.dry_run,
                 force=args.force,
@@ -1694,7 +1710,7 @@ def main() -> int:
             summary["codexSkills"] = mount_link_based_agent(
                 "codex",
                 CODEX_SKILLS_DIR,
-                selected_skills,
+                for_target(CODEX_SKILLS_DIR),
                 dry_run=args.dry_run,
                 force=args.force,
                 uninstall=args.uninstall,
@@ -1704,7 +1720,7 @@ def main() -> int:
             summary["claudeSkills"] = mount_link_based_agent(
                 "claude",
                 CLAUDE_SKILLS_DIR,
-                selected_skills,
+                for_target(CLAUDE_SKILLS_DIR),
                 dry_run=args.dry_run,
                 force=args.force,
                 uninstall=args.uninstall,

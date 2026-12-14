@@ -1,4 +1,5 @@
 {
+  "optInOnly": true,
   "name": "blender",
   "version": "1.0.0",
   "description": "Run Blender Python scripts for background modeling and rendering.",
