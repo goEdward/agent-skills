@@ -15,6 +15,19 @@ class TestIpCheck(unittest.TestCase):
         q = ip_check.build_uspto_tm_query(term="", owner="Anker Innovations", live_only=True)
         self.assertEqual(q, 'ON:"Anker Innovations" AND LD:true')
 
+    def test_build_uspto_tm_query_owner_person_flip_and_brand_variants(self):
+        q_owner = ip_check.build_uspto_tm_query(term="", owner="Alice Smith", live_only=True)
+        self.assertIn('ON:"Alice Smith"', q_owner)
+        self.assertIn('ON:"Smith, Alice"', q_owner)
+
+        q_brand = ip_check.build_uspto_tm_query(
+            term="MR.BARWARE", live_only=True, exact=True, nice_class="21"
+        )
+        self.assertIn('CM:"MR.BARWARE"', q_brand)
+        self.assertIn('CM:"MR BARWARE"', q_brand)
+        self.assertIn('CM:"MRBARWARE"', q_brand)
+        self.assertIn("IC:021", q_brand)
+
     def test_build_google_patents_query(self):
         qs = ip_check.build_google_patents_query(
             query="magnetic phone stand",
@@ -36,22 +49,40 @@ class TestIpCheck(unittest.TestCase):
             assignee="Anker",
             after_year=2022,
         )
-        self.assertIn('("phone stand").ti.', q)
+        self.assertIn("(phone.ti. AND stand.ti.)", q)
         self.assertIn('("Anker").as.', q)
-        self.assertIn("D$.pn.", q)
+        self.assertIn("S.kd.", q)
+        self.assertNotIn("D$.pn.", q)
         self.assertIn("@pd>=20220101", q)
+
+        q_util = ip_check.build_ppubs_query(query="bottle opener", patent_type="PATENT")
+        self.assertTrue(q_util.endswith("NOT S.kd."))
+        self.assertNotIn("AND NOT", q_util)
+
+        q_broad = ip_check.build_ppubs_query(
+            query="tennis racket bottle opener", patent_type="DESIGN", broad=True
+        )
+        self.assertIn('("tennis" AND "racket" AND "bottle" AND "opener")', q_broad)
+        self.assertIn("S.kd.", q_broad)
+
+    def test_normalize_patent_number(self):
+        self.assertEqual(ip_check.normalize_patent_number("US D1158950 S"), "USD1158950S")
+        self.assertEqual(ip_check.normalize_patent_number("D967086S1"), "USD967086S1")
 
     def test_extract_candidate_trademark_terms_prioritizes_brands(self):
         listing = (
-            "MagSafe Compatible Magnetic Phone Stand for iPhone 16 Pro Max, "
-            "VELCRO Strap Adjustable Desk Holder with ANKER Style Base"
+            "MR.BARWARE MagSafe Compatible Magnetic Phone Stand for iPhone 16 Pro Max, "
+            "VELCRO Strap Adjustable Desk Holder with ANKER Style Base Tennis Bottle Opener"
         )
         terms = ip_check.extract_candidate_trademark_terms(listing, max_terms=6)
+        self.assertIn("MR.BARWARE", terms)
         self.assertIn("MagSafe", terms)
         self.assertIn("VELCRO", terms)
         self.assertIn("ANKER", terms)
         self.assertNotIn("stand", [t.lower() for t in terms])
         self.assertNotIn("magnetic", [t.lower() for t in terms])
+        self.assertNotIn("tennis", [t.lower() for t in terms])
+        self.assertNotIn("bottle", [t.lower() for t in terms])
 
     def test_strip_html(self):
         self.assertEqual(
@@ -92,6 +123,16 @@ class TestIpCheck(unittest.TestCase):
 
         blind_spot = ip_check.evaluate_marketplace_signals(listing_age_months=6, fba_sellers=3)
         self.assertIn("审查盲区期", blind_spot["level"])
+
+        new_mold = ip_check.evaluate_marketplace_signals(
+            listing_age_months=6, fba_sellers=5, shared_images=True
+        )
+        self.assertIn("中低风险", new_mold["level"])
+        self.assertTrue(any("主图" in n for n in new_mold["notes"]))
+
+        new_private = ip_check.evaluate_marketplace_signals(listing_age_months=5, fba_sellers=1)
+        self.assertIn("高风险", new_private["level"])
+        self.assertIn("私模", new_private["level"])
 
         zombie = ip_check.evaluate_marketplace_signals(
             listing_age_months=48, fba_sellers=6, zombie_suspected=True
@@ -143,18 +184,372 @@ class TestIpCheck(unittest.TestCase):
         low_scan = {
             "marketplace_signal": ip_check.evaluate_marketplace_signals(36, 8),
             "design_patents": {"ok": True, "total": 0, "items": []},
-            "trademarks": [{"term": "Foo", "ok": True, "total": 0, "items": []}],
+            "trademarks": [
+                {"term": "Foo", "ok": True, "total": 0, "exact_match_count": 0, "items": []},
+                {"term": "GenericWord", "ok": True, "total": 600, "exact_match_count": 0, "is_explicit": False, "items": []},
+            ],
             "copyrights": {"ok": True, "total": 0, "items": []},
         }
         tier2, score2, _ = ip_check.compute_overall_risk(low_scan)
         self.assertEqual(tier2, "LOW")
         self.assertEqual(score2, 1)
 
+    def test_patent_subcommand_accepts_product_alias(self):
+        # Verify argparse accepts --product as alias for --query on patent subcommand
+        import io
+        from contextlib import redirect_stdout
+        orig = ip_check.search_patents
+        try:
+            ip_check.search_patents = lambda **kw: {"ok": True, "captured_query": kw.get("query")}
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = ip_check.main(["patent", "--product", "bottle opener", "--type", "DESIGN"])
+            self.assertEqual(rc, 0)
+            self.assertIn("bottle opener", buf.getvalue())
+        finally:
+            ip_check.search_patents = orig
+
     def test_load_batch_items_comma_list(self):
         items = ip_check.load_batch_items(products_arg="phone stand, garlic press", default_country="US")
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["product"], "phone stand")
         self.assertEqual(items[1]["product"], "garlic press")
+
+    def test_evaluate_marketplace_signals_ip_resemblance_overrides_public_mold(self):
+        res_new = ip_check.evaluate_marketplace_signals(
+            listing_age_months=3, fba_sellers=21, shared_images=True, ip_resemblance=True
+        )
+        self.assertIn("极高风险", res_new["level"])
+        self.assertIn("去敏", res_new["level"])
+        self.assertTrue(any("主图" in n for n in res_new["notes"]))
+
+        res_old = ip_check.evaluate_marketplace_signals(
+            listing_age_months=30, fba_sellers=12, ip_resemblance=True
+        )
+        self.assertIn("极高风险", res_old["level"])
+        self.assertIn("衍生侵权", res_old["level"])
+
+    def test_clean_and_rank_copyright_items_filters_blanks_and_ranks_va(self):
+        raw = [
+            {"registration_number": "B 281832", "class": "", "title": "", "claimants": [], "date": ""},
+            {"registration_number": "B 301853", "class": "", "title": " ", "claimants": [], "date": ""},
+            {
+                "registration_number": "VA0002004673",
+                "class": "VA",
+                "title": "North East Coaster Set.",
+                "claimants": ["Caffeinate Labs, Inc."],
+                "date": "2016-02-12",
+            },
+            {
+                "registration_number": "TX0009000001",
+                "class": "TX",
+                "title": "Squirrel Coaster Pattern Book",
+                "claimants": ["Indie Studio"],
+                "date": "2024-01-10",
+            },
+            {
+                "registration_number": "VA0009000002",
+                "class": "VA",
+                "title": "Squirrel Coaster 3D Sculpture",
+                "claimants": ["Indie Studio"],
+                "date": "2025-05-01",
+            },
+        ]
+        items, skipped = ip_check.clean_and_rank_copyright_items(raw, query="squirrel coaster", limit=5)
+        self.assertEqual(skipped, 2)
+        self.assertEqual(len(items), 3)
+        self.assertEqual(items[0]["registration_number"], "VA0009000002")
+        self.assertFalse(items[0]["partial_match"])
+        self.assertEqual(items[1]["registration_number"], "TX0009000001")
+        self.assertFalse(items[1]["partial_match"])
+        self.assertEqual(items[2]["registration_number"], "VA0002004673")
+        self.assertTrue(items[2]["partial_match"])
+
+    def test_compute_overall_risk_ignores_partial_va_and_escalates_suspected_ip(self):
+        partial_only_scan = {
+            "marketplace_signal": ip_check.evaluate_marketplace_signals(36, 8),
+            "design_patents": {"ok": True, "total": 0, "items": []},
+            "trademarks": [],
+            "copyrights": {
+                "ok": True,
+                "total": 15,
+                "items": [{"registration_number": "VA1", "class": "VA", "partial_match": True}],
+            },
+        }
+        tier, score, _ = ip_check.compute_overall_risk(partial_only_scan)
+        self.assertEqual(tier, "LOW")
+        self.assertEqual(score, 1)
+
+        ip_hit_scan = {
+            "marketplace_signal": ip_check.evaluate_marketplace_signals(36, 8),
+            "design_patents": {"ok": True, "total": 0, "items": []},
+            "trademarks": [],
+            "copyrights": {"ok": True, "total": 0, "items": []},
+            "suspected_ip_copyrights": {
+                "ok": True,
+                "total": 90,
+                "items": [{"registration_number": "VA0002477791", "class": "VA"}],
+            },
+            "suspected_ip_trademarks": [
+                {"term": "ICE AGE", "ok": True, "total": 20, "exact_match_count": 10, "items": []}
+            ],
+        }
+        tier_ip, score_ip, reason_ip = ip_check.compute_overall_risk(ip_hit_scan)
+        self.assertEqual(tier_ip, "HIGH")
+        self.assertEqual(score_ip, 3)
+        self.assertIn("疑似IP版权", reason_ip)
+        self.assertIn("疑似IP商标", reason_ip)
+
+    def test_subcommands_format_markdown(self):
+        import io
+        from contextlib import redirect_stdout
+
+        orig_tm_root = ip_check.discover_uspto_tm_root
+        orig_tm = ip_check.search_uspto_trademarks
+        orig_pat = ip_check.search_patents
+        orig_cr = ip_check.search_us_copyright
+        try:
+            ip_check.discover_uspto_tm_root = lambda: "https://tmsearch.uspto.gov/prod/"
+            ip_check.search_uspto_trademarks = lambda **kw: {
+                "source": "USPTO Trademark Search",
+                "ok": True,
+                "total": 1,
+                "exact_match_count": 1,
+                "items": [
+                    {
+                        "wordmark": "ICE AGE",
+                        "classes": ["IC 021"],
+                        "owners": ["Twentieth Century Fox"],
+                        "serial_number": "85342741",
+                        "tsdr_url": "https://tsdr.uspto.gov/#caseNumber=85342741",
+                    }
+                ],
+                "dead_items": [],
+            }
+            ip_check.search_patents = lambda **kw: {
+                "source": "USPTO PPUBS",
+                "ok": True,
+                "total": 1,
+                "items": [
+                    {
+                        "publication_number": "USD999999S",
+                        "title": "Coaster",
+                        "assignee": "Test LLC",
+                        "filing_date": "2024-01-01",
+                        "grant_date": "2025-01-01",
+                        "patent_url": "https://patents.google.com/patent/USD999999S/en",
+                        "thumbnail_url": "",
+                    }
+                ],
+            }
+            ip_check.search_us_copyright = lambda query, limit=10: {
+                "source": "US Copyright Office",
+                "query": query,
+                "ok": True,
+                "total": 2,
+                "filtered_blank": 1,
+                "items": [
+                    {
+                        "registration_number": "VA0001401084",
+                        "class": "VA",
+                        "title": "Ice age 2--scrat",
+                        "claimants": ["Twentieth Century Fox"],
+                        "date": "2007-03-09",
+                        "record_url": "https://publicrecords.copyright.gov/detailed-record/VA0001401084",
+                        "partial_match": False,
+                    }
+                ],
+            }
+
+            buf_tm = io.StringIO()
+            with redirect_stdout(buf_tm):
+                self.assertEqual(ip_check.main(["trademark", "--term", "Ice Age", "--format", "markdown"]), 0)
+            out_tm = buf_tm.getvalue()
+            self.assertIn("### 美国商标实时核查", out_tm)
+            self.assertIn("| `Ice Age` |", out_tm)
+            self.assertNotIn('"serial_number":', out_tm)
+
+            buf_pat = io.StringIO()
+            with redirect_stdout(buf_pat):
+                self.assertEqual(ip_check.main(["patent", "--query", "coaster", "--format", "markdown"]), 0)
+            out_pat = buf_pat.getvalue()
+            self.assertIn("### 专利检索", out_pat)
+            self.assertIn("`USD999999S`", out_pat)
+
+            buf_cr = io.StringIO()
+            with redirect_stdout(buf_cr):
+                self.assertEqual(ip_check.main(["copyright", "--query", "Scrat", "--format", "markdown"]), 0)
+            out_cr = buf_cr.getvalue()
+            self.assertIn("### 美国版权局检索", out_cr)
+            self.assertIn("VA0001401084", out_cr)
+            self.assertIn("已过滤 1 条空壳旧记录", out_cr)
+        finally:
+            ip_check.discover_uspto_tm_root = orig_tm_root
+            ip_check.search_uspto_trademarks = orig_tm
+            ip_check.search_patents = orig_pat
+            ip_check.search_us_copyright = orig_cr
+
+    def test_search_patents_prefer_ppubs_and_single_flight_probe(self):
+        ip_check.reset_runtime_caches()
+        calls = {"gp": 0, "ppubs": 0}
+        orig_gp = ip_check.search_google_patents
+        orig_pp = ip_check.search_uspto_ppubs
+        orig_http = ip_check.http_request
+        try:
+            def fake_gp(**kw):
+                calls["gp"] += 1
+                return {"ok": True, "source": "Google Patents", "total": 0, "items": []}
+
+            def fake_pp(**kw):
+                calls["ppubs"] += 1
+                return {"ok": True, "source": "USPTO PPUBS", "total": 1, "items": []}
+
+            ip_check.search_google_patents = fake_gp
+            ip_check.search_uspto_ppubs = fake_pp
+            res = ip_check.search_patents(query="coaster", country="US", prefer_ppubs=True)
+            self.assertEqual(res["source"], "USPTO PPUBS")
+            self.assertEqual(calls["ppubs"], 1)
+            self.assertEqual(calls["gp"], 0)
+
+            # Verify single-flight probe skips subsequent GP HTTP calls after a 503
+            ip_check.search_google_patents = orig_gp
+            http_calls = {"n": 0}
+
+            def fake_503(*a, **kw):
+                http_calls["n"] += 1
+                return 503, "", "HTTP 503: Service Unavailable"
+
+            ip_check.http_request = fake_503
+            ip_check.reset_runtime_caches()
+            r1 = ip_check.search_google_patents(query="q1")
+            r2 = ip_check.search_google_patents(query="q2")
+            self.assertFalse(r1["ok"])
+            self.assertFalse(r2["ok"])
+            self.assertEqual(http_calls["n"], 1)
+            self.assertIn("rate-limited", r2["error"])
+        finally:
+            ip_check.search_google_patents = orig_gp
+            ip_check.search_uspto_ppubs = orig_pp
+            ip_check.http_request = orig_http
+            ip_check.reset_runtime_caches()
+
+    def test_build_verification_links_and_report_with_suspected_ip(self):
+        links = ip_check.build_verification_links(
+            "squirrel coaster", brand=None, country="US", suspected_ip=["Scrat", "Ice Age"]
+        )
+        self.assertIn("dockets.justia.com", links["justia_dockets"])
+        self.assertIn("Scrat", links["justia_dockets"])
+        self.assertIn("sellerdefense.cn", links["sellerdefense_search"])
+        self.assertIn("Scrat", links["us_copyright_ip_portal"])
+
+        sample = {
+            "meta": {
+                "product": "squirrel coaster",
+                "country": "US",
+                "suspected_ip": ["Scrat", "Ice Age"],
+            },
+            "marketplace_signal": ip_check.evaluate_marketplace_signals(
+                listing_age_months=3, fba_sellers=11, ip_resemblance=True
+            ),
+            "design_patents": {"ok": True, "source": "USPTO PPUBS", "total": 0, "items": []},
+            "trademarks": [],
+            "copyrights": {"ok": True, "total": 0, "filtered_blank": 0, "items": []},
+            "suspected_ip_copyrights": {
+                "ok": True,
+                "total": 66,
+                "filtered_blank": 5,
+                "items": [
+                    {
+                        "registration_number": "VA0001401084",
+                        "class": "VA",
+                        "title": "Ice age 2--scrat",
+                        "claimants": ["Twentieth Century Fox"],
+                        "date": "2007-03-09",
+                        "record_url": "https://publicrecords.copyright.gov/detailed-record/VA0001401084",
+                        "partial_match": False,
+                        "matched_query": "Scrat",
+                    }
+                ],
+            },
+            "suspected_ip_trademarks": [
+                {
+                    "term": "Ice Age",
+                    "ok": True,
+                    "total": 20,
+                    "exact_match_count": 10,
+                    "items": [
+                        {
+                            "wordmark": "ICE AGE",
+                            "classes": ["IC 021"],
+                            "owners": ["Twentieth Century Fox"],
+                            "serial_number": "85342741",
+                            "tsdr_url": "https://tsdr.uspto.gov/#caseNumber=85342741",
+                        }
+                    ],
+                    "dead_items": [],
+                }
+            ],
+            "verification_links": links,
+        }
+        md = ip_check.format_markdown_report(sample)
+        self.assertIn("已追加疑似关联 IP 核查", md)
+        self.assertIn("5b. 疑似关联 IP 版权登记核查", md)
+        self.assertIn("5c. 疑似关联 IP 全类目商标核查", md)
+        self.assertIn("Justia 联邦卷宗", md)
+        self.assertIn("SellerDefense TRO库", md)
+        self.assertIn("抽象词", md)
+
+    def test_detect_visual_ip_category_high_signal_only(self):
+        self.assertEqual(
+            ip_check.detect_visual_ip_category("lizard coaster", "Crochet 3D Handmade Animal Cup Mat"),
+            ["coaster", "crochet"],
+        )
+        self.assertIn("plush", ip_check.detect_visual_ip_category("cute plush doll"))
+        # Broad/generic words must NOT false-trigger
+        self.assertEqual(ip_check.detect_visual_ip_category("3d printer nozzle"), [])
+        self.assertEqual(ip_check.detect_visual_ip_category("dog paw cleaner"), [])
+        self.assertEqual(ip_check.detect_visual_ip_category("magnetic phone stand"), [])
+
+    def test_evaluate_marketplace_signals_visual_guardrail(self):
+        # Without --visual-checked on a coaster, refuse silent downgrade to 中低风险/较低风险
+        guarded_new = ip_check.evaluate_marketplace_signals(
+            listing_age_months=2,
+            fba_sellers=21,
+            shared_images=True,
+            visual_ip_category_hits=["coaster", "crochet"],
+            visual_checked=False,
+        )
+        self.assertIn("中等风险", guarded_new["level"])
+        self.assertIn("须看主图排除隐藏 IP", guarded_new["level"])
+        self.assertTrue(any("coaster" in n for n in guarded_new["notes"]))
+
+        guarded_old = ip_check.evaluate_marketplace_signals(
+            listing_age_months=36,
+            fba_sellers=8,
+            visual_ip_category_hits=["plush"],
+            visual_checked=False,
+        )
+        self.assertIn("中等风险", guarded_old["level"])
+        self.assertIn("须看主图排除隐藏 IP", guarded_old["level"])
+
+        # With --visual-checked=True, normal public-mold downgrade is restored
+        released = ip_check.evaluate_marketplace_signals(
+            listing_age_months=2,
+            fba_sellers=21,
+            shared_images=True,
+            visual_ip_category_hits=["coaster", "crochet"],
+            visual_checked=True,
+        )
+        self.assertIn("中低风险", released["level"])
+
+        # High-risk signals are never weakened by the guardrail
+        still_high = ip_check.evaluate_marketplace_signals(
+            listing_age_months=30,
+            fba_sellers=1,
+            visual_ip_category_hits=["coaster"],
+            visual_checked=False,
+        )
+        self.assertIn("极高风险", still_high["level"])
 
 
 if __name__ == "__main__":

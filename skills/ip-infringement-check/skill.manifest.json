@@ -1,6 +1,6 @@
 {
   "name": "ip-infringement-check",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Zero-cost, zero-API-key IP infringement pre-screening for e-commerce products (Google Patents, keyless USPTO Trademark Search, US Copyright Office API, and official verification links).",
   "agents": [
     "antigravity",
