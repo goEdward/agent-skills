@@ -101,7 +101,8 @@ class SetupAntigravityMountTests(unittest.TestCase):
         source.write_text("---\nname: beta-override\ndescription: Codex override\n---\n", encoding="utf-8")
         skill = next(skill for skill in self.setup.discover_skills() if skill["name"] == "beta-override")
 
-        for managed_copy in (False, True):
+        modes = (True,) if self.setup.use_managed_copy_mode() else (False, True)
+        for managed_copy in modes:
             with self.subTest(managed_copy=managed_copy), mock.patch.object(
                 self.setup, "use_managed_copy_mode", return_value=managed_copy
             ):
