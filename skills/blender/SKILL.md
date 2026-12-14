@@ -1,6 +1,6 @@
 ---
 name: blender
-description: 使用 Blender 和 bpy 在后台进行 3D 建模、产品白底图、多角度渲染、转台动画或批量导出。适用于生成或修改 .blend 场景、渲染图片和视频。
+description: 用户明确要求“使用 Blender”“用 blender”或指定 bpy 完成任务时自动调用，无需再次指定技能名。仅讨论安装、配置或使用方法时不启动程序。使用 Blender 和 bpy 在后台进行 3D 建模、产品白底图、多角度渲染、转台动画或批量导出。适用于生成或修改 .blend 场景、渲染图片和视频。
 metadata:
   repository: https://github.com/goEdward/agent-skills
   source_path: skills/blender
