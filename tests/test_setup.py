@@ -93,6 +93,33 @@ class SetupAntigravityMountTests(unittest.TestCase):
             "to_portable_path should be removed so tilde paths are never written to skills.json",
         )
 
+    def test_codex_discovery(self):
+        paths = self.setup._paths
+        private = self.fake_codex / "skills"
+        shared = self.fake_home / ".agents" / "skills"
+        managed = set()
+        def detect():
+            return paths["skills_dir"](paths["codex_home"](), managed.__contains__)
+
+        with mock.patch.dict(os.environ, {"CODEX_HOME": ""}):
+            self.assertEqual(detect(), shared)
+            (private / ".system").mkdir(parents=True)
+            self.assertEqual(detect(), private)
+            (shared / "other").mkdir(parents=True)
+            (shared / "other" / "SKILL.md").touch()
+            self.assertEqual(detect(), shared)
+            (private / "local").mkdir()
+            managed.add(private / "local")
+            self.assertEqual(detect(), private)
+            managed.add(shared / "other")
+            self.assertEqual(detect(), shared)
+        profile = self.fake_home / "custom profile"
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(profile)}):
+            self.assertEqual(paths["codex_home"](), profile)
+            (profile / "skills" / "local").mkdir(parents=True)
+            managed.add(profile / "skills" / "local")
+            self.assertEqual(detect(), profile / "skills")
+
     def test_codex_override_view_materializes_and_refreshes_entrypoint(self) -> None:
         skill_root = self.fake_skills_dir / "beta-override"
         override_dir = skill_root / "agents" / "codex"

@@ -117,3 +117,7 @@ python3 <your-local-dir>/setup.py --maintainer
         ├── agents/            # 按 Agent 差异化覆盖层（antigravity / codex / claude）
         └── platforms/         # 按操作系统差异化辅助脚本（mac / win）
 ```
+
+### Codex 本地目录识别
+
+安装和自检在 Codex 配置目录下的 `skills` 与用户目录下的 `.agents/skills` 中选择一个位置。依次优先已有本仓库挂载、已有用户技能、已有目录。条件相同时，显式设置了 `CODEX_HOME` 就优先其下的 `skills`，否则优先 `.agents/skills`。规则文件跟随 `CODEX_HOME`（默认 `~/.codex`）。可用 `python3 setup.py --maintainer --agent codex --dry-run` 预览目标。

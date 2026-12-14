@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 import platform
 import re
 import shutil
@@ -24,8 +25,8 @@ ANTIGRAVITY_CONFIG_DIR = Path.home() / ".gemini" / "config"
 ANTIGRAVITY_SKILLS_DIR = ANTIGRAVITY_CONFIG_DIR / "skills"
 ANTIGRAVITY_SKILLS_JSON = ANTIGRAVITY_CONFIG_DIR / "skills.json"
 ANTIGRAVITY_RULE_FILE = ANTIGRAVITY_CONFIG_DIR / "rules" / "skills-management.md"
-CODEX_DIR = Path.home() / ".codex"
-CODEX_SKILLS_DIR = CODEX_DIR / "skills"
+_paths = runpy.run_path(str(Path(__file__).resolve().with_name("codex_paths.py")))
+CODEX_DIR = _paths["codex_home"]()
 CODEX_AGENTS_MD = CODEX_DIR / "AGENTS.md"
 CLAUDE_DIR = Path.home() / ".claude"
 CLAUDE_SKILLS_DIR = CLAUDE_DIR / "skills"
@@ -846,14 +847,15 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
             f"Antigravity global rule (~/.gemini/config/rules/skills-management.md) is {agy_rule_status}"
         )
 
-    codex_dir_exists = CODEX_DIR.exists()
+    skills_root = _paths["skills_dir"](CODEX_DIR, lambda p: is_skill_mounted_to_repo(p, repo))
+    codex_dir_exists = CODEX_DIR.exists() or skills_root.exists()
     codex_rule_status = "not_installed"
     codex_sync_mounted = False
     if codex_dir_exists:
-        sync_link = CODEX_SKILLS_DIR / "sync-skills"
+        sync_link = skills_root / "sync-skills"
         codex_sync_mounted = is_skill_mounted_to_repo(sync_link, repo)
         if not codex_sync_mounted:
-            issues.append("Codex skill mount (~/.codex/skills/sync-skills) is missing or points elsewhere")
+            issues.append(f"Codex skill mount ({sync_link}) is missing or points elsewhere")
 
         if CODEX_AGENTS_MD.is_file():
             content = CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
@@ -877,7 +879,7 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
         else:
             codex_rule_status = "missing"
         if codex_rule_status != "ok":
-            issues.append(f"Codex global rule block in ~/.codex/AGENTS.md is {codex_rule_status}")
+            issues.append(f"Codex global rule block in {CODEX_AGENTS_MD} is {codex_rule_status}")
 
     claude_dir_exists = CLAUDE_DIR.exists()
     claude_sync_mounted = False

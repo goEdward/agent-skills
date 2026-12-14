@@ -62,7 +62,6 @@ class SyncToolAntigravityDoctorTests(unittest.TestCase):
             "ANTIGRAVITY_SKILLS_JSON": self.fake_agy_skills_json,
             "ANTIGRAVITY_RULE_FILE": self.fake_agy_rule,
             "CODEX_DIR": self.fake_home / ".codex",
-            "CODEX_SKILLS_DIR": self.fake_home / ".codex" / "skills",
             "CODEX_AGENTS_MD": self.fake_home / ".codex" / "AGENTS.md",
             "CLAUDE_DIR": self.fake_home / ".claude",
             "CLAUDE_SKILLS_DIR": self.fake_home / ".claude" / "skills",

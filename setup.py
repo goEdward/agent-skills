@@ -21,6 +21,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 import platform
 import re
 import shutil
@@ -55,8 +56,8 @@ ANTIGRAVITY_SKILLS_JSON = ANTIGRAVITY_CONFIG_DIR / "skills.json"
 ANTIGRAVITY_RULES_DIR = ANTIGRAVITY_CONFIG_DIR / "rules"
 ANTIGRAVITY_PLUGINS_DIR = ANTIGRAVITY_CONFIG_DIR / "plugins"
 
-CODEX_DIR = Path.home() / ".codex"
-CODEX_SKILLS_DIR = CODEX_DIR / "skills"
+_paths = runpy.run_path(str(SKILLS_DIR / "sync-skills" / "scripts" / "codex_paths.py"))
+CODEX_DIR = _paths["codex_home"]()
 CODEX_AGENTS_MD = CODEX_DIR / "AGENTS.md"
 
 CLAUDE_DIR = Path.home() / ".claude"
@@ -291,6 +292,9 @@ def is_managed_copy_for_repo(path: Path) -> bool:
 def is_managed_mount(path: Path) -> bool:
     """Return True if path is either a symlink/junction into this repo or a managed real directory copy."""
     return points_into_repo(path) or is_managed_copy_for_repo(path)
+
+
+CODEX_SKILLS_DIR = _paths["skills_dir"](CODEX_DIR, is_managed_mount)
 
 
 def iter_tree_files(root: Path) -> list[tuple[str, Path]]:
@@ -1071,7 +1075,7 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict
         cleaned = block_re.sub("", existing).strip()
         report["action"] = "removed"
         if not quiet:
-            print("  Removing managed block from ~/.codex/AGENTS.md (preserving user rules)")
+            print(f"  Removing managed block from {CODEX_AGENTS_MD} (preserving user rules)")
         if not dry_run:
             CODEX_AGENTS_MD.write_text((cleaned + "\n") if cleaned else "", encoding="utf-8")
         return report
@@ -1099,7 +1103,7 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict
 
     report["action"] = action
     if not quiet:
-        print(f"  {action.capitalize()} managed block in ~/.codex/AGENTS.md (existing content preserved)")
+        print(f"  {action.capitalize()} managed block in {CODEX_AGENTS_MD} (existing content preserved)")
     if not dry_run:
         CODEX_DIR.mkdir(parents=True, exist_ok=True)
         CODEX_AGENTS_MD.write_text(updated, encoding="utf-8")
@@ -1404,7 +1408,7 @@ def run_verify(
                     }
                 )
 
-        if agent in ("all", "codex") and (agent == "codex" or CODEX_DIR.exists()):
+        if agent in ("all", "codex") and (agent == "codex" or CODEX_DIR.exists() or CODEX_SKILLS_DIR.exists()):
             item["mounts"]["codex"] = _verify_agent_mount("codex", CODEX_SKILLS_DIR, skill)
 
         if agent == "claude" or (agent == "all" and CLAUDE_DIR.exists()):

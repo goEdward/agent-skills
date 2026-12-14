@@ -1,0 +1,27 @@
+"""Local Codex discovery shared by setup and the standalone doctor."""
+import os
+from pathlib import Path
+
+
+def codex_home():
+    configured = os.environ.get("CODEX_HOME", "").strip()
+    return Path(configured).expanduser().absolute() if configured else Path.home() / ".codex"
+
+
+def skills_dir(home, managed):
+    private = home / "skills"
+    shared = Path.home() / ".agents" / "skills"
+    # Explicit profiles prefer their own store on ties. Ignore bundled .system.
+    roots = (private, shared) if os.environ.get("CODEX_HOME", "").strip() else (shared, private)
+
+    def rank(root):
+        if not root.is_dir():
+            return 0
+        entries = [p for p in root.iterdir() if not p.name.startswith(".") and p.is_dir()]
+        if any(managed(p) for p in entries):
+            return 3
+        if any((p / "SKILL.md").is_file() for p in entries):
+            return 2
+        return 1
+
+    return max(roots, key=rank)
