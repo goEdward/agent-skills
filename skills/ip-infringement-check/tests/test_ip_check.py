@@ -197,16 +197,24 @@ class TestIpCheck(unittest.TestCase):
                     },
                 ],
             }
-            ip_check.enrich_patent_images(pat_res, max_previews=2)
+            ip_check.enrich_patent_images(pat_res, max_previews=-1)
             self.assertEqual(pat_res["items"][0].get("image_url", ""), "")
+            self.assertEqual(
+                pat_res["items"][0].get("pdf_url"),
+                "https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/D1136406",
+            )
             self.assertEqual(
                 pat_res["items"][1].get("image_url"),
                 "https://patentimages.storage.googleapis.com/11/22/33/full0.png",
             )
             md = "\n".join(
-                ip_check.format_patents_markdown(pat_res, heading="外观设计专利", as_table=True, preview_images=2)
+                ip_check.format_patents_markdown(pat_res, heading="外观设计专利", as_table=True, preview_images=-1)
             )
             self.assertIn("| 专利号 | 外观图（点图放大） |", md)
+            self.assertIn(
+                "[官方PDF看图](https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/D1136406)",
+                md,
+            )
             self.assertIn(
                 "[![USD1019011S1](https://patentimages.storage.googleapis.com/aa/bb/cc/thumb0.png)](https://patentimages.storage.googleapis.com/11/22/33/full0.png)",
                 md,
