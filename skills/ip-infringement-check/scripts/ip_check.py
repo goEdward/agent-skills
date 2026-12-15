@@ -707,6 +707,138 @@ def normalize_patent_number(raw_id: str) -> str:
     return compact
 
 
+def parse_patent_page_media(html: str) -> Dict[str, Any]:
+    """Extract representative full figure URLs, thumbnail URLs, and PDF URL from a Google Patents HTML page."""
+    if not html:
+        return {"full_images": [], "thumbnails": [], "pdf_url": ""}
+    full_images: List[str] = []
+    thumbnails: List[str] = []
+    seen_full = set()
+    seen_thumb = set()
+
+    for m in re.finditer(
+        r'<meta[^>]+itemprop="full"[^>]+content="(https://patentimages\.storage\.googleapis\.com/[^"]+\.png)"',
+        html,
+        re.I,
+    ):
+        u = m.group(1).strip()
+        if u not in seen_full:
+            seen_full.add(u)
+            full_images.append(u)
+
+    for m in re.finditer(
+        r'<img[^>]+itemprop="thumbnail"[^>]+src="(https://patentimages\.storage\.googleapis\.com/[^"]+\.png)"',
+        html,
+        re.I,
+    ):
+        u = m.group(1).strip()
+        if u not in seen_thumb:
+            seen_thumb.add(u)
+            thumbnails.append(u)
+
+    pdf_match = re.search(
+        r'https://patentimages\.storage\.googleapis\.com/[^\s"<>]+\.pdf',
+        html,
+        re.I,
+    )
+    return {
+        "full_images": full_images,
+        "thumbnails": thumbnails,
+        "pdf_url": pdf_match.group(0) if pdf_match else "",
+    }
+
+
+def _url_is_public_ok(url: str, timeout: int = 4) -> bool:
+    """Fast HEAD check so newly granted 403 placeholder patent images are skipped instead of broken."""
+    if not url:
+        return False
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 400
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def fetch_patent_media(patent_url: str, timeout: int = 6) -> Dict[str, str]:
+    """Fetch a single Google Patents detail page and return a verified public cover figure + PDF URL."""
+    if not patent_url or "patents.google.com/patent/" not in patent_url:
+        return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
+    status, body, err = http_request(patent_url, timeout=timeout, retries=1)
+    if err or status != 200 or not body:
+        return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
+    parsed = parse_patent_page_media(body)
+    image_url = ""
+    thumb_url = ""
+    for cand in parsed["full_images"][:2]:
+        if _url_is_public_ok(cand, timeout=min(4, timeout)):
+            image_url = cand
+            break
+    for cand in parsed["thumbnails"][:2]:
+        if _url_is_public_ok(cand, timeout=min(4, timeout)):
+            thumb_url = cand
+            break
+    if not image_url and thumb_url:
+        image_url = thumb_url
+    return {
+        "image_url": image_url,
+        "thumbnail_url": thumb_url,
+        "pdf_url": parsed["pdf_url"],
+    }
+
+
+def enrich_patent_images(
+    pat_res: Optional[Dict[str, Any]],
+    max_previews: int = 2,
+    max_probe: int = 5,
+    timeout: int = 6,
+) -> Optional[Dict[str, Any]]:
+    """Concurrently enrich top design patent items with verified cover figure URLs (skips CN...S & 403 placeholders)."""
+    if not pat_res or not pat_res.get("ok") or max_previews <= 0:
+        return pat_res
+    items = pat_res.get("items") or []
+    if not items:
+        return pat_res
+
+    already_ready = sum(1 for it in items if it.get("image_url"))
+    if already_ready >= max_previews:
+        return pat_res
+
+    candidates: List[Dict[str, Any]] = []
+    for it in items:
+        pub = str(it.get("publication_number") or "").upper()
+        url = str(it.get("patent_url") or "")
+        # Skip CN design patents (Google Patents rarely hosts CNIPA design drawings)
+        if re.match(r"^CN\d+S$", pub):
+            continue
+        if it.get("image_url"):
+            continue
+        if url and "patents.google.com/patent/" in url:
+            candidates.append(it)
+        if len(candidates) >= max(max_probe, max_previews + 2):
+            break
+
+    if not candidates:
+        return pat_res
+
+    with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as ex:
+        fut_map = {ex.submit(fetch_patent_media, it["patent_url"], timeout): it for it in candidates}
+        for fut in as_completed(fut_map):
+            it = fut_map[fut]
+            try:
+                media = fut.result()
+            except Exception:
+                continue
+            if media.get("image_url"):
+                it["image_url"] = media["image_url"]
+            if media.get("thumbnail_url") and not it.get("thumbnail_url"):
+                it["thumbnail_url"] = media["thumbnail_url"]
+            if media.get("pdf_url") and not it.get("pdf_url"):
+                it["pdf_url"] = media["pdf_url"]
+
+    return pat_res
+
+
 def build_ppubs_query(
     query: str = "",
     patent_type: str = "DESIGN",
@@ -1555,7 +1687,11 @@ def compute_overall_risk(scan_result: Dict[str, Any]) -> Tuple[str, int, str]:
 
 
 def format_patents_markdown(
-    pat_res: Dict[str, Any], heading: str, as_table: bool = True, empty_note: str = ""
+    pat_res: Dict[str, Any],
+    heading: str,
+    as_table: bool = True,
+    empty_note: str = "",
+    preview_images: int = 0,
 ) -> List[str]:
     lines: List[str] = []
     broad_tag = " · 全文宽召回兜底" if pat_res.get("match_mode") == "broad" else ""
@@ -1576,8 +1712,9 @@ def format_patents_markdown(
             link_parts = []
             if it.get("patent_url"):
                 link_parts.append(f"[详情]({it['patent_url']})")
-            if it.get("thumbnail_url"):
-                link_parts.append(f"[外观图]({it['thumbnail_url']})")
+            img_link = it.get("image_url") or it.get("thumbnail_url")
+            if img_link:
+                link_parts.append(f"[主图]({img_link})")
             if it.get("pdf_url"):
                 link_parts.append(f"[PDF]({it['pdf_url']})")
             lines.append(
@@ -1586,14 +1723,40 @@ def format_patents_markdown(
     else:
         for it in pat_res["items"]:
             extra_links = ""
-            if it.get("thumbnail_url"):
-                extra_links += f" / [外观图]({it['thumbnail_url']})"
+            img_link = it.get("image_url") or it.get("thumbnail_url")
+            if img_link:
+                extra_links += f" / [主图]({img_link})"
             if it.get("pdf_url"):
                 extra_links += f" / [PDF]({it['pdf_url']})"
             lines.append(
                 f"- `{it.get('publication_number', '')}` **{it.get('title', '')}**（{it.get('assignee') or '未知持有人'}，申请日 {it.get('filing_date', '')}）[详情]({it.get('patent_url', '')})"
                 + extra_links
             )
+    if preview_images > 0 and pat_res.get("ok") and pat_res.get("items"):
+        preview_items = [
+            it for it in pat_res["items"] if (it.get("image_url") or it.get("thumbnail_url"))
+        ][:preview_images]
+        if preview_items:
+            lines.append("")
+            lines.append(f"#### 关键外观专利主图预览（前 {len(preview_items)} 条，便于快速辨识产品形态）")
+            for it in preview_items:
+                pub = it.get("publication_number", "")
+                title = str(it.get("title") or "").strip() or "Design Patent"
+                asg = str(it.get("assignee") or "").strip()
+                dt = it.get("grant_date") or it.get("publication_date") or it.get("filing_date") or ""
+                meta_bits = [x for x in [asg, dt] if x and x != "-"]
+                meta_txt = f"（{' · '.join(meta_bits)}）" if meta_bits else ""
+                img_u = it.get("image_url") or it.get("thumbnail_url")
+                extras = []
+                if it.get("patent_url"):
+                    extras.append(f"[查看全部视图]({it['patent_url']})")
+                if it.get("pdf_url"):
+                    extras.append(f"[PDF]({it['pdf_url']})")
+                extra_txt = f" {' / '.join(extras)}" if extras else ""
+                lines.append(f"- **`{pub}` · {title}**{meta_txt}{extra_txt}")
+                lines.append("")
+                lines.append(f"  ![{pub} - {title}]({img_u})")
+                lines.append("")
     has_cn_design_without_img = any(
         re.match(r"^CN\d+S$", str(it.get("publication_number") or "").upper())
         and not it.get("thumbnail_url")
@@ -1731,6 +1894,7 @@ def format_markdown_report(result: Dict[str, Any]) -> str:
                 heading="1. 外观设计专利",
                 as_table=True,
                 empty_note="未检出直接匹配的公开外观专利（注意：动物/玩偶/摆件等造型类外观专利标题常仅写 Coaster/Toy 等抽象词，文本 0 命中绝不等于无专利，请务必结合图搜与审查盲区复核）。",
+                preview_images=int(meta.get("preview_images", 2) or 0),
             )
         )
 
@@ -1857,6 +2021,7 @@ def run_single_scan(
     limit: int = 8,
     max_tm_terms: int = 8,
     include_utility: bool = True,
+    preview_images: int = 2,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     alias_list = [a.strip() for a in (aliases or []) if a and a.strip()]
@@ -1981,6 +2146,8 @@ def run_single_scan(
         }
 
         design_patents = fut_design.result()
+        if preview_images > 0 and design_patents and design_patents.get("ok"):
+            enrich_patent_images(design_patents, max_previews=preview_images)
         utility_patents = fut_utility.result() if fut_utility else None
         assignee_patents = fut_assignee.result() if fut_assignee else None
         owner_trademarks = fut_owner_tm.result() if fut_owner_tm else None
@@ -2026,6 +2193,7 @@ def run_single_scan(
             "aliases": alias_list,
             "suspected_ip": suspected_ip_list,
             "nice_class": ic_norm,
+            "preview_images": preview_images,
             "elapsed_sec": round(time.monotonic() - t0, 2),
         },
         "marketplace_signal": marketplace_signal,
@@ -2140,6 +2308,7 @@ def cmd_scan(args: argparse.Namespace) -> Dict[str, Any]:
         prefer_ppubs=args.ppubs_first,
         limit=args.limit,
         max_tm_terms=args.max_tm_terms,
+        preview_images=getattr(args, "preview_images", 2),
     )
 
 
@@ -2168,6 +2337,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_scan.add_argument("--ip-resemblance", action="store_true", help="Flag if product visually resembles a known cartoon/film/game IP (overrides benign public-mold downgrade)")
     p_scan.add_argument("--visual-checked", action="store_true", help="Confirm main product image was visually checked and has no hidden character/franchise IP resemblance")
     p_scan.add_argument("--ppubs-first", action="store_true", help="Query official USPTO PPUBS before Google Patents for US searches to skip 503 latency")
+    p_scan.add_argument("--preview-images", type=int, default=2, help="Number of key design patent cover images to fetch and preview inline (0 to disable)")
     p_scan.add_argument("--limit", type=int, default=8, help="Max results per section")
     p_scan.add_argument("--max-tm-terms", type=int, default=8, help="Max trademark terms to query")
     p_scan.add_argument("--format", choices=["markdown", "json"], default="markdown")
@@ -2200,6 +2370,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_pat.add_argument("--type", dest="patent_type", default="DESIGN", choices=["DESIGN", "PATENT", "ALL"])
     p_pat.add_argument("--after-year", type=int, default=None)
     p_pat.add_argument("--ppubs-first", action="store_true", help="Query official USPTO PPUBS before Google Patents for US searches")
+    p_pat.add_argument("--preview-images", type=int, default=2, help="Number of key design patent cover images to fetch and preview inline (0 to disable)")
     p_pat.add_argument("--limit", type=int, default=10)
     p_pat.add_argument("--format", choices=["markdown", "json"], default="json")
 
@@ -2241,6 +2412,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     limit=args.limit,
                     max_tm_terms=3,
                     include_utility=False,
+                    preview_images=0,
                 )
                 for it in items
             ]
@@ -2331,9 +2503,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             limit=args.limit,
             prefer_ppubs=args.ppubs_first,
         )
+        preview_n = getattr(args, "preview_images", 2)
+        if args.patent_type == "DESIGN" and preview_n > 0:
+            enrich_patent_images(out, max_previews=preview_n)
         if args.format == "markdown":
             title_lbl = f"专利检索：`{args.query or args.assignee}`（{args.country} · {args.patent_type}）"
-            print("\n".join(format_patents_markdown(out, heading=title_lbl, as_table=True)))
+            print(
+                "\n".join(
+                    format_patents_markdown(
+                        out,
+                        heading=title_lbl,
+                        as_table=True,
+                        preview_images=preview_n if args.patent_type == "DESIGN" else 0,
+                    )
+                )
+            )
         else:
             print(json.dumps(out, ensure_ascii=False, indent=2))
     elif args.command == "copyright":

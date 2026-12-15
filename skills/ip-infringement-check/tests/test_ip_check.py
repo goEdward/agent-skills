@@ -141,9 +141,74 @@ class TestIpCheck(unittest.TestCase):
                 }
             ],
         }
-        md_us = "\n".join(ip_check.format_patents_markdown(us_res, heading="外观专利", as_table=True))
+        md_us = "\n".join(
+            ip_check.format_patents_markdown(us_res, heading="外观专利", as_table=True, preview_images=2)
+        )
         self.assertIn("[PDF](https://patentimages.storage.googleapis.com/example.pdf)", md_us)
         self.assertNotIn("中国外观专利看图提示", md_us)
+
+    def test_parse_patent_page_media_and_inline_preview(self):
+        html = (
+            '<li itemprop="images">'
+            '<img itemprop="thumbnail" src="https://patentimages.storage.googleapis.com/aa/bb/cc/thumb0.png">'
+            '<meta itemprop="full" content="https://patentimages.storage.googleapis.com/11/22/33/full0.png">'
+            '</li>'
+            '<a href="https://patentimages.storage.googleapis.com/dd/ee/ff/USD1019011.pdf">PDF</a>'
+        )
+        parsed = ip_check.parse_patent_page_media(html)
+        self.assertEqual(parsed["full_images"], ["https://patentimages.storage.googleapis.com/11/22/33/full0.png"])
+        self.assertEqual(parsed["thumbnails"], ["https://patentimages.storage.googleapis.com/aa/bb/cc/thumb0.png"])
+        self.assertEqual(parsed["pdf_url"], "https://patentimages.storage.googleapis.com/dd/ee/ff/USD1019011.pdf")
+
+        # Enrich skips 403/missing images and keeps valid public cover figures
+        orig_fetch = ip_check.fetch_patent_media
+        try:
+            def fake_fetch(url, timeout=6):
+                if "USD1136406S1" in url:
+                    return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
+                return {
+                    "image_url": "https://patentimages.storage.googleapis.com/11/22/33/full0.png",
+                    "thumbnail_url": "https://patentimages.storage.googleapis.com/aa/bb/cc/thumb0.png",
+                    "pdf_url": "https://patentimages.storage.googleapis.com/dd/ee/ff/USD1019011.pdf",
+                }
+            ip_check.fetch_patent_media = fake_fetch
+            pat_res = {
+                "source": "USPTO PPUBS",
+                "ok": True,
+                "total": 2,
+                "items": [
+                    {
+                        "publication_number": "USD1136406S1",
+                        "title": "New bandana",
+                        "assignee": "-",
+                        "filing_date": "2024-12-03",
+                        "grant_date": "2026-07-21",
+                        "patent_url": "https://patents.google.com/patent/USD1136406S1/en",
+                    },
+                    {
+                        "publication_number": "USD1019011S1",
+                        "title": "Pet bandana",
+                        "assignee": "WAG LLC",
+                        "filing_date": "2023-07-27",
+                        "grant_date": "2024-03-19",
+                        "patent_url": "https://patents.google.com/patent/USD1019011S1/en",
+                    },
+                ],
+            }
+            ip_check.enrich_patent_images(pat_res, max_previews=2)
+            self.assertEqual(pat_res["items"][0].get("image_url", ""), "")
+            self.assertEqual(
+                pat_res["items"][1].get("image_url"),
+                "https://patentimages.storage.googleapis.com/11/22/33/full0.png",
+            )
+            md = "\n".join(
+                ip_check.format_patents_markdown(pat_res, heading="外观设计专利", as_table=True, preview_images=2)
+            )
+            self.assertIn("关键外观专利主图预览", md)
+            self.assertIn("![USD1019011S1 - Pet bandana](https://patentimages.storage.googleapis.com/11/22/33/full0.png)", md)
+            self.assertNotIn("![USD1136406S1", md)
+        finally:
+            ip_check.fetch_patent_media = orig_fetch
 
     def test_format_markdown_report_handles_empty_gracefully(self):
         sample = {
@@ -248,8 +313,10 @@ class TestIpCheck(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         orig = ip_check.search_patents
+        orig_enrich = ip_check.enrich_patent_images
         try:
             ip_check.search_patents = lambda **kw: {"ok": True, "captured_query": kw.get("query")}
+            ip_check.enrich_patent_images = lambda pat_res, **kw: pat_res
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = ip_check.main(["patent", "--product", "bottle opener", "--type", "DESIGN"])
@@ -257,6 +324,7 @@ class TestIpCheck(unittest.TestCase):
             self.assertIn("bottle opener", buf.getvalue())
         finally:
             ip_check.search_patents = orig
+            ip_check.enrich_patent_images = orig_enrich
 
     def test_load_batch_items_comma_list(self):
         items = ip_check.load_batch_items(products_arg="phone stand, garlic press", default_country="US")
@@ -356,8 +424,10 @@ class TestIpCheck(unittest.TestCase):
         orig_tm_root = ip_check.discover_uspto_tm_root
         orig_tm = ip_check.search_uspto_trademarks
         orig_pat = ip_check.search_patents
+        orig_enrich = ip_check.enrich_patent_images
         orig_cr = ip_check.search_us_copyright
         try:
+            ip_check.enrich_patent_images = lambda pat_res, **kw: pat_res
             ip_check.discover_uspto_tm_root = lambda: "https://tmsearch.uspto.gov/prod/"
             ip_check.search_uspto_trademarks = lambda **kw: {
                 "source": "USPTO Trademark Search",
@@ -436,6 +506,7 @@ class TestIpCheck(unittest.TestCase):
             ip_check.discover_uspto_tm_root = orig_tm_root
             ip_check.search_uspto_trademarks = orig_tm
             ip_check.search_patents = orig_pat
+            ip_check.enrich_patent_images = orig_enrich
             ip_check.search_us_copyright = orig_cr
 
     def test_search_patents_prefer_ppubs_and_single_flight_probe(self):
