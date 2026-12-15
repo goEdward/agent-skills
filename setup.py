@@ -6,8 +6,8 @@ Works regardless of which local directory the GitHub repository is cloned into.
 
 Modes:
   - Default (clean consumer): installs business skills only; NEVER installs maintainer-only skills
-    (sync-skills, skill-auditor) or maintainer sync rules (skills-management.md / Codex AGENTS.md).
-  - --maintainer: installs default skills plus sync-skills & skill-auditor plus maintainer global sync rules.
+    (sync-skills, skill-auditor) or maintainer sync rules. Selected web-access installs client routing.
+  - --maintainer: installs default skills plus sync-skills & skill-auditor plus maintainer global sync rules and Codex descriptions.
   - --only a,b: mount only the specified skill names (maintainer sync rules are installed ONLY if
     sync-skills is explicitly included in --only or --maintainer is set).
   - --init-secrets: create missing local secret files from templates (STRICTLY NEVER overwrites existing files).
@@ -57,6 +57,9 @@ ANTIGRAVITY_RULES_DIR = ANTIGRAVITY_CONFIG_DIR / "rules"
 ANTIGRAVITY_PLUGINS_DIR = ANTIGRAVITY_CONFIG_DIR / "plugins"
 
 _paths = runpy.run_path(str(SKILLS_DIR / "sync-skills" / "scripts" / "codex_paths.py"))
+_config = runpy.run_path(str(SKILLS_DIR / "sync-skills" / "scripts" / "install_config.py"))
+backup = _config["backup"]
+descriptions = _config["descriptions"]
 CODEX_DIR = _paths["codex_home"]()
 CODEX_AGENTS_MD = CODEX_DIR / "AGENTS.md"
 
@@ -879,6 +882,7 @@ def cleanup_legacy_antigravity_skills_json(dry_run: bool, quiet: bool) -> list[s
         print(f"  Cleaning {len(removed_paths)} legacy repo entry(s) from {ANTIGRAVITY_SKILLS_JSON}")
     if dry_run:
         return removed_paths
+    backup(ANTIGRAVITY_SKILLS_JSON)
     other_keys = {k for k in config if k != "entries"}
     if not preserved and not other_keys:
         ANTIGRAVITY_SKILLS_JSON.unlink(missing_ok=True)
@@ -964,7 +968,7 @@ def is_managed_antigravity_rule(child: Path, repo_rules: dict[str, Path]) -> boo
     if points_into_repo(child):
         return True
     src = repo_rules.get(child.name)
-    if src is None or not child.is_file():
+    if src is None or not child.is_file() or child.is_symlink():
         return False
     try:
         child_text = child.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
@@ -973,11 +977,9 @@ def is_managed_antigravity_rule(child: Path, repo_rules: dict[str, Path]) -> boo
         return False
     if child_text == src_text:
         return True
-    if child.name == SKILL_MGMT_RULE_SRC.name and "# Personal Skill Management Rule" in child_text:
-        return True
-    if child.name == "web-access-routing.md" and "# Web Access 路由规则" in child_text:
-        return True
-    return False
+    marker = child.parent / ".agent-skills-backups" / (child.name + ".sha256")
+    return marker.is_file() and marker.read_text(encoding="ascii") == hashlib.sha256(child.read_bytes()).hexdigest()
+
 
 
 def sync_antigravity_rules(
@@ -1005,6 +1007,7 @@ def sync_antigravity_rules(
                     if not quiet:
                         print(f"  Removing managed rule: {child.name}")
                     if not dry_run:
+                        backup(child)
                         child.unlink()
         return report
 
@@ -1019,10 +1022,16 @@ def sync_antigravity_rules(
                 if not quiet:
                     print(f"  Pruning unselected rule: {child.name}")
                 if not dry_run:
+                    backup(child)
                     child.unlink()
 
     for filename, src in sources:
         dst = ANTIGRAVITY_RULES_DIR / filename
+        if path_entry_exists(dst) and not is_managed_antigravity_rule(dst, all_repo_rules):
+            report.setdefault("conflicts", []).append(filename)
+            if not quiet:
+                print(f"  SKIP     unmanaged rule {filename}")
+            continue
         report["installed"].append(filename)
         if dry_run:
             if not quiet:
@@ -1037,7 +1046,10 @@ def sync_antigravity_rules(
                         continue
                 except OSError:
                     pass
+            backup(dst)
             link_or_copy_file(src, dst)
+            marker = dst.parent / ".agent-skills-backups" / (filename + ".sha256")
+            _config["atomic"](marker, hashlib.sha256(dst.read_bytes()).hexdigest().encode())
             if not quiet:
                 print(f"  Copied   {filename} <- {src.relative_to(REPO_ROOT).as_posix()}")
             continue
@@ -1049,8 +1061,10 @@ def sync_antigravity_rules(
                     continue
             except OSError:
                 pass
+            backup(dst)
             dst.unlink()
         elif dst.exists():
+            backup(dst)
             dst.unlink()
         link_or_copy_file(src, dst)
         if not quiet:
@@ -1059,7 +1073,13 @@ def sync_antigravity_rules(
     return report
 
 
-def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict[str, Any]:
+def codex_body(maintainer, web):
+    body = strip_frontmatter(SKILL_MGMT_RULE_SRC.read_text(encoding="utf-8")) if maintainer else ""
+    return _paths["with_web_rule"](body, SKILLS_DIR).strip() if web else body
+
+
+def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False,
+                    *, maintainer=True, web=True) -> dict[str, Any]:
     report: dict[str, Any] = {"target": str(CODEX_AGENTS_MD), "action": "noop"}
     if not quiet:
         print(f"\n[codex:rule] Target: {CODEX_AGENTS_MD}")
@@ -1069,31 +1089,37 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict
     )
 
     existing = (
-        CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
+        CODEX_AGENTS_MD.read_bytes().decode("utf-8")
         if CODEX_AGENTS_MD.is_file()
         else ""
     )
 
-    if uninstall:
+    if (existing.count(MANAGED_BLOCK_START) != existing.count(MANAGED_BLOCK_END)
+            or existing.count(MANAGED_BLOCK_START) != len(block_re.findall(existing))
+            or existing.count(MANAGED_BLOCK_START) > 1 or CODEX_AGENTS_MD.is_symlink()):
+        raise ValueError("Check Codex AGENTS.md markers or symlink before installing rules")
+    body = "" if uninstall else codex_body(maintainer, web)
+    if not body:
         if not block_re.search(existing):
             if not quiet:
                 print("  Nothing to uninstall.")
             return report
-        cleaned = block_re.sub("", existing).strip()
+        match = block_re.search(existing)
+        prefix, suffix = existing[:match.start()], existing[match.end():]
+        if prefix.endswith("\n\n") and suffix == "\n":
+            prefix, suffix = prefix[:-2], ""
+        cleaned = prefix + suffix
         report["action"] = "removed"
         if not quiet:
             print(f"  Removing managed block from {CODEX_AGENTS_MD} (preserving user rules)")
         if not dry_run:
-            CODEX_AGENTS_MD.write_text((cleaned + "\n") if cleaned else "", encoding="utf-8")
+            backup(CODEX_AGENTS_MD)
+            if cleaned.strip():
+                _config["atomic"](CODEX_AGENTS_MD, cleaned.encode())
+            else:
+                CODEX_AGENTS_MD.unlink()
         return report
 
-    if not SKILL_MGMT_RULE_SRC.is_file():
-        if not quiet:
-            print(f"  SKIP: template missing at {SKILL_MGMT_RULE_SRC}")
-        return report
-
-    body = strip_frontmatter(SKILL_MGMT_RULE_SRC.read_text(encoding="utf-8", errors="replace"))
-    body = _paths["with_web_rule"](body, SKILLS_DIR)
     managed_block = f"{MANAGED_BLOCK_START}\n{body}\n{MANAGED_BLOCK_END}"
 
     if block_re.search(existing):
@@ -1105,7 +1131,7 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict
             return report
         action = "updated"
     else:
-        prefix = existing.rstrip()
+        prefix = existing
         updated = f"{prefix}\n\n{managed_block}\n" if prefix else f"{managed_block}\n"
         action = "appended"
 
@@ -1114,7 +1140,8 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict
         print(f"  {action.capitalize()} managed block in {CODEX_AGENTS_MD} (existing content preserved)")
     if not dry_run:
         CODEX_DIR.mkdir(parents=True, exist_ok=True)
-        CODEX_AGENTS_MD.write_text(updated, encoding="utf-8")
+        backup(CODEX_AGENTS_MD)
+        _config["atomic"](CODEX_AGENTS_MD, updated.encode())
     return report
 
 
@@ -1418,6 +1445,15 @@ def run_verify(
 
         if agent in ("all", "codex") and (agent == "codex" or CODEX_DIR.exists() or CODEX_SKILLS_DIR.exists()):
             item["mounts"]["codex"] = _verify_agent_mount("codex", CODEX_SKILLS_DIR, skill)
+            if item["mounts"]["codex"] == "ok":
+                mode = _config["invocation"](CODEX_SKILLS_DIR / name, CODEX_DIR)
+                item["codexInvocation"] = mode
+                if mode in ("disabled", "manual-review"):
+                    warnings.append(f"[codex] {name}: {mode}")
+                elif name in {"amazon-ads-optimizer", "amazon-st-search-terms", "skill-auditor"} and mode != "explicit":
+                    errors.append(f"[codex] {name} should be explicit-only")
+                elif name == "web-access" and mode == "explicit":
+                    warnings.append("[codex] web-access is explicit-only, check routing")
 
         if agent == "claude" or (agent == "all" and CLAUDE_DIR.exists()):
             item["mounts"]["claude"] = _verify_agent_mount("claude", CLAUDE_SKILLS_DIR, skill)
@@ -1526,7 +1562,7 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
     codex_links = [s["name"] for s in all_skills if is_managed_mount(CODEX_SKILLS_DIR / s["name"])]
     codex_rule_ok = (
         CODEX_AGENTS_MD.is_file()
-        and MANAGED_BLOCK_START in CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
+        and "# Personal Skill Management Rule" in CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
     )
     claude_installed = CLAUDE_DIR.exists()
     claude_links = (
@@ -1561,6 +1597,8 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
                 "mountedCount": len(codex_links),
                 "totalSkills": len(all_skills),
                 "maintainerRuleInstalled": codex_rule_ok,
+                "skillDescriptions": descriptions(CODEX_DIR),
+                "webRouting": CODEX_AGENTS_MD.is_file() and "# Web Access" in CODEX_AGENTS_MD.read_text(encoding="utf-8"),
             },
             "claude": {
                 "installed": claude_installed,
@@ -1632,7 +1670,7 @@ def main() -> int:
     parser.add_argument("--status", action="store_true", help="Show current mount and rule status")
     parser.add_argument("--json", action="store_true", help="Output structured JSON where supported")
     parser.add_argument("--rules-only", action="store_true", help="Only install/update rules")
-    parser.add_argument("--no-rules", action="store_true", help="Skip all rule installations")
+    parser.add_argument("--no-rules", action="store_true", help="Leave global rules and Codex description settings unchanged")
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without changing files")
     parser.add_argument("--force", action="store_true", help="Replace existing non-managed links/folders")
     parser.add_argument("--uninstall", action="store_true", help="Remove mounts and rules managed by this repo")
@@ -1640,6 +1678,8 @@ def main() -> int:
     args = parser.parse_args()
     all_skills = discover_skills()
 
+    if args.only and args.uninstall:
+        parser.error("--uninstall removes all managed mounts for the chosen agent. Do not combine with --only.")
     if args.status:
         print_status(all_skills, as_json=args.json)
         return 0
@@ -1651,10 +1691,29 @@ def main() -> int:
     selected_names = {s["name"] for s in selected_skills}
     include_maintainer_rules = maintainer_mode or ("sync-skills" in selected_names)
 
+    web = "web-access" in selected_names
+    only_opt_in = bool(selected_skills) and all(s["manifest"].get("optInOnly") for s in selected_skills)
+    manage_rules = not args.no_rules and (not only_opt_in or args.uninstall)
     if args.verify:
         result = run_verify(
             selected_skills, agent=args.agent, user_mode=not include_maintainer_rules
         )
+        if args.agent in ("all", "codex"):
+            status = descriptions(CODEX_DIR)
+            result["codexSkillDescriptions"] = status
+            if status != "included":
+                result["warnings"].append(f"Codex skill descriptions: {status}. Optional: [features] omit_skill_descriptions = false")
+            if manage_rules:
+                body = codex_body(include_maintainer_rules, web)
+                content = CODEX_AGENTS_MD.read_text(encoding="utf-8") if CODEX_AGENTS_MD.is_file() else ""
+                if body and f"{MANAGED_BLOCK_START}\n{body}\n{MANAGED_BLOCK_END}" not in content:
+                    result["errors"].append("Codex global rules missing or outdated")
+        if manage_rules and args.agent in ("all", "antigravity"):
+            for name, src in collect_antigravity_rule_sources(selected_skills, include_maintainer_rules=include_maintainer_rules):
+                dst = ANTIGRAVITY_RULES_DIR / name
+                if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+                    result["errors"].append(f"Antigravity rule missing or outdated: {name}")
+        result["ok"] = not result["errors"]
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
@@ -1728,8 +1787,12 @@ def main() -> int:
                 quiet=quiet,
             )
 
-    if not args.no_rules:
-        if args.agent in ("all", "antigravity"):
+    if manage_rules:
+        def web_conflict(client):
+            skipped = summary.get(client + "Skills", {}).get("skippedConflicts", [])
+            return any(Path(item).name == "web-access" for item in skipped)
+
+        if args.agent in ("all", "antigravity") and not web_conflict("antigravity"):
             summary["antigravityRules"] = sync_antigravity_rules(
                 selected_skills,
                 include_maintainer_rules=include_maintainer_rules,
@@ -1737,10 +1800,20 @@ def main() -> int:
                 uninstall=args.uninstall,
                 quiet=quiet,
             )
-        if args.agent in ("all", "codex") and (include_maintainer_rules or args.uninstall):
+        if args.agent in ("all", "codex") and not web_conflict("codex"):
             summary["codexRule"] = sync_codex_rule(
-                dry_run=args.dry_run, uninstall=args.uninstall, quiet=quiet
+                dry_run=args.dry_run, uninstall=args.uninstall, quiet=quiet,
+                maintainer=include_maintainer_rules, web=web
             )
+            action = "restore" if args.uninstall else ("apply" if maintainer_mode else "check")
+            status = descriptions(CODEX_DIR, action, args.dry_run)
+            summary["codexSkillDescriptions"] = status
+            if not quiet:
+                print(f"  Codex skill descriptions: {status}")
+                if status in ("default", "omitted"):
+                    print("  Optional: set [features] omit_skill_descriptions = false in config.toml")
+                if status in ("manual-review", "changed-since-install", "requires-python-3.11"):
+                    print("  Configuration unchanged. Check config.toml and local backups.")
 
     if args.init_secrets and not args.uninstall:
         summary["secretsInit"] = init_missing_secrets(

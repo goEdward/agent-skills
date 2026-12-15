@@ -2,7 +2,7 @@
 
 一套同时适配 **macOS / Windows** 与 **Antigravity（反重力）/ Codex / Claude Code** 的 Skill 集合。
 
-核心设计：**一个 Skill 一个独立大目录**，默认安装模式**仅安装业务 Skill，绝不自动安装同步工具或作者维护规则**；所有隐私配置物理隔离在仓库外部，**更新永不覆盖本地文件**。
+核心设计：**一个 Skill 一个独立大目录**，默认安装模式**仅安装业务 Skill，绝不自动安装同步工具或作者维护规则**；所有隐私配置物理隔离在仓库外部，**更新不覆盖本地隐私文件**。
 
 ---
 
@@ -17,6 +17,8 @@
 - **后续一键更新**：
   > 请帮我更新本地已安装的 `agent-skills` 到 GitHub 最新版并刷新挂载，严禁覆盖我的本地隐私配置文件。
 
+先读[客户端配置与恢复](#install-policy)，按目标客户端和原安装模式执行。
+
 ### 给 AI 的标准安装 / 更新协议（AI Agents: Follow Strictly）
 
 当你受用户委托安装或更新本仓库时，**严格按以下 5 步执行**，不要手写软链接或手动改写各 Agent 内部配置：
@@ -29,7 +31,7 @@
    - Windows：`py -3 "<dir>\setup.py" --init-secrets`（无 `py` 时用 `python`；重跑会自动把旧版 Junction 迁移为受管真实目录，并在 `git pull` 后按哈希自动同步最新内容）
    - 若用户本机已有同名非托管目录导致 `SKIP`，**不要擅自加 `--force` 强删**，先检查旧目录是否有未迁移的隐私文件并向用户确认。
 3. **运行安装后结构化验收与冲突排查**：
-   - `python3 "<dir>/setup.py" --verify --json`（如指定了 `--only`，带相同 `--only` 参数）。
+   - `python3 "<dir>/setup.py" --verify --json`（沿用安装时的 `--agent`、`--only`、`--maintainer` 和 `--no-rules` 等选择参数）。
    - 必须检查 `errors`、`onboardingActions` 与每个 Skill 的 `mounts` / `secrets.status`（区分 `configured` 与未填写的 `template_default` / `template_placeholder`）。
    - **Antigravity 旧插件去重**：若校验输出出现 `legacy_plugin`（说明 `~/.gemini/config/plugins/<name>` 存在同名旧插件，会导致 `/` 菜单重复或遮挡新版），**不要手动修改 `~/.gemini/config/config.json` 或直接删除插件目录**，而是输出直达链接 `[<name>](customization://<name>)`，引导用户在 Customizations 页面一键关闭或卸载旧插件。
    - **冲突目录告警**：若出现 `conflict_non_managed`（`SKIP`），必须明确提醒用户当前生效的仍是旧目录，确认无未迁移隐私后再决定是否替换。
@@ -45,10 +47,50 @@
 
 ---
 
+<a id="install-policy"></a>
+### 客户端配置与恢复
+
+安装前先确认用户要用的客户端和已有安装方式。只装一个客户端时指定 `--agent codex`、`--agent antigravity` 或 `--agent claude`。默认 all 包括 Codex、Antigravity 和已安装的 Claude Code。先带 `--dry-run` 预览并告知全局影响。只改本仓库管理的部分。更新时沿用原模式与选项，避免切换模式删除已有维护者规则。普通 `--only` 是目标集合，可能清理未选中的受管挂载。单装 Blender 为增量。
+
+| 客户端 | 普通安装选中 web-access | 维护者模式追加行为 |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/skills/) | 在 CODEX_HOME（默认 `~/.codex`）下的 AGENTS.md 受管区写入简短联网指引。保留其他指令。只检查 config.toml | 加入技能管理规范。显式传 `--maintainer` 时将现有或新增的 `[features]` 下 `omit_skill_descriptions` 设为 false，已有 true 也会调整。重启 Codex |
+| [Google Antigravity](https://antigravity.google/docs/skills/) | 在 `~/.gemini/config/rules/web-access-routing.md` 安装 always_on 规则，使用本端的浏览器流程 | 另装 skills-management.md，不写 Codex 配置 |
+| [Gemini CLI](https://geminicli.com/docs/cli/skills/) | 不作为独立安装目标，不改 GEMINI.md。可能从共享的 `~/.agents/skills` 发现技能，用 `/skills list all` 检查实际来源 | 不套用 Antigravity 或 Codex 全局规则 |
+| Claude Code | 挂载所选技能，不写其他客户端的全局规则 | 仅增加选定维护技能 |
+
+- 规则只要求先加载联网技能，完整浏览器流程在各端 Skill 内。纯离线任务跳过。对小红书只用公开搜索摘要并标注“仅搜索摘要”，不访问原站。
+- 不希望写入全局规则和描述设置时加 `--no-rules`，已安装的规则保持原状。只处理规则时加 `--rules-only`。显式选中 sync-skills 也会加入维护规则，但单独指定该技能不会自动修改描述开关。
+- Codex CLI 0.176.0 起默认初始列表省略描述。普通用户可自行选择开启描述显示，安装 AI 不自动更改。自动维护 TOML 需要 Python 3.11+，无法安全合并时保留原文件并提示。只显示名称或打开描述都不保证命中。
+- 修改前在对应文件同级的 `.agent-skills-backups/` 存放本机快照。含私有数据，禁止提交或共享。规则同名冲突、备份校验失败、配置无法解析时检查报告，禁止强制覆盖。维护者仅在自有仓库中使用 `--maintainer`。
+- 按客户端卸载前先用 `python3 setup.py --agent codex --uninstall --dry-run` 预览，确认后去掉 `--dry-run`。Windows 用 `py -3`。卸载范围为该端全部受管挂载和规则，不能和 `--only` 合用。仅移除规则可追加 `--rules-only`。Codex 会移除受管区，若安装器改过 config.toml 且之后无变动，恢复原文件或移除安装器新建的文件。出现 `changed-since-install` 时保留现状，对照备份手动合并。用户密钥、备份和个人文件均保留。
+
+### 使用与触发验收
+
+自动表示允许客户端选择，手动表示直接点名。安装 AI 应向用户说明下表中已选技能的用途。除联网规则外，不把触发词表写入全局配置。业务技能涉及联网时遵守对应端的 web-access 流程。
+
+| Skill | 调用 | 示例请求 |
+| --- | --- | --- |
+| web-access | 联网优先 | 搜知无不言卖家用什么办公软件 |
+| amazon-seller-intel | 自动 | 查卖家，看看这家店有哪些关联公司 |
+| fba-clearance-eval | 自动 | 比较 FBA 清库存和移除成本 |
+| ip-infringement-check | 自动 | 排查这款商品的外观专利风险 |
+| listing-generation | 自动 | 给这款产品写美国站 Listing |
+| blender | 指定工具 | 用 Blender 建模 |
+| amazon-ads-optimizer | 手动 | `$amazon-ads-optimizer` 分析这份广告报表 |
+| amazon-st-search-terms | 手动 | `$amazon-st-search-terms` 生成美国站后台词 |
+| sync-skills | 维护者安装后可自动 | 同步技能，先审查变更 |
+| skill-auditor | 手动 | `$skill-auditor` 检查规则冲突 |
+
+以上点名语法以 Codex 为例。其他客户端可直接说出完整技能名。验证报告中的 `codexInvocation` 反映本仓库策略文件和可解析的路径禁用项，`codexSkillDescriptions` 反映配置文件。勿擅自启用已禁用的技能。在新会话用一条联网请求和一条“仅润色以下文字，不联网”分别检查加载与跳过，另测手动技能未点名时不激活。记录实际观察，无法运行则标明未实测。
+
 ## 已收录 Skill
 
 | Skill | 作用 | 默认安装 | 本地隐私配置文件（仓库外，更新永不覆盖） |
 | :--- | :--- | :---: | :--- |
+| [`amazon-seller-intel`](./skills/amazon-seller-intel/README.md) | 卖家背调、品牌及关联店铺调查 | ✅ | 无必填配置 |
+| [`fba-clearance-eval`](./skills/fba-clearance-eval/README.md) | 库存清理与移除费用比较 | ✅ | 无必填配置 |
+| [`ip-infringement-check`](./skills/ip-infringement-check/README.md) | 专利、商标与版权风险初筛 | ✅ | 无必填配置 |
 | [`listing-generation`](./skills/listing-generation/README.md) | Amazon US/DE Listing 生成与 2026-07-27 规则确定性校验 | ✅ | 无 |
 | [`amazon-st-search-terms`](./skills/amazon-st-search-terms/README.md) | Amazon 后台 Search Terms 生成与 250-byte 严格裁剪 | ✅ | 无 |
 | [`amazon-ads-optimizer`](./skills/amazon-ads-optimizer/README.md) | Amazon US/DE 广告搜索词报表分析与重建规划 | ✅ | `~/.config/agent-secrets/amazon-ads-optimizer/products.json` |

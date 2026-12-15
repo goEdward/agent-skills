@@ -1,0 +1,115 @@
+"""Exercise the installer with isolated homes and no external services."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class InstallModes(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.repo = self.home / "repo"
+        root = Path(__file__).resolve().parents[1]
+        for name in ("skills", "rules"):
+            shutil.copytree(root / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(root / "setup.py", self.repo)
+        self.codex = self.home / ".codex"
+        self.codex.mkdir()
+        self.agents = self.codex / "AGENTS.md"
+        self.config = self.codex / "config.toml"
+        self.agy = self.home / ".gemini/config/rules/web-access-routing.md"
+
+    def install(self, *opts):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                   CODEX_HOME=str(self.codex), PYTHONUTF8="1")
+        result = subprocess.run([sys.executable, str(self.repo / "setup.py"), "--json", *opts],
+                                cwd=self.repo, capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
+    def test_consumer_routes_and_restore(self):
+        self.agents.write_bytes(b"personal\r\n")
+        self.config.write_bytes(b"[features]\nomit_skill_descriptions = true\n")
+        opts = ("--only", "web-access")
+        self.install(*opts, "--dry-run")
+        self.install(*opts, "--no-rules")
+        self.assertEqual(self.agents.read_bytes(), b"personal\r\n")
+        self.assertFalse(self.agy.exists())
+        self.install(*opts)
+        self.install(*opts)
+        self.install(*opts, "--verify")
+        data = self.agents.read_text(encoding="utf-8")
+        self.assertEqual(data.count("# Web Access"), 1)
+        self.assertNotIn("Personal Skill Management Rule", data)
+        self.assertNotIn("browsermcp", data)
+        self.assertIn("always_on", self.agy.read_text(encoding="utf-8"))
+        self.assertEqual(self.config.read_bytes(), b"[features]\nomit_skill_descriptions = true\n")
+        self.install("--uninstall")
+        self.assertEqual(self.agents.read_bytes(), b"personal\r\n")
+        self.assertFalse(self.agy.exists())
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "tomllib required")
+    def test_maintainer_config_round_trip(self):
+        original = b"[features] # test\r\nomit_skill_descriptions = true # keep\r\n[other]\r\nx=1\r\n"
+        self.config.write_bytes(original)
+        opts = ("--agent", "codex", "--maintainer")
+        self.install(*opts, "--dry-run")
+        self.assertEqual(self.config.read_bytes(), original)
+        self.install(*opts)
+        self.assertEqual(self.config.read_bytes(), original.replace(b"true", b"false"))
+        self.assertTrue(any(p.read_bytes() == original for p in (self.codex / ".agent-skills-backups").glob("*.bak")))
+        self.assertIn("Personal Skill Management Rule", self.agents.read_text(encoding="utf-8"))
+        self.assertFalse(self.agy.exists())
+        self.install(*opts)
+        self.install(*opts, "--uninstall")
+        self.assertEqual(self.config.read_bytes(), original)
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "tomllib required")
+    def test_keep_later_changes_and_invalid_config(self):
+        opts = ("--agent", "codex", "--maintainer", "--rules-only")
+        self.config.write_bytes(b"[bad")
+        self.assertEqual(self.install(*opts)["codexSkillDescriptions"], "manual-review")
+        self.assertEqual(self.config.read_bytes(), b"[bad")
+        self.config.unlink()
+        self.install(*opts)
+        self.assertIn(b"omit_skill_descriptions = false", self.config.read_bytes())
+        self.config.write_bytes(b"# later\n")
+        self.assertEqual(self.install(*opts, "--uninstall")["codexSkillDescriptions"], "changed-since-install")
+        self.assertEqual(self.config.read_bytes(), b"# later\n")
+
+    def test_copy_mode_and_explicit_invocation(self):
+        # Exercise the Windows copy path on every CI host.
+        script = self.repo / "setup.py"
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            'return platform.system() == "Windows"', 'return True'), encoding="utf-8")
+        opts = ("--only", "web-access,amazon-st-search-terms")
+        self.install(*opts)
+        self.assertFalse(self.agy.is_symlink())
+        modes = {row["skill"]: row["codexInvocation"]
+                 for row in self.install(*opts, "--verify")["skills"]}
+        self.assertEqual(modes["amazon-st-search-terms"], "explicit")
+        self.assertEqual(modes["web-access"], "implicit-allowed")
+        rule = self.repo / "skills/web-access/agents/antigravity/rules/web-access-routing.md"
+        rule.write_bytes(rule.read_bytes() + b"\nupdated")
+        self.install(*opts)
+        self.assertEqual(self.agy.read_bytes(), rule.read_bytes())
+        self.agy.write_bytes(b"personal changes")
+        self.install(*opts)
+        self.assertEqual(self.agy.read_bytes(), b"personal changes")
+
+    def test_non_web_and_personal_rule(self):
+        self.install("--only", "listing-generation")
+        self.assertFalse(self.agents.exists())
+        self.assertFalse(self.agy.exists())
+        self.agy.parent.mkdir(parents=True, exist_ok=True)
+        self.agy.write_bytes(b"personal")
+        report = self.install("--agent", "antigravity", "--only", "web-access")
+        self.assertIn(self.agy.name, report["antigravityRules"]["conflicts"])
+        self.assertEqual(self.agy.read_bytes(), b"personal")
+        self.assertFalse(self.agents.exists())

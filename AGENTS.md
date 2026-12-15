@@ -37,3 +37,7 @@
 ## 4. 新增或删除 Skill 后的挂载刷新
 
 - 新增、重命名或删除 Skill，或更新 `rules/skills-management.md` 后，维护者运行 `python3 <repo>/setup.py --maintainer` 刷新本机 Antigravity / Codex 挂载与同步规则（普通使用者默认运行 `python3 <repo>/setup.py` 即可，不装维护者同步规则）。
+
+## 5. 代用户安装和更新
+
+先读 [README 安装协议](README.md#install-policy)，明确客户端、已有安装模式、技能范围和全局变更。按相同参数运行预览、安装和验证。普通安装只带所选技能的规则，不得为了启用联网路由切换维护者模式。保留用户的手动调用限制及隐私配置，禁止把其他客户端的规则复制到 Gemini CLI。检查备份和冲突，并区分结构验证与新会话的实际触发结果。
