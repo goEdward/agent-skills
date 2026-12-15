@@ -159,11 +159,13 @@ class TestIpCheck(unittest.TestCase):
         self.assertEqual(parsed["full_images"], ["https://patentimages.storage.googleapis.com/11/22/33/full0.png"])
         self.assertEqual(parsed["thumbnails"], ["https://patentimages.storage.googleapis.com/aa/bb/cc/thumb0.png"])
         self.assertEqual(parsed["pdf_url"], "https://patentimages.storage.googleapis.com/dd/ee/ff/USD1019011.pdf")
+        self.assertTrue(ip_check.is_public_gp_image_url("https://patentimages.storage.googleapis.com/11/22/33/full0.png"))
+        self.assertFalse(ip_check.is_public_gp_image_url("https://patentimages.storage.googleapis.com/USD1136406S1/USD1136406-D00000.png"))
 
-        # Enrich skips 403/missing images and keeps valid public cover figures
+        # Enrich skips 403/missing images and keeps valid public cover figures; renders clickable thumbnail next to patent ID
         orig_fetch = ip_check.fetch_patent_media
         try:
-            def fake_fetch(url, timeout=6):
+            def fake_fetch(url, timeout=3.5):
                 if "USD1136406S1" in url:
                     return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
                 return {
@@ -204,8 +206,11 @@ class TestIpCheck(unittest.TestCase):
             md = "\n".join(
                 ip_check.format_patents_markdown(pat_res, heading="外观设计专利", as_table=True, preview_images=2)
             )
-            self.assertIn("关键外观专利主图预览", md)
-            self.assertIn("![USD1019011S1 - Pet bandana](https://patentimages.storage.googleapis.com/11/22/33/full0.png)", md)
+            self.assertIn("| 专利号 | 外观图（点图放大） |", md)
+            self.assertIn(
+                "[![USD1019011S1](https://patentimages.storage.googleapis.com/aa/bb/cc/thumb0.png)](https://patentimages.storage.googleapis.com/11/22/33/full0.png)",
+                md,
+            )
             self.assertNotIn("![USD1136406S1", md)
         finally:
             ip_check.fetch_patent_media = orig_fetch
