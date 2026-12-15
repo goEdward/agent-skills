@@ -1,0 +1,28 @@
+---
+domain: linux.do
+bundled: true
+aliases: [L站, L 站, LINUX DO, linuxdo]
+updated: 2026-12-15
+---
+
+# Linux.do（L 站）站点经验
+
+## 核心原则：跳过公开搜索引擎，直接走已登录浏览器 + Discourse JSON
+
+- **不要先用 `search_web` / 原生搜索跑 `site:linux.do`**：L 站多数板块需要登录或屏蔽搜索引擎收录，公开搜索往往返回空结果，或混入 CSDN/IT之家等外部泛化摘要，极易误判为“L 站无讨论”。
+- 需要查 L 站帖子与回复时，**直接按客户端规则打开已登录浏览器**新建任务页访问 `https://linux.do`（Antigravity 优先 `browsermcp` 锁定默认配置，不可用时回退本地 CDP；Codex 按自身浏览器入口）。
+
+## 高效取数流程（Discourse 同源接口，跳过整页 snapshot）
+
+1. **建页即取数**：打开 `https://linux.do`（或目标搜索页）确认已登录后，**不要先做整页 `snapshot`**（DOM 极大、易溢出落盘）。
+2. **单行 `eval` 调同源 JSON**：
+   - 搜索主题：`fetch('/search.json?q=' + encodeURIComponent('关键词 in:title'))`，提取 `topics` 中的 `id`、`title`、`posts_count`、`like_count`、`created_at`，按回复数或时间排序选出高价值主帖。
+   - 读取主帖与楼层：`fetch('/t/' + id + '.json')`，从 `post_stream.posts` 提取前若干条高赞/高相关回复（去 HTML 标签、每条截断至 200～260 字）。
+3. **严格控制单次返回体积（防截断）**：
+   - Browser MCP 中 `eval` **必须写成单行**，并将返回字符串控制在 **8KB 以内**（或显式加 `--max all`），避免 10KB 硬截断导致 JSON 损坏。
+4. **用完即关**：取数完毕立即 `tab close`（或 CDP `close-owned`），确认页面已关闭。
+
+## 异常处理与引用
+
+- 若页面跳转登录或返回 403/未授权，说明需要用户在该浏览器手动登录后继续，不拿外部搜索结果冒充 L 站讨论。
+- 规范引用格式：`[L站·极短主题](https://linux.do/t/topic/<id>)`，注明发帖日期，区分主帖提问、高赞实测回复与个案吐槽。

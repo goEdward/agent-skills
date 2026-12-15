@@ -8,6 +8,8 @@ metadata:
 
 # Amazon ST Search Terms
 
+更新本技能先读 [README](README.md#update)。
+
 ## Use
 
 Use this skill only when the user manually selects `/amazon-st-search-terms`, `$amazon-st-search-terms`, or explicitly asks to use this exact skill.

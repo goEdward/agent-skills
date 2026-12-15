@@ -8,6 +8,8 @@ metadata:
 
 # ip-infringement-check（零成本·零接入产品侵权快速排查）
 
+更新本技能先读 [README](README.md#update)。
+
 本 Skill 不依赖任何付费 SaaS、商业 API Key 或额外 MCP Server，仅使用 **Python 3 标准库脚本 + 公开免 Key 官方接口 + 公开网页检索**，在几分钟内完成一款跨境/亚马逊产品的专利、商标、版权与 TRO 预警初筛。
 
 ## 何时触发

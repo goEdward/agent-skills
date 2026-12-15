@@ -8,6 +8,8 @@ metadata:
 
 # Amazon Ads Optimizer
 
+更新本技能先读 [README](README.md#update)。
+
 Run this workflow only after explicit invocation with one or two Amazon Ads search-term reports. Prefer one row-level daily report; use two reports when a daily file is unavailable. Treat a non-daily single report as single-period evidence.
 
 ## Runtime Files

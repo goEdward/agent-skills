@@ -13,6 +13,8 @@ metadata:
 
 # Skill Auditor（省额度 · 切片式 Skill 巡检与定向修复）
 
+更新本技能先读 [README](README.md#update)。
+
 面向仓库维护者的手动质量审查工具。通过 **「0 Token 脚本摸底 → 用户点单（切片 × 预算）→ 只读证据表 → 点名最小修复 → 哈希账本存档」** 严格防止 AI 发散、控制额度消耗，并支持跨 macOS / Windows 续修。
 
 > 详细评判标准、P0/P1 红线与规则文件 6 类缺陷定义见 [references/audit-rubric.md](references/audit-rubric.md)。

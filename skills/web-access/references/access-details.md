@@ -11,6 +11,14 @@
 5. HTTP 200、标题或 loaded 不代表取得正文。页面仍变化时在最多 15 秒内观察目标字段，出现即继续，明确错误立即停止。只对缺失内容补查。讨论按实际内容增长展开回答、相关楼中楼和分页，分开记录显示数与实际取得数。虚拟列表按稳定标识去重，连续无新增时核对结束条件并说明缺口。
 6. 单轮结束、异常或中途换路时清理本任务标签页。Browser MCP 确认归属后再 `tab close`，若不在任务页，先按 ID 选中。工具不支持关闭或断线时如实说明。仅等待用户手动登录、验证或接管时保留并说明。不要为可能的追问留页。
 
+## Browser MCP 与静态抓取提速
+
+- **Browser MCP `eval` 必须单行**：Browser MCP 按行解析命令，多行 JS 会整批报错；一律写为单行 IIFE，并将返回体在 JS 端裁剪控制在 **8 KB 以内**（确需更长输出时显式加 `--max all`），避免 10 KB 硬截断产生残缺 JSON。
+- **同源接口优先于整页 `snapshot`**：对已登录且提供同源 JSON 接口的站点（如 Discourse 论坛 `linux.do` 的 `/search.json`、`/t/<id>.json`），导航确认登录后直接单行 `eval` `fetch()` 提取结构化字段，跳过整页 `snapshot`。
+- **合并可预测步骤**：建页、等待、取数合并在同一调用内；最后一次取数确认无需继续时，直接衔接 `tab close` 减少空转轮次。
+- **静态页与社区直取**：优先 `node scripts/fetch-clean.mjs <url>`（自带现代 UA、正文清洗与 30 分钟本地缓存，追问同一页直接加 `--match "关键词"` 查缓存不重复下载）；查 V2EX / HN 直接用 `fetch-clean.mjs v2ex` / `v2ex-topic` / `hn`。
+- **避免脆弱单行脚本**：确需临时执行多行 Python 解析时，一律使用 `python3 - <<'EOF'`（heredoc），不要写易因嵌套引号报错的单行 `python3 -c`。
+
 ## 本地 CDP
 
 进入前先读[操作参考](cdp-api.md)。只用配置的 Profile 和带认证的 `cdp-call.mjs`。每个任务独立 UUID OWNER，所有操作校验归属，包括 iframe 父页面。外层 finally 中先 close-owned 再 targets --owner，任务列表为空且 retained=0 才能报告关闭成功。共享服务管理内部桥接页，不主动停止。仅使用其他浏览器时不检查 CDP。

@@ -8,6 +8,8 @@ metadata:
 
 # FBA Clearance vs. Removal Evaluator
 
+更新本技能先读 [README](README.md#update)。
+
 ## Core Rule: Zero AI Mental Math (严禁 AI 直接算数字)
 
 You MUST NOT calculate or estimate any numbers in your head or text response—including:

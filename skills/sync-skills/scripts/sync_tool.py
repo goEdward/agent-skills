@@ -860,11 +860,15 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
         if CODEX_AGENTS_MD.is_file():
             content = CODEX_AGENTS_MD.read_text(encoding="utf-8", errors="replace")
             if MANAGED_BLOCK_START in content and MANAGED_BLOCK_END in content:
-                if rule_src.is_file():
-                    expected_body = strip_frontmatter(
-                        rule_src.read_text(encoding="utf-8", errors="replace")
-                    )
-                    expected_body = _paths["with_web_rule"](expected_body, repo / "skills")
+                rules_dir = repo / "rules"
+                rule_files = sorted(p for p in rules_dir.glob("*.md") if p.is_file()) if rules_dir.is_dir() else []
+                if rule_files:
+                    parts = []
+                    for md in rule_files:
+                        text = strip_frontmatter(md.read_text(encoding="utf-8", errors="replace")).strip()
+                        if text:
+                            parts.append(text)
+                    expected_body = _paths["with_web_rule"]("\n\n".join(parts), repo / "skills")
                     m = re.search(
                         re.escape(MANAGED_BLOCK_START) + r"\s*(.*?)\s*" + re.escape(MANAGED_BLOCK_END),
                         content,

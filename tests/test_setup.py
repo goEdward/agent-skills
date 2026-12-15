@@ -453,7 +453,10 @@ class SetupAntigravityMountTests(unittest.TestCase):
         with redirect_stdout(buf1):
             self.setup.print_status(all_skills, as_json=True)
         payload1 = json.loads(buf1.getvalue())
-        self.assertEqual(payload1["claude"], {"installed": False, "mountedCount": 0, "totalSkills": 2})
+        self.assertEqual(
+            payload1["claude"],
+            {"installed": False, "mountedCount": 0, "mountedSkills": [], "totalSkills": 2},
+        )
 
         self.fake_claude.mkdir(parents=True)
         self.setup.mount_link_based_agent(
@@ -469,7 +472,10 @@ class SetupAntigravityMountTests(unittest.TestCase):
         with redirect_stdout(buf2):
             self.setup.print_status(all_skills, as_json=True)
         payload2 = json.loads(buf2.getvalue())
-        self.assertEqual(payload2["claude"], {"installed": True, "mountedCount": 2, "totalSkills": 2})
+        self.assertEqual(
+            payload2["claude"],
+            {"installed": True, "mountedCount": 2, "mountedSkills": ["alpha-skill", "beta-override"], "totalSkills": 2},
+        )
 
     def test_maintainer_only_skills_excluded_by_default(self) -> None:
         for maint_name in ("sync-skills", "skill-auditor"):

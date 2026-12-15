@@ -8,6 +8,8 @@ metadata:
 
 # Amazon Seller Intel (跨境卖家与公司滚雪球背调)
 
+更新本技能先读 [README](README.md#update)。
+
 ## Mission & Core Rules
 
 **Goal**: Given minimal user clues (a seller link, Seller ID, Chinese/English company name, brand, or ASIN), recursively cross-verify and feed every newly discovered anchor into the next hop until you build a complete profile of **who the company is, what brands & multi-platform stores it operates, what it sells, how it operates (traits/scale), its IP risks, and how to reverse-source its products on 1688**. Do **not** stop early just because the first search misses Amazon.

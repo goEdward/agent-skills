@@ -9,6 +9,8 @@ metadata:
 
 # Amazon US/DE Listing 生成
 
+更新本技能先读 [README](README.md#update)。
+
 Generate non-media Amazon US and DE listings under the Title and Item Highlights policy effective July 27, 2026. Do not apply this workflow to other marketplaces.
 
 If the user explicitly names a marketplace outside US or DE, state that this

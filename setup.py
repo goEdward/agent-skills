@@ -1074,7 +1074,17 @@ def sync_antigravity_rules(
 
 
 def codex_body(maintainer, web):
-    body = strip_frontmatter(SKILL_MGMT_RULE_SRC.read_text(encoding="utf-8")) if maintainer else ""
+    parts = []
+    if maintainer:
+        if RULES_DIR.is_dir():
+            for md in sorted(RULES_DIR.glob("*.md")):
+                if md.is_file():
+                    text = strip_frontmatter(md.read_text(encoding="utf-8")).strip()
+                    if text:
+                        parts.append(text)
+        elif SKILL_MGMT_RULE_SRC.is_file():
+            parts.append(strip_frontmatter(SKILL_MGMT_RULE_SRC.read_text(encoding="utf-8")).strip())
+    body = "\n\n".join(parts)
     return _paths["with_web_rule"](body, SKILLS_DIR).strip() if web else body
 
 
@@ -1587,14 +1597,20 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
             ],
             "antigravity": {
                 "mountedCount": len(agy_links),
+                "mountedSkills": agy_links,
                 "totalSkills": len(all_skills),
                 "rulesInstalled": agy_rules_ok,
+                "managedRules": sorted(
+                    name for name, _ in rule_sources
+                    if is_managed_antigravity_rule(ANTIGRAVITY_RULES_DIR / name, dict(rule_sources))
+                ),
                 "rulesTotal": len(rule_sources),
                 "legacySkillsJsonErrors": agy_legacy_errors,
                 "legacySkillsJsonWarnings": agy_legacy_warnings,
             },
             "codex": {
                 "mountedCount": len(codex_links),
+                "mountedSkills": codex_links,
                 "totalSkills": len(all_skills),
                 "maintainerRuleInstalled": codex_rule_ok,
                 "skillDescriptions": descriptions(CODEX_DIR),
@@ -1603,6 +1619,7 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
             "claude": {
                 "installed": claude_installed,
                 "mountedCount": len(claude_links),
+                "mountedSkills": claude_links,
                 "totalSkills": len(all_skills),
             },
         }
