@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 2.9.2）
+# web-access（跨平台 · Antigravity & Codex 适配版 2.10.0）
 
 > **源仓库**：https://github.com/goEdward/agent-skills（路径 `skills/web-access`）  
 > **AI 更新方式**：选中本 Skill 对 AI 说“按源仓库更新 `web-access`，严禁覆盖本地隐私配置”即可。
@@ -27,6 +27,23 @@
 新设备部署时，可运行仓库根目录的 `python3 setup.py --only web-access --init-secrets`（仅在 `~/.web-access/config.env` **不存在**时由 `templates/config.env.template` 创建），再按本机浏览器实际路径填写。个人私密站点经验可放 `~/.web-access/site-patterns/`（同名优先于仓库内置经验）。
 
 > **⚠️ 更新安全声明**：`git pull` 与 `setup.py`（含 `--init-secrets`）**绝不会覆盖已存在的 `~/.web-access/config.env` 或个人 `site-patterns/`**。AI 协助更新时也严禁以模板覆盖这些本地文件。
+
+## 查询与性能验证
+
+普通公开事实直接搜索或读原文，获得证据即停。多源比较再读来源指南，浏览器操作和 Jina 检查见 [按需说明](references/access-details.md)。同一任务中复用已核实的资料，不跨任务缓存登录状态。查询多个站点时可执行 `node scripts/match-site.mjs example.org example.net`，按站点合并结果，个人同名经验优先。不需要安装额外依赖。
+
+在技能目录执行 `node scripts/benchmark-access.mjs 9`。脚本在临时目录构造三个模拟站点，验证结果一致，再交替测量逐站和批量启动的中位耗时。仅统计本地子进程、匹配与输出，不访问互联网或用户配置。耗时随机器变化，不设固定毫秒门槛。仓库根目录的 `python3 -m unittest discover -s tests` 检查实际挂载的引用、关键约束和每个入口 2,000 字符预算（Windows 可用 `py -3`）。
+
+端到端复测时在相同客户端、模型、网络和登录条件下，在独立会话交替测试基线与新版。每种至少 3 轮，记录总耗时中位数、工具调用数、实际读取量、有效回答数与未取得的内容。仅在可观察时记录 Token。只比较证据覆盖相当的结果，跳过的场景注明未测。
+
+| 请求示例 | 应检查的行为 |
+| --- | --- |
+| 仅润色我给出的段落 | 不联网 |
+| 从给定官方公开文档核对一个参数 | 直接读原文，不初始化浏览器或加载 CDP 文档 |
+| 比较两个版本的官方说明 | 合并独立读取，不重复打开同一原文 |
+| 搜知无不言卖家讨论 | Codex 本地 Browser MCP 优先，区分主帖、回答和楼中楼；Antigravity 按其站点流程 |
+| 读取动态页或登录后的内容 | 验证目标字段、登录提示和清理结果，按客户端规则回退 |
+| 批量检索同站帖子 | 分开记录去重数、主帖数、实际精读数和时间，不重复探测连接 |
 
 ## 依赖与测试
 

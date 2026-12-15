@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // 根据用户输入匹配站点经验文件（跨平台，替代 match-site.sh）
-// 用法：node match-site.mjs "用户输入文本"
+// 用法：node match-site.mjs "域名或别名" ["第二个域名" ...]
 // 输出：匹配到的站点经验内容，无匹配则静默
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { sitePatternFiles } from './user-data.mjs';
 
-const query = (process.argv[2] || '').trim();
+const queries = [...new Set(process.argv.slice(2).map(s => s.trim()).filter(Boolean))];
 
-if (!query) {
+if (!queries.length) {
   process.exit(0);
 }
 
@@ -31,7 +31,8 @@ for (const [name, file] of sitePatternFiles(undefined, mountedRoot)) {
   // 构建匹配模式
   const escaped = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = [`(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\\.)*${escaped(domain)}(?=$|[^a-z0-9.-])`, ...aliases.map(escaped)].join('|');
-  if (!new RegExp(pattern, 'i').test(query)) continue;
+  const matcher = new RegExp(pattern, 'i');
+  if (!queries.some(query => matcher.test(query))) continue;
 
   // 跳过 frontmatter，输出正文
   const fences = [...raw.matchAll(/^---\s*$/gm)];

@@ -1,6 +1,7 @@
 """Exercise the installer with isolated homes and no external services."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,6 +33,36 @@ class InstallModes(unittest.TestCase):
                                 cwd=self.repo, capture_output=True, encoding="utf-8", env=env)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return json.loads(result.stdout)
+
+    def test_web_entry_budget_and_mounted_references(self):
+        report = self.install("--only", "web-access")
+        base = self.repo / "skills/web-access"
+        roots = {"base": base}
+        for key in ("codexSkills", "antigravitySkills"):
+            roots[key] = Path(report[key]["targetDir"]) / "web-access"
+        version = json.loads((base / "skill.manifest.json").read_text(encoding="utf-8"))["version"]
+        for key, root in roots.items():
+            with self.subTest(client=key):
+                entry = (root / "SKILL.md").read_text(encoding="utf-8")
+                self.assertLessEqual(len(entry), 2000)
+                self.assertIn(f'version: "{version}"', entry)
+                for term in ("纯离线", "原生搜索", "无需加载来源清单", "仅搜索摘要",
+                             "xhslink.com", "xiaohongshu.com", "严禁任何浏览器", "curl", "Jina"):
+                    self.assertIn(term, entry)
+                self.assertLess(entry.index("小红书"), entry.index("普通公开查询"))
+                if key == "codexSkills":
+                    self.assertRegex(entry, r"知无不言.*必须使用本地浏览器.*Browser MCP.*本地 CDP")
+                    self.assertIn("默认用 Codex 内置浏览器", entry)
+                if key == "antigravitySkills":
+                    self.assertRegex(entry, r"默认优先.*Browser MCP.*本地 CDP.*不用内置浏览器")
+                for file in (root / "SKILL.md", root / "references/access-details.md"):
+                    text = file.read_text(encoding="utf-8")
+                    for ref in re.findall(r"\]\(([^)#]+\.md)(?:#[^)]*)?\)", text):
+                        self.assertTrue((file.parent / ref).is_file(), f"{key}: {ref}")
+                details = (root / "references/access-details.md").read_text(encoding="utf-8")
+                for term in ("15 秒", "tab close", "close-owned", "targets --owner", "retained=0",
+                             "classifyUrlForJina", "手动登录", "不复用"):
+                    self.assertIn(term, details)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the station matcher")
     def test_site_match_uses_mounted_client(self):

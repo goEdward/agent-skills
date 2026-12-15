@@ -234,6 +234,11 @@ test('static site-pattern lookup uses domain boundaries and personal overrides w
   fs.mkdirSync(personal);
   fs.writeFileSync(path.join(personal, 'example.com.md'), '---\ndomain: example.com\naliases: [示例]\n---\npersonal pattern\n');
   assert.match((await f.cli('match-site.mjs', '示例')).stdout, /personal pattern/);
+  fs.writeFileSync(path.join(bundled, 'other.example.md'), '---\naliases: [第二站]\n---\nsecond pattern\n');
+  const batch = await f.cli('match-site.mjs', '示例', 'other.example', 'example.com', '第二站', '示例');
+  assert.equal((batch.stdout.match(/personal pattern/g) || []).length, 1);
+  assert.equal((batch.stdout.match(/second pattern/g) || []).length, 1);
+  assert.doesNotMatch(batch.stdout, /bundled pattern/);
   assert.equal((await f.request('/health')).data.connectionAttempts, 0);
   assert.ok(!fs.existsSync(path.join(f.root, '.web-access', '.migrated')));
 });
