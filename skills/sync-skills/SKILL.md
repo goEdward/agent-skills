@@ -12,6 +12,10 @@ metadata:
 
 核心目标：**首次运行自动体检全局规则与运行环境；推送前自动完成规范校验、隐私安检（含真实 ASIN 与本地敏感词拦截）与单元测试门禁，经用户明确确认后再提交推送；拉取更新严禁覆盖任何本地隐私文件。**
 
+## 编写规范与维护复核
+
+创建、修改、审计技能，或同步涉及技能变更时，先读[统一编写指南](references/skill-authoring-guide.md)。检查正反触发用例、手动调用限制和平台兼容性。按指南在满 90 天或重大版本变更时复核 [Codex](references/openai-codex.md) 与 [Antigravity、Gemini CLI](references/google-gemini.md) 的官方来源。区分静态检查与实际激活测试。
+
 ## 定位脚本与仓库（不依赖固定本机路径）
 
 - 同步脚本位于本 Skill 目录下的 `scripts/sync_tool.py`（纯 Python 3 标准库，macOS / Windows 通用）。

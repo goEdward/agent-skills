@@ -1,14 +1,15 @@
 ---
 trigger: model_decision
-description: Manage, create, or update personal agent skills using the GitHub-synced multi-platform skill repository and keep secrets outside git.
+description: Manage, audit, create, or update personal agent skills using the GitHub-synced multi-platform skill repository and keep secrets outside git.
 ---
 
 # Personal Skill Management Rule
 
-When creating, editing, or refactoring a personal reusable skill (for Antigravity, Codex, or Claude Code):
+When creating, auditing, editing, or refactoring a personal reusable skill (for Antigravity, Codex, or Claude Code):
 
 1. **Always place skills in the GitHub skill repository** under `<skills-repo>/skills/<skill-name>/` (one self-contained folder per skill) rather than scattering files directly inside `~/.gemini/config/skills/` or `~/.codex/skills/`.
    - Locate `<skills-repo>` dynamically via the loaded `sync-skills` skill path (its enclosing Git root), `~/.gemini/config/skills/sync-skills` symlink target, or `~/.config/agent-secrets/sync-skills.env` (`SKILLS_REPO_DIR`). Never hardcode a machine-specific absolute path inside repository files.
+   - Before drafting or reviewing a skill, read `<skills-repo>/skills/sync-skills/references/skill-authoring-guide.md`. Check the linked platform notes for the 90-day or major-release review and verify positive and negative trigger examples.
 2. **Follow the repository folder layout**:
    - Generic entrypoint: `<skills-repo>/skills/<skill-name>/SKILL.md` (YAML frontmatter `name` must match `<skill-name>`, `description` non-empty, include `metadata.repository` & `metadata.source_path` so consumers can update directly via AI).
    - Supporting files: `README.md` (noting source repo & non-overwrite privacy policy), `skill.manifest.json` (with `repository` and `sourcePath`), `scripts/` (cross-platform Python/Node), `references/`, `templates/`.
