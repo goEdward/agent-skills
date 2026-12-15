@@ -79,6 +79,7 @@ class InstallModes(unittest.TestCase):
             with self.subTest(client=key):
                 entry = (root / "SKILL.md").read_text(encoding="utf-8")
                 self.assertLessEqual(len(entry), 2000)
+                self.assertIn("检索覆盖", entry)
                 self.assertIn(f'version: "{version}"', entry)
                 for term in ("纯离线", "原生搜索", "无需加载来源清单", "仅搜索摘要",
                              "xhslink.com", "xiaohongshu.com", "严禁任何浏览器", "curl", "Jina"):
@@ -94,7 +95,7 @@ class InstallModes(unittest.TestCase):
                     for ref in re.findall(r"\]\(([^)#]+\.md)(?:#[^)]*)?\)", text):
                         self.assertTrue((file.parent / ref).is_file(), f"{key}: {ref}")
                 site = (root / "references/site-patterns/wearesellers.com.md").read_text(encoding="utf-8")
-                for term in ("3–5 篇", "5–15 篇", "不触发批量扫描"):
+                for term in ("3–5 篇", "5–15 篇", "不触发批量扫描", "重点精读", "精华标识未核实", "楼中楼"):
                     self.assertIn(term, site)
                 if key == "antigravitySkills":
                     routing = self.agy.read_text(encoding="utf-8")

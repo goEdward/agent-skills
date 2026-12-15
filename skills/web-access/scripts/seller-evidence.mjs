@@ -148,7 +148,8 @@ export async function survey(options, get, parseIndex, parseBody) {
   stats.unreadBodies = candidates.length - screened.length;
   const selected = balanced(screened.length ? screened : candidates, top);
   const width = Math.max(32, Math.min(220, Math.floor(1550 / Math.max(1, selected.length))));
-  const result = boundedReport({ ...stats, layer: screened.length ? 'op' : 'index' },
+  const coverage = '去重候选 ' + stats.indexed + ' 篇 → 预筛正文 ' + stats.screened + ' 篇 → 脚本推荐 ' + selected.length + ' 篇';
+  const result = boundedReport({ ...stats, coverage, layer: screened.length ? 'op' : 'index' },
     selected.map(r => ({ id: r.id, title: r.title.slice(0, 55), date: r.date, replies: r.replies,
       score: r.score, dissent: r.dissent, excerpt: r.excerpt ? clipEvidence(r.excerpt, terms, width) : undefined })), 0, 7040);
   if (result.next !== null) {

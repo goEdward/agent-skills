@@ -36,6 +36,7 @@ test('MCP single line and CDP expression produce identical compact results with 
     const result = await run(origin);
     assert.equal(result.indexed, 2);
     assert.equal(result.screened, 2);
+    assert.equal(result.coverage, '去重候选 2 篇 → 预筛正文 2 篇 → 脚本推荐 2 篇');
     assert.equal(result.requests, 4);
     assert.equal(calls.length, 4);
     assert.ok(result.items.every(r => r.dissent && r.excerpt.includes('飞书')));
@@ -134,6 +135,8 @@ test('continuation starts after first page and login wall stops remaining reques
   assert.equal(result.stopped, 'access_check');
   assert.equal(result.layer, 'index');
   assert.equal(result.screened, 0);
+  assert.match(result.coverage, /预筛正文 0 篇/);
+  assert.doesNotMatch(result.coverage, /精华|精读/);
   assert.equal(paths.length, 2);
   assert.ok(paths[0].endsWith('page=4'));
 });
