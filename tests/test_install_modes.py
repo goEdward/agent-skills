@@ -234,6 +234,24 @@ class InstallModes(unittest.TestCase):
         self.assertEqual(self.install(*opts, "--uninstall")["codexSkillDescriptions"], "changed-since-install")
         self.assertEqual(self.config.read_bytes(), b"# later\n")
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for offline browser command generation")
+    def test_survey_generators_in_both_client_views(self):
+        script = self.repo / "setup.py"
+        for copy in (False, True):
+            if copy:
+                script.write_text(script.read_text(encoding="utf-8").replace(
+                    'return platform.system() == "Windows"', 'return True'), encoding="utf-8")
+            report = self.install("--only", "web-access")
+            for client in ("codexSkills", "antigravitySkills"):
+                root = Path(report[client]["targetDir"]) / "web-access"
+                route = (root / "references/site-patterns/wearesellers.com.md").read_text(encoding="utf-8")
+                self.assertIn("comments-js", route)
+                self.assertIn("survey-js" if client == "codexSkills" else "survey --queries", route)
+                output = subprocess.check_output(["node", str(root / "scripts/wearesellers-scan.mjs"),
+                    "survey-js", "--queries", "协同,团队沟通"], encoding="utf-8")
+                self.assertTrue(output.startswith('eval "'))
+                self.assertEqual(len(output.splitlines()), 1)
+
     def test_copy_mode_and_explicit_invocation(self):
         # Exercise the Windows copy path on every CI host.
         script = self.repo / "setup.py"

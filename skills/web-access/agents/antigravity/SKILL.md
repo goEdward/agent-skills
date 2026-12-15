@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "2.14.0"
+  version: "2.15.0"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -19,7 +19,7 @@ metadata:
 ## 访问例外优先
 
 1. **小红书**（xiaohongshu.com、xhslink.com 及子域）严禁任何浏览器访问或抓取（含 curl、Jina、指定浏览器、登录）。仅用公开搜索并标“仅搜索摘要”，正文/评论请用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
-2. [知无不言](references/site-patterns/wearesellers.com.md)普通问答不跑批量扫描，区分主帖与登录后讨论。
+2. [知无不言](references/site-patterns/wearesellers.com.md)普通问答用 JS 预筛，区分主帖与登录后讨论。
 3. 指定浏览器按指定执行，受阻不换。内置站点：[Linux.do](references/site-patterns/linux.do.md)（跳搜索走 Browser MCP+JSON）、[V2EX](references/site-patterns/v2ex.com.md)（`fetch-clean.mjs v2ex`）、[Reddit](references/site-patterns/reddit.com.md)（禁裸拉 `.json`）、[1688](references/site-patterns/1688.com.md)；命中上述或个人经验才查，个人优先。
 
 ## 先选来源，再检索

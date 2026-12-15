@@ -4,6 +4,7 @@
 //   node wearesellers-scan.mjs search --queries "精铺,小批量,测款" --pages 5 --out index.json
 //   node wearesellers-scan.mjs enrich --in index.json --years 2025,2026 --max 200 --out scored.json
 
+import { runSurvey } from './seller-survey.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,11 +41,11 @@ export function decodeHtmlEntities(text) {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&#(\d+);/g, (_, n) => {
       const code = Number(n);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     })
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     });
 }
 
@@ -93,15 +94,15 @@ function extractBalancedDivByMarker(html, markerRegex) {
 
 export function parseSearchResultHtml(html, keyword = '') {
   if (!html || !html.includes('/question/')) return [];
-  const blocks = html.split('<div class="aw-item');
+  const blocks = html.split(/<div\b[^>]*class=["'][^"']*\baw-item\b/i);
   const results = [];
   for (const block of blocks.slice(1)) {
     const linkMatch = block.match(
-      /<a\s+href="(https?:\/\/www\.wearesellers\.com\/question\/(\d+))"[^>]*>([\s\S]*?)<\/a>/i
+      /<a\b[^>]*\bhref=["']((?:https?:\/\/(?:www\.)?wearesellers\.com)?\/question\/(\d+))(?:[?#/][^"']*)?["'][^>]*>([\s\S]*?)<\/a>/i
     );
     if (!linkMatch) continue;
-    const url = linkMatch[1].replace(/^http:/i, 'https:');
     const id = linkMatch[2];
+    const url = 'https://www.wearesellers.com/question/' + id;
     const title = stripHtml(linkMatch[3]).replace(/\s+/g, ' ').trim();
     const metaMatch = block.match(
       /(\d+)\s*个回复\s*[•·]\s*(\d+)\s*人关注\s*[•·]\s*(\d+)\s*次浏览\s*[•·]\s*发布于\s*(\d{4}-\d{2}-\d{2})/
@@ -386,6 +387,11 @@ function printHelp() {
   node wearesellers-scan.mjs search --queries "词1,词2,词3" [选项]
   node wearesellers-scan.mjs enrich --in index.json [选项]
 
+  node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--mode quick|normal|deep|large]
+  survey 直接读取公开索引和主帖。*-js 只生成单行 Browser MCP 命令，--cdp 输出表达式。
+  comments-js --offset N 仅补读当前已加载的回答与评论。
+  --start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
+
 search 选项（L1 索引发现层）：
   --queries <列表>     必填，逗号分隔的中文关键词
   --pages <数>         每个关键词最多翻页数（默认 5）
@@ -434,18 +440,13 @@ async function runSearch(opts) {
       requestsMade += 1;
       try {
         const res = await fetch(url, {
-          headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
+          redirect: 'error', headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
           signal: AbortSignal.timeout(15000)
         });
         if (res.status === 403 || res.status === 429) {
-          consecutiveErrors += 1;
-          if (consecutiveErrors >= 2) {
-            circuitBroken = true;
-            stoppedReason = `rate_limited_${res.status}`;
-            break outer;
-          }
-          await sleep(jitter(Math.max(800, delayMs * 4)));
-          continue;
+          circuitBroken = true;
+          stoppedReason = `rate_limited_${res.status}`;
+          break outer;
         }
         if (!res.ok) {
           consecutiveErrors += 1;
@@ -551,7 +552,6 @@ async function runEnrich(opts) {
   const enriched = [];
   let fetchSuccess = 0;
   let fetchFailed = 0;
-  let consecutiveBlocks = 0;
   let circuitBroken = false;
   let stoppedReason = 'completed';
 
@@ -561,8 +561,9 @@ async function runEnrich(opts) {
     const batchResults = await Promise.all(
       batch.map(async (item) => {
         try {
+          if (!/^https:\/\/www\.wearesellers\.com\/question\/\d+$/.test(item.url)) return { item, failed: true, reason: 'invalid_url' };
           const res = await fetch(item.url, {
-            headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
+            redirect: 'error', headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
             signal: AbortSignal.timeout(15000)
           });
           if (res.status === 403 || res.status === 429) {
@@ -586,18 +587,14 @@ async function runEnrich(opts) {
     for (const r of batchResults) {
       if (r.blocked) {
         fetchFailed += 1;
-        consecutiveBlocks += 1;
-        if (consecutiveBlocks >= 2) {
-          circuitBroken = true;
-          stoppedReason = `rate_limited_${r.status}`;
-        }
+        circuitBroken = true;
+        stoppedReason = `rate_limited_${r.status}`;
         continue;
       }
       if (r.failed) {
         fetchFailed += 1;
         continue;
       }
-      consecutiveBlocks = 0;
       fetchSuccess += 1;
       const merged = {
         ...r.item,
@@ -676,12 +673,15 @@ async function main() {
     printHelp();
     return;
   }
-  if (command === 'search') {
+  if (['survey', 'survey-js', 'comments-js'].includes(command)) {
+    const parsers = [decodeHtmlEntities, stripHtml, extractBalancedDivByMarker, parseSearchResultHtml, parseQuestionStaticHtml];
+    process.stdout.write(await runSurvey(command, opts, parsers) + '\n');
+  } else if (command === 'search') {
     await runSearch(opts);
   } else if (command === 'enrich') {
     await runEnrich(opts);
   } else {
-    throw new Error(`未知子命令：${command}（仅支持 search / enrich）`);
+    throw new Error(`未知子命令：${command}（使用 --help 查看命令）`);
   }
 }
 
