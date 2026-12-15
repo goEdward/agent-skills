@@ -759,11 +759,11 @@ def is_public_gp_image_url(url: str) -> bool:
     return bool(url and HASHED_GP_IMG_RE.match(url.strip()))
 
 
-def fetch_patent_media(patent_url: str, timeout: float = 3.5) -> Dict[str, str]:
+def fetch_patent_media(patent_url: str, timeout: float = 6.0) -> Dict[str, str]:
     """Fetch a single Google Patents detail page (1 GET, 0 extra HEADs) for cover thumbnail, full figure, and PDF."""
     if not patent_url or "patents.google.com/patent/" not in patent_url:
         return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
-    status, body, err = http_request(patent_url, timeout=int(max(2, round(timeout))), retries=0)
+    status, body, err = http_request(patent_url, timeout=int(max(3, round(timeout))), retries=1)
     if err or status != 200 or not body:
         return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
     parsed = parse_patent_page_media(body)
@@ -783,11 +783,11 @@ def fetch_patent_media(patent_url: str, timeout: float = 3.5) -> Dict[str, str]:
 def enrich_patent_images(
     pat_res: Optional[Dict[str, Any]],
     max_previews: int = 2,
-    max_probe: int = 3,
-    timeout: float = 3.5,
-    total_budget_sec: float = 2.5,
+    max_probe: int = 4,
+    timeout: float = 6.0,
+    total_budget_sec: float = 8.0,
 ) -> Optional[Dict[str, Any]]:
-    """Concurrently enrich top design patents within a strict wall-clock budget (skips CN...S & 403 placeholders)."""
+    """Concurrently enrich top design patents with early exit once max_previews are ready (8s safety cap)."""
     if not pat_res or not pat_res.get("ok") or max_previews <= 0:
         return pat_res
     items = pat_res.get("items") or []
@@ -798,7 +798,7 @@ def enrich_patent_images(
     if already_ready >= max_previews:
         return pat_res
 
-    probe_cap = max(max_previews, min(max_probe, max_previews + 1))
+    probe_cap = max(max_previews, min(max_probe, max_previews + 2))
     candidates: List[Dict[str, Any]] = []
     for it in items:
         pub = str(it.get("publication_number") or "").upper()
@@ -816,7 +816,7 @@ def enrich_patent_images(
     if not candidates:
         return pat_res
 
-    ex = ThreadPoolExecutor(max_workers=min(3, len(candidates)))
+    ex = ThreadPoolExecutor(max_workers=min(4, len(candidates)))
     fut_map = {ex.submit(fetch_patent_media, it["patent_url"], timeout): it for it in candidates}
     found = already_ready
     try:
