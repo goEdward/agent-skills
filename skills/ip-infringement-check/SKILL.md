@@ -1,6 +1,6 @@
 ---
 name: ip-infringement-check
-description: Zero-cost, zero-API-key IP infringement pre-screening for e-commerce/Amazon products (Design & Utility patents via Google Patents, live US trademarks via keyless USPTO Trademark Search, US copyright registrations, TRO/community warning search, and official image-search links). Trigger when the user asks to check if a product, brand, listing, or keyword has patent/trademark/copyright/TRO infringement risk, or invokes /ip-infringement-check or $ip-infringement-check.
+description: 对电商产品、品牌、Listing 或关键词做侵权排查，初筛外观专利、发明专利、美国商标、版权及 TRO 风险。 Screen Amazon products and listings for patent, trademark, copyright and TRO risks.
 metadata:
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/ip-infringement-check"

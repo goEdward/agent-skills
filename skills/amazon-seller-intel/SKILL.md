@@ -1,6 +1,6 @@
 ---
 name: amazon-seller-intel
-description: Perform recursive snowball OSINT due diligence on cross-border e-commerce sellers and companies from any limited clue—Amazon seller URL/ID (all marketplaces), Chinese/English company name, brand name, ASIN, or credit code. Uncovers corporate background, historical addresses, linked entities, trademarks, multi-platform storefronts (Amazon, AliExpress, Wildberries, Coupang, Walmart, eBay, SHEIN, DTC), business model/traits, order volume, IP risk, and 1688 sourcing keywords. Trigger when the user shares a seller URL/ID or company/brand name to investigate, profile, compare, or uncover all its stores and business traits, or invokes /amazon-seller-intel or $amazon-seller-intel.
+description: 查卖家、卖家背调、竞对调查、品牌溯源或供应链调查。根据店铺链接、卖家 ID、公司名、品牌、ASIN 或信用代码追查跨境卖家的关联公司、多平台店铺和经营情况。仅查询卖家群体的经验或论坛讨论时跳过。 Investigate Amazon sellers and related companies, brands, storefronts and sourcing clues.
 metadata:
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/amazon-seller-intel"

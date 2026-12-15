@@ -1,6 +1,6 @@
 ---
 name: fba-clearance-eval
-description: Evaluate whether Amazon FBA slow-moving or aged standard-size inventory should continue clearing in-store or be removed/liquidated/disposed, converting RMB landed cost (procurement + shipping) into marketplace currency and computing base storage + aged inventory surcharges deterministically via script. Trigger when the user asks to evaluate FBA clearance vs. removal/liquidation/disposal, calculates FBA storage/aged fees from RMB cost and volume/dimensions, or invokes /fba-clearance-eval or $fba-clearance-eval.
+description: 评估亚马逊 FBA 标准尺寸滞销库存，比较继续清库存、移除、清算或弃置的成本，计算仓储费及长期仓储费（超龄库存附加费）。 Compare FBA clearance, removal, liquidation and disposal using landed costs and storage fees.
 metadata:
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/fba-clearance-eval"
