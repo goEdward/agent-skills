@@ -93,6 +93,25 @@ class SetupAntigravityMountTests(unittest.TestCase):
             "to_portable_path should be removed so tilde paths are never written to skills.json",
         )
 
+    def test_codex_web_rule_preserves_user_rules(self):
+        target = self.setup.CODEX_AGENTS_MD
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("personal rule\n", encoding="utf-8")
+        def refresh():
+            self.setup.sync_codex_rule(False, False, quiet=True)
+            return target.read_text(encoding="utf-8")
+
+        original = refresh()
+        rule = self.fake_skills_dir / "web-access/agents/codex/rules/web-access-routing.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("先加载 web-access，纯离线任务不触发。", encoding="utf-8")
+        updated = refresh()
+        self.assertTrue(updated.startswith("personal rule\n"))
+        self.assertEqual(updated.count(rule.read_text(encoding="utf-8")), 1)
+        self.assertEqual(refresh(), updated)
+        rule.unlink()
+        self.assertEqual(refresh(), original)
+
     def test_codex_discovery(self):
         paths = self.setup._paths
         private = self.fake_codex / "skills"

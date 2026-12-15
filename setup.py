@@ -1093,6 +1093,7 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False) -> dict
         return report
 
     body = strip_frontmatter(SKILL_MGMT_RULE_SRC.read_text(encoding="utf-8", errors="replace"))
+    body = _paths["with_web_rule"](body, SKILLS_DIR)
     managed_block = f"{MANAGED_BLOCK_START}\n{body}\n{MANAGED_BLOCK_END}"
 
     if block_re.search(existing):

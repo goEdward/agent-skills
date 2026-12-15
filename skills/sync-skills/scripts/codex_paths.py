@@ -25,3 +25,11 @@ def skills_dir(home, managed):
         return 1
 
     return max(roots, key=rank)
+
+
+def with_web_rule(body: str, skills_root: Path) -> str:
+    """Keep Codex setup and doctor aligned without copying agent-specific instructions."""
+    rule = skills_root / "web-access" / "agents" / "codex" / "rules" / "web-access-routing.md"
+    if rule.is_file():
+        return body + "\n\n" + rule.read_text(encoding="utf-8").strip()
+    return body

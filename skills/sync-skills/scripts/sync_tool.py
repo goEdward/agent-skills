@@ -864,6 +864,7 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
                     expected_body = strip_frontmatter(
                         rule_src.read_text(encoding="utf-8", errors="replace")
                     )
+                    expected_body = _paths["with_web_rule"](expected_body, repo / "skills")
                     m = re.search(
                         re.escape(MANAGED_BLOCK_START) + r"\s*(.*?)\s*" + re.escape(MANAGED_BLOCK_END),
                         content,

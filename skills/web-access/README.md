@@ -14,7 +14,7 @@
 | `scripts/` | 共享底层 CDP、Profile 选择、SQLite 快照、网址脱敏与站点匹配脚本（需 Node.js 22+） |
 | `templates/config.env.template` | 本地外部浏览器配置模板 |
 | `agents/antigravity/` | **Antigravity 专属层**：优先 `search_web` + `browsermcp` → 本地外部 CDP（默认不自动调用内置 `browser` subagent），含自动挂载的 `rules/web-access-routing.md` |
-| `agents/codex/` | **Codex 专属层**：优先 Codex 原生搜索与内置浏览器 → 回退本地外部 CDP，含 `openai.yaml` |
+| `agents/codex/` | **Codex 专属层**：优先 Codex 原生搜索与内置浏览器 → 回退本地外部 CDP，含 `openai.yaml`。维护者模式将 `rules/web-access-routing.md` 写入全局 AGENTS.md 受管区，联网前加载，纯离线任务跳过 |
 | `SKILL.md` | 通用基线入口（供其他兼容 Agent 使用） |
 
 ## 🔒 本地配置（物理隔离，绝不进 Git）
