@@ -64,6 +64,28 @@ class InstallModes(unittest.TestCase):
                              "classifyUrlForJina", "手动登录", "不复用"):
                     self.assertIn(term, details)
 
+    def test_domain_guidance_is_consistent_across_clients(self):
+        report = self.install("--only", "web-access")
+        domains = ["AI", "数码", "服装", "电商", "金融", "法律", "税务", "医疗", "交通", "新闻"]
+        policies = []
+        for key in ("codexSkills", "antigravitySkills"):
+            root = Path(report[key]["targetDir"]) / "web-access"
+            entry = (root / "SKILL.md").read_text(encoding="utf-8")
+            policy = entry.split("## 先选来源，再检索", 1)[1].split("- 普通公开查询", 1)[0]
+            policies.append(policy)
+            self.assertNotIn("单站无需", entry)
+            self.assertNotIn("比较才读", entry)
+            for term in (*domains, "问题简短或限定单站", "检索前读", "指定来源不扩搜",
+                         "独立交叉核验", "真实体验", "references/search-source-routing.md"):
+                self.assertIn(term, policy)
+            guide = (root / "references/search-source-routing.md").read_text(encoding="utf-8")
+            rows = re.findall(r"^\| ([^|]+) \|", guide, re.MULTILINE)
+            for domain in domains:
+                self.assertTrue(any(domain in row for row in rows), (key, domain))
+            for term in ("只算一份证据", "独立证据及反例", "使用率", "监管", "临床指南"):
+                self.assertIn(term, guide)
+        self.assertEqual(*policies)
+
     @unittest.skipUnless(shutil.which("node"), "Node is required for the station matcher")
     def test_site_match_uses_mounted_client(self):
         report = self.install("--only", "web-access")
