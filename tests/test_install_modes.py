@@ -64,6 +64,10 @@ class InstallModes(unittest.TestCase):
         self.assertNotIn("antigravityRules", result)
         self.assertEqual(self.agents.read_bytes(), before)
 
+    def test_rules_only_does_not_create_absent_client_for_preferences(self):
+        self.install("--rules-only", "--only", "listing-generation")
+        self.assertFalse((self.home / ".gemini/config").exists())
+
     def test_web_entry_budget_and_mounted_references(self):
         report = self.install("--only", "web-access")
         base = self.repo / "skills/web-access"
@@ -89,8 +93,19 @@ class InstallModes(unittest.TestCase):
                     text = file.read_text(encoding="utf-8")
                     for ref in re.findall(r"\]\(([^)#]+\.md)(?:#[^)]*)?\)", text):
                         self.assertTrue((file.parent / ref).is_file(), f"{key}: {ref}")
+                site = (root / "references/site-patterns/wearesellers.com.md").read_text(encoding="utf-8")
+                for term in ("3–5 篇", "5–15 篇", "不触发批量扫描"):
+                    self.assertIn(term, site)
+                if key == "antigravitySkills":
+                    routing = self.agy.read_text(encoding="utf-8")
+                    for term in ("首次联网工具调用前", "fetch-clean.mjs", "--match", "tab select"):
+                        self.assertIn(term, routing)
+                    self.assertNotIn("亦可用 curl", entry)
+                    self.assertIn("--no-cache", entry)
+                if key == "codexSkills":
+                    self.assertIn("全程在本地浏览器", site)
                 details = (root / "references/access-details.md").read_text(encoding="utf-8")
-                for term in ("15 秒", "tab close", "close-owned", "targets --owner", "retained=0",
+                for term in ("15 秒", "tab select", "tab close", "close-owned", "targets --owner", "retained=0",
                              "classifyUrlForJina", "手动登录", "不复用"):
                     self.assertIn(term, details)
 

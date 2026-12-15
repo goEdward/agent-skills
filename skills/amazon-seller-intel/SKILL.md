@@ -30,7 +30,7 @@ metadata:
 
 Choose the right depth automatically so small-seller lookups stay fast and token-lean while group/company lookups uncover full matrices:
 
-- **Track A — Store-to-Entity (Default Lightweight Mode)**: Triggered when the user gives 1+ Amazon seller URLs or Seller IDs. Follow Steps 1 → 5 below. If Hop 1/2 reveals a multi-subsidiary group, offer or escalate to Track B.
+- **Track A — Store-to-Entity (Default Lightweight Mode)**: Triggered when the user gives 1+ Amazon seller URLs or Seller IDs. Follow the linked execution checklist. If Hop 1/2 reveals a multi-subsidiary group, offer or escalate to Track B.
 - **Track B — Entity-to-Store Matrix (Reverse / Group Mode)**: Triggered when the user directly gives a Chinese/English company name (e.g., asking for its linked companies and Amazon stores), or when escalating a large group. Follow `references/multi-hop-intel.md` Part 5 (corporate subsidiaries + `uspto.report` full-company trademarks + `oag.ca.gov` Prop 65 / TTAB compliance notices + brand-to-`Sold by` Seller ID discovery + multi-store health audit with copy-ready export).
 
 If the target is missing, ask for a seller link, ID, brand or company before loading detailed steps or searching. General community discussions about sellers belong to web-access.

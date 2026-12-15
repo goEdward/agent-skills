@@ -1017,7 +1017,7 @@ def sync_antigravity_rules(
                         child.unlink()
         return report
 
-    if not dry_run:
+    if sources and not dry_run:
         ANTIGRAVITY_RULES_DIR.mkdir(parents=True, exist_ok=True)
 
     # Prune managed rule links/copies from this repo that are no longer desired (e.g., switching to --user)
@@ -1953,6 +1953,11 @@ def main() -> int:
             if summary.get(client + "Skills", {}).get("skippedConflicts"):
                 continue
             if args.uninstall and not args.rules_only:
+                continue
+            # Rules-only operations must not create a missing client profile.
+            if not CLIENTS[client][1].is_dir() and not any(
+                summary.get(client + "Skills", {}).get(key) for key in ("mounted", "updated", "ok")
+            ):
                 continue
             if not args.rules_only or manage_rules:
                 rule_preference(client, (manage_rules and not args.uninstall, include_maintainer_rules))

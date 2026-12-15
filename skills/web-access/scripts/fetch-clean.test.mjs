@@ -195,3 +195,59 @@ test('CLI executes properly when invoked via a symlink (mounted skill view)', as
     (err) => err.status === 2 && /小红书/.test(err.stderr)
   );
 });
+
+test('reuse public V2EX/HN details across larger reply requests without saving queries or extra fields', async t => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'discussion-test-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const calls = { topic: 0, replies: 0, search: 0, comments: 0 };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/topics/')) {
+      calls.topic++;
+      return Response.json([{ title: 'Topic', replies: 2, other: 'unused-field' }]);
+    }
+    if (url.includes('/replies/')) {
+      calls.replies++;
+      return Response.json([{ content: 'A' }, { content: 'B' }]);
+    }
+    if (url.includes('/search?')) {
+      calls.search++;
+      return Response.json({ hits: [{ objectID: '42', num_comments: 2 }] });
+    }
+    calls.comments++;
+    return Response.json({ children: [{ text: 'first' }, { text: 'second' }] });
+  });
+  for (const n of [1, 2]) {
+    const topic = await fetchV2exTopic(12, { cacheDir, replies: n });
+    assert.equal(topic.replyList.length, n);
+    const [hit] = await searchHackerNews('private-search-string', { cacheDir, comments: n });
+    assert.equal(hit.comments.length, n);
+  }
+  assert.deepEqual(calls, { topic: 1, replies: 1, search: 2, comments: 1 });
+  const files = await fs.readdir(cacheDir);
+  assert.equal(files.length, 3);
+  for (const name of files) {
+    const file = path.join(cacheDir, name);
+    const data = await fs.readFile(file, 'utf8');
+    assert.doesNotMatch(data, /private-search-string|unused-field/);
+    assert.ok(JSON.parse(data).expiresAt <= Date.now() + 300000);
+    await fs.utimes(file, 1, 1);
+  }
+  await fetchV2exTopic(12, { cacheDir });
+  await fetchV2exTopic(12, { cacheDir, useCache: false });
+  assert.equal(calls.topic, 3);
+  assert.equal(calls.replies, 3);
+});
+
+test('discussion details with private responses or no-cache never land on disk', async t => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'discussion-test-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  let headers = { 'Cache-Control': 'no-store' };
+  t.mock.method(globalThis, 'fetch', async url =>
+    Response.json(url.includes('/topics/') ? [{ title: 'test' }] : [], { headers }));
+  await fetchV2exTopic(12, { cacheDir });
+  headers = { 'Set-Cookie': 'fake=value' };
+  await fetchV2exTopic(12, { cacheDir });
+  headers = {};
+  await fetchV2exTopic(12, { cacheDir, useCache: false });
+  assert.deepEqual(await fs.readdir(cacheDir), []);
+});

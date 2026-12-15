@@ -34,6 +34,8 @@ updated: 2026-12-15
 
 ## 检索策略
 
+普通经验问题先读 3–5 篇高相关原帖，首轮公开搜索合计最多 3 次。来源间复用候选和已读结果，仅针对证据缺口补查。知无不言普通问答不启用批量扫描，按当前客户端站点规则执行。
+
 1. 从用户主题提炼一个中文核心表达和一个英文核心表达；只补充确实影响命中的产品、站点、错误码或政策名，不生成大批同义词。
 2. `search_web`（或当前网页搜索工具）能可靠处理 `site:` / `OR` 时，可合并发现；否则按选定来源各做一次窄查询。环境支持并发调用时可跨平台并发。
 3. 优先保留原始帖子 URL，不用聚合页或搜索摘要代替原帖。相关结果已经足够回答时停止，不为了凑数量反复改写同类查询。
@@ -51,7 +53,7 @@ site:sellercentral.amazon.com/seller-forums <English topic>
 
 已知公开入口（截至 2026-08-20 分别验证，之后仍需以实际响应为准）：
 
-- 知无不言的页面搜索由 `POST https://www.wearesellers.com/esearch/` 生成搜索地址，结果内容来自公开的 `/esearch/ajax/search_result_v2/?q=<中文主题>&search_type=questions&time_filter=all&page=1`；站点接口变化或结果质量差时回退网页搜索。遇到大样本调研（如检索几十至数百篇帖子）时，优先调用 `scripts/wearesellers-scan.mjs` 走「L1 索引去重 → L2 静态主帖正文打分捞遗珠 → L3 登录态 6:4 均衡精读」三层漏斗（详见 `site-patterns/wearesellers.com.md`）。
+- 知无不言的页面搜索由 `POST https://www.wearesellers.com/esearch/` 生成搜索地址，结果内容来自公开的 `/esearch/ajax/search_result_v2/?q=<中文主题>&search_type=questions&time_filter=all&page=1`；站点接口变化或结果质量差时回退网页搜索。仅用户明确要求大样本调研（如检索几十至数百篇帖子）时，优先调用 `scripts/wearesellers-scan.mjs` 走「L1 索引去重 → L2 静态主帖正文打分捞遗珠 → L3 登录态 6:4 均衡精读」三层漏斗（详见 `site-patterns/wearesellers.com.md`）。
 - 小红书**禁止任何浏览器访问及 curl/Jina 静态抓取**（用户账号已多次被警告），只用公开网页搜索摘要；公开搜索可能返回含 `xsec_token` 的候选 URL，引用前去除签名参数，不得发送给 Jina、写入经验文件或日志。详见 `site-patterns/xiaohongshu.com.md`。
 - Reddit 子版块搜索可尝试公开的 `/r/<subreddit>/search.rss?q=...&restrict_sr=on&sort=relevance`；RSS 不可用时回退网页搜索或原始帖子。
 - 亚马逊官方卖家论坛的讨论原帖通常可公开读取；其搜索页依赖前端时，用网页搜索定位 `seller-forums/discussions/t/` 原帖。
