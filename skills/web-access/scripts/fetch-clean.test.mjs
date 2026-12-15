@@ -71,20 +71,39 @@ test('fetchCleanPage caches response on disk and supports --match without re-dow
   const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fetch-clean-test-'));
   t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
 
-  const first = await fetchCleanPage(`${base}/page?api_key=secret123`, { allowPrivate: true, cacheDir });
+  const sensitive = await fetchCleanPage(`${base}/page?api_key=secret123`, { allowPrivate: true, cacheDir });
+  assert.ok(!sensitive.url.includes('secret123'));
+  assert.equal(sensitive.cacheFile, null);
+  assert.deepEqual(await fs.readdir(cacheDir), []);
+
+  hits = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    hits++;
+    if (url.endsWith('/redirect-xhs')) return Response.redirect('https://www.xiaohongshu.com/');
+    if (url.endsWith('/redirect')) return Response.redirect('https://example.org/?token=secret123');
+    const headers = { 'Content-Type': 'text/html' };
+    if (url.endsWith('/cookie')) headers['Set-Cookie'] = 'session=fake';
+    if (url.endsWith('/stale')) headers['Cache-Control'] = 'max-age=0';
+    if (url.endsWith('/private')) headers['Cache-Control'] = 'private, no-store';
+    return new Response('<title>Demo</title><p>Memory footprint 42MB</p>', { headers });
+  });
+  const url = 'https://example.org/page';
+  const first = await fetchCleanPage(url, { cacheDir });
   assert.equal(first.fromCache, false);
   assert.equal(first.title, 'Demo');
-  assert.equal(hits, 1);
-  assert.ok(!first.url.includes('secret123'), 'sensitive query parameter must be redacted');
-
-  const second = await fetchCleanPage(`${base}/page?api_key=secret123`, {
-    allowPrivate: true,
-    cacheDir,
-    match: 'Memory',
-  });
+  const second = await fetchCleanPage(url, { cacheDir, match: 'Memory' });
   assert.equal(second.fromCache, true);
-  assert.equal(hits, 1, 'second call must hit disk cache without network request');
+  assert.equal(hits, 1);
   assert.match(second.text, /Memory footprint 42MB/);
+  await fs.utimes(first.cacheFile, 1, 1);
+  const old = path.join(cacheDir, '0123456789abcdef0123.json');
+  await fs.writeFile(old, JSON.stringify({url: 'https://example.org/?token=fake', status: 200, lines: [], fetchedAt: 'old'}));
+  for (const suffix of ['private', 'redirect', 'cookie', 'stale', '?api_key=secret123']) {
+    const page = await fetchCleanPage('https://example.org/' + suffix, { cacheDir });
+    assert.equal(page.cacheFile, null);
+  }
+  assert.deepEqual(await fs.readdir(cacheDir), []);
+  assert.equal((await fetchCleanPage(url, { cacheDir, useCache: false })).cacheFile, null);
 
   // Redirect into Xiaohongshu must still be blocked
   await assert.rejects(

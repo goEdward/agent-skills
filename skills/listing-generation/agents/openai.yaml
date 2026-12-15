@@ -1,0 +1,7 @@
+interface:
+  display_name: "Amazon Listing"
+  short_description: "按明确请求生成或迁移美国站、德国站 Listing"
+  default_prompt: "使用 $listing-generation 处理指定站点的商品资料。"
+
+policy:
+  allow_implicit_invocation: false

@@ -1607,9 +1607,9 @@ def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
     if refresh_setup:
         setup_script = repo / "setup.py"
         if setup_script.is_file():
-            cmd = [sys.executable, str(setup_script)]
-            if not user_mode:
-                cmd.append("--maintainer")
+            cmd = [sys.executable, str(setup_script), "--refresh-installed"]
+            if user_mode:
+                cmd.append("--no-rules")
             print("Refreshing local agent mounts via setup.py ...")
             setup_res = subprocess.run(cmd, env={**os.environ, "PYTHONUTF8": "1"})
             if setup_res.returncode != 0:
@@ -2028,7 +2028,7 @@ def main() -> int:
         "pull", parents=[repo_parent], help="Pull latest updates from GitHub (never overwrites local secrets)"
     )
     p_pull.add_argument("--refresh-setup", action="store_true", help="Run setup.py after pull")
-    p_pull.add_argument("--user", action="store_true", help="Pass --user when refreshing setup.py")
+    p_pull.add_argument("--user", action="store_true", help="Legacy consumer refresh, leave rules untouched")
 
     p_push = sub.add_parser(
         "commit-push", parents=[repo_parent], help="Audit, test gate, commit, rebase-pull, and push"

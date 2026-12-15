@@ -27,9 +27,9 @@
 1. **定位来源。** 对照入口的 `metadata.repository`、`metadata.source_path` 和清单，沿软链接或受管副本标记定位真实 Git 根。检查 `git remote -v`、分支及工作区，勿输出带凭据的地址。保留用户的 Fork。来源不符、分支分叉或有未保存改动时先保护现场，不强制重置。
 2. **记录更新前状态。** 运行 `python3 setup.py --status --json`，按客户端分别保存 `mountedSkills`、规则状态、原模式、安装参数及旧提交号。旧版无清单时从软链接目标或副本标记核对，不能凭数量猜测。核实本地配置、受管区和自定义文件，敏感备份留在仓库外。不要把未安装客户端当成目标。
 3. **拉取并核对差异。** 确认上游后执行 `git pull --ff-only`，核对新提交和安装脚本变更。共用检出目录会影响指向它的其他技能。要求严格隔离时先另建检出核对影响。ZIP 或手工复制安装先在独立目录取得新版并比对，不能向未知目录直接覆盖或自动接管。
-4. **按原范围预览。** 每个已安装客户端分别执行 `python3 setup.py --agent CLIENT --only NAMES --dry-run --json`。CLIENT 替换为客户端名，NAMES 是该端更新前的**完整**受管技能名列表，用逗号连接。即使只更新 web-access 也不能省略其他已装项。清单为空或不能核实时不要执行。仅原维护者模式追加 `--maintainer`。原来跳过规则的继续追加 `--no-rules`。不明时先保留现状，不擅自启用全局规则或修改描述开关。
+4. **按原范围预览。** 单项用 `python3 setup.py --update web-access --dry-run --json`，全部用 `python3 setup.py --refresh-installed --dry-run --json`，可加 `--agent CLIENT` 限定客户端。Windows 用 `py -3`。两者只刷新当前仓库能识别的已有挂载，不拉取代码、不安装新项、不清理未选项。单项更新只限制挂载刷新，共用 Git 检出仍可能影响其他链接。Codex 和 Antigravity 在各自配置目录以 `.agent-skills-install.json` 记录维护规则与规则写入偏好，旧版只沿用可识别的受管规则。曾跳过规则或授权不明确时追加 `--no-rules`。增量刷新不写 Codex 描述开关。
 5. **检查全局影响。** 将现有受管规则与新版模板对照，检查新增、过期、冲突和意外移除项。已授权的受管规则随挂载刷新。超出原授权范围的新全局配置先说明并确认。保留个人规则、隐私文件、调用偏好和浏览器配置。禁止用 `--force` 解决冲突。
-6. **刷新与验收。** 预览无误后去掉 `--dry-run` 执行，再带同一组选择参数运行 `--verify --json` 和 `--status --json`。核对各端清单、入口内容、覆盖层、规则、禁用项、警告和缺失配置。若原来用 `--no-rules`，另比对原有全局文件未被改写。即使没有新提交也应检查挂载是否过期。
+6. **刷新与验收。** 预览无误后去掉 `--dry-run` 执行，再按客户端运行 `python3 setup.py --agent CLIENT --only NAMES --verify --json`（NAMES 为该端完整已装清单，沿用原维护者和规则选项），另运行 `python3 setup.py --status --json`。核对各端清单、入口内容、覆盖层、规则、禁用项、警告和缺失配置。若原来用 `--no-rules`，另比对原有全局文件未被改写。即使没有新提交也应检查挂载是否过期。
 7. **汇报。** 列出版本或提交变化、影响的客户端和技能、规则与配置变更、保留项、验收结果和未解决问题。区分文件已刷新与新会话实际触发。更新不授权推送、改远端或上传本地配置。
 
 ### 给 AI 的标准安装 / 更新协议（AI Agents: Follow Strictly）
@@ -63,7 +63,7 @@
 <a id="install-policy"></a>
 ### 客户端配置与恢复
 
-安装前先确认用户要用的客户端和已有安装方式。只装一个客户端时指定 `--agent codex`、`--agent antigravity` 或 `--agent claude`。默认 all 包括 Codex、Antigravity 和已安装的 Claude Code。先带 `--dry-run` 预览并告知全局影响。只改本仓库管理的部分。更新时沿用原模式与选项，避免切换模式删除已有维护者规则。普通 `--only` 是目标集合，可能清理未选中的受管挂载。单装 Blender 为增量。
+安装前先确认用户要用的客户端和已有安装方式。只装一个客户端时指定 `--agent codex`、`--agent antigravity` 或 `--agent claude`。默认 all 包括 Codex、Antigravity 和已安装的 Claude Code。先带 `--dry-run` 预览并告知全局影响。只改本仓库管理的部分。更新时沿用原模式与选项，避免切换模式删除已有维护者规则。普通 `--only` 是安装目标集合，若会清理既有挂载则拒绝执行。更新请用 `--update`。单装 Blender 为增量。
 
 | 客户端 | 普通安装选中 web-access | 维护者模式追加行为 |
 | --- | --- | --- |
@@ -88,7 +88,7 @@
 | amazon-seller-intel | 自动 | 查卖家，看看这家店有哪些关联公司 |
 | fba-clearance-eval | 自动 | 比较 FBA 清库存和移除成本 |
 | ip-infringement-check | 自动 | 排查这款商品的外观专利风险 |
-| listing-generation | 自动 | 给这款产品写美国站 Listing |
+| listing-generation | 手动 | 用 $listing-generation 给这款产品写美国站 Listing |
 | blender | 指定工具 | 用 Blender 建模 |
 | amazon-ads-optimizer | 手动 | `$amazon-ads-optimizer` 分析这份广告报表 |
 | amazon-st-search-terms | 手动 | `$amazon-st-search-terms` 生成美国站后台词 |

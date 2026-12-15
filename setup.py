@@ -555,6 +555,7 @@ def mount_link_based_agent(
     force: bool,
     uninstall: bool,
     quiet: bool = False,
+    *, incremental: bool = False,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
         "targetDir": str(target_dir),
@@ -591,7 +592,7 @@ def mount_link_based_agent(
     additive = bool(selected_skills) and all(
         s.get("manifest", {}).get("optInOnly", False) for s in selected_skills
     )
-    if target_dir.is_dir() and not additive:
+    if target_dir.is_dir() and not additive and not incremental:
         for child in sorted(target_dir.iterdir()):
             if child.name not in desired_names and is_managed_mount(child):
                 report["pruned"].append(child.name)
@@ -622,6 +623,11 @@ def mount_link_based_agent(
             if path_entry_exists(dst):
                 if is_managed_copy_for_repo(dst):
                     marker = read_managed_marker(dst) or {}
+                    if incremental and marker.get("digest") != compute_tree_digest(dst):
+                        report["skippedConflicts"].append(str(dst))
+                        if not quiet:
+                            print(f"  SKIP     modified managed copy: {name}")
+                        continue
                     if (
                         not dry_run
                         and src_digest
@@ -1460,7 +1466,7 @@ def run_verify(
                 item["codexInvocation"] = mode
                 if mode in ("disabled", "manual-review"):
                     warnings.append(f"[codex] {name}: {mode}")
-                elif name in {"amazon-ads-optimizer", "amazon-st-search-terms", "skill-auditor"} and mode != "explicit":
+                elif name in {"amazon-ads-optimizer", "amazon-st-search-terms", "listing-generation", "skill-auditor"} and mode != "explicit":
                     errors.append(f"[codex] {name} should be explicit-only")
                 elif name == "web-access" and mode == "explicit":
                     warnings.append("[codex] web-access is explicit-only, check routing")
@@ -1623,6 +1629,12 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
                 "totalSkills": len(all_skills),
             },
         }
+        for client in ("codex", "antigravity"):
+            enabled, maintainer = rule_preference(client)
+            payload[client]["rulePreferences"] = {
+                "rules": enabled, "maintainer": maintainer,
+                "recorded": (CLIENTS[client][1] / ".agent-skills-install.json").is_file(),
+            }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
 
@@ -1651,6 +1663,87 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
         print(f"Claude Code: skills={len(claude_links)}/{len(all_skills)} mounted ({CLAUDE_SKILLS_DIR})")
     else:
         print("Claude Code: not installed (skipped)")
+
+
+CLIENTS = {
+    "codex": (CODEX_SKILLS_DIR, CODEX_DIR),
+    "antigravity": (ANTIGRAVITY_SKILLS_DIR, ANTIGRAVITY_CONFIG_DIR),
+    "claude": (CLAUDE_SKILLS_DIR, CLAUDE_DIR),
+}
+
+
+def rule_preference(client, save=None):
+    """Persist consent separately from the live mount list, including --no-rules."""
+    path = CLIENTS[client][1] / ".agent-skills-install.json"
+    if path_entry_exists(path):
+        if is_reparse_or_symlink(path) or not path.is_file():
+            raise ValueError(f"Unexpected preference path: {path}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(data, dict) or data.get("repository") != REPO_CANONICAL_URL
+                or not isinstance(data.get("rules"), bool)
+                or not isinstance(data.get("maintainer"), bool)):
+            raise ValueError(f"Unknown install preferences: {path}")
+        if save is None:
+            return data["rules"], data["maintainer"]
+    else:
+        data = {"repository": REPO_CANONICAL_URL}
+    if save is not None:
+        data["rules"], data["maintainer"] = save
+        _config["atomic"](path, json.dumps(data).encode())
+        return save
+    # Legacy clients: only refresh an existing managed block.
+    if client == "codex" and CODEX_AGENTS_MD.is_file():
+        raw = CODEX_AGENTS_MD.read_text(encoding="utf-8")
+        block, end, _ = raw.partition(MANAGED_BLOCK_START)[2].partition(MANAGED_BLOCK_END)
+        return bool(end and block.strip()), "# Personal Skill Management Rule" in block
+    if client == "antigravity" and ANTIGRAVITY_RULES_DIR.is_dir():
+        sources = collect_all_repo_antigravity_rules()
+        managed = {p.name for p in ANTIGRAVITY_RULES_DIR.iterdir()
+                   if is_managed_antigravity_rule(p, sources)}
+        return bool(managed), "skills-management.md" in managed
+    return False, False
+
+
+def refresh_installed(args, skills, parser):
+    requested = {n.strip() for n in args.update.split(",")} if args.update is not None else None
+    plans = {}
+    for client, (root, _) in CLIENTS.items():
+        if args.agent not in ("all", client):
+            continue
+        installed = [s for s in skills if is_managed_mount(root / s["name"])]
+        chosen = [s for s in installed if requested is None or s["name"] in requested]
+        if chosen:
+            plans[client] = (installed, chosen, rule_preference(client))
+    found = {s["name"] for _, chosen, _ in plans.values() for s in chosen}
+    if requested and requested - found:
+        parser.error("Unknown or not mounted: " + ", ".join(sorted(requested - found)))
+    result = {"dryRun": args.dry_run, "refreshed": {}}
+    failed = False
+    for client, (installed, chosen, (rules, maintainer)) in plans.items():
+        names = [s["name"] for s in chosen]
+        result["refreshed"][client] = names
+        report = mount_link_based_agent(client, CLIENTS[client][0], chosen, args.dry_run,
+                                        False, False, args.json, incremental=True)
+        result[client + "Skills"] = report
+        if report.get("skippedConflicts"):
+            failed = True
+            continue
+        if not rules or args.no_rules or not {"web-access", "sync-skills"}.intersection(names):
+            continue
+        if client == "codex":
+            result["codexRule"] = sync_codex_rule(
+                args.dry_run, False, args.json, maintainer=maintainer,
+                web=any(s["name"] == "web-access" for s in installed))
+        elif client == "antigravity":
+            result["antigravityRules"] = sync_antigravity_rules(
+                installed, include_maintainer_rules=maintainer, dry_run=args.dry_run,
+                uninstall=False, quiet=args.json)
+            failed |= bool(result["antigravityRules"].get("conflicts"))
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif not plans:
+        print("No managed mounts found.")
+    return int(failed)
 
 
 def main() -> int:
@@ -1692,9 +1785,20 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Replace existing non-managed links/folders")
     parser.add_argument("--uninstall", action="store_true", help="Remove mounts and rules managed by this repo")
 
+    refresh = parser.add_mutually_exclusive_group()
+    refresh.add_argument("--update", metavar="NAMES", help="Refresh selected existing mounts without pruning")
+    refresh.add_argument("--refresh-installed", action="store_true", help="Refresh each client's existing mounts")
     args = parser.parse_args()
     all_skills = discover_skills()
 
+    if args.update is not None or args.refresh_installed:
+        if any((args.only is not None, args.maintainer, args.user, args.uninstall, args.rules_only,
+                args.init_secrets, args.force, args.verify, args.status)):
+            parser.error("Refresh accepts only --agent, --dry-run, --no-rules and --json")
+        return refresh_installed(args, all_skills, parser)
+
+    if args.only is not None and not args.only.strip(" ,"):
+        parser.error("--only requires a non-empty list")
     if args.only and args.uninstall:
         parser.error("--uninstall removes all managed mounts for the chosen agent. Do not combine with --only.")
     if args.status:
@@ -1711,6 +1815,11 @@ def main() -> int:
     web = "web-access" in selected_names
     only_opt_in = bool(selected_skills) and all(s["manifest"].get("optInOnly") for s in selected_skills)
     manage_rules = not args.no_rules and (not only_opt_in or args.uninstall)
+    if args.only and not (args.verify or args.rules_only or only_opt_in):
+        for client, (root, _) in CLIENTS.items():
+            if args.agent in ("all", client) and root.is_dir():
+                if any(p.name not in selected_names and is_managed_mount(p) for p in root.iterdir()):
+                    parser.error("--only would prune existing mounts. Use --update or include all installed names.")
     if args.verify:
         result = run_verify(
             selected_skills, agent=args.agent, user_mode=not include_maintainer_rules
@@ -1773,6 +1882,11 @@ def main() -> int:
             and is_managed_mount(target / skill["name"])
         ]
 
+    if not args.dry_run and not only_opt_in and not args.uninstall:
+        for client in ("codex", "antigravity"):
+            if args.agent in ("all", client):
+                rule_preference(client)  # Validate the state file before mutating mounts.
+
     if not args.rules_only:
         if args.agent in ("all", "antigravity"):
             summary["antigravitySkills"] = mount_antigravity_skills(
@@ -1831,6 +1945,17 @@ def main() -> int:
                     print("  Optional: set [features] omit_skill_descriptions = false in config.toml")
                 if status in ("manual-review", "changed-since-install", "requires-python-3.11"):
                     print("  Configuration unchanged. Check config.toml and local backups.")
+
+    if not args.dry_run and not only_opt_in:
+        for client in ("codex", "antigravity"):
+            if args.agent not in ("all", client):
+                continue
+            if summary.get(client + "Skills", {}).get("skippedConflicts"):
+                continue
+            if args.uninstall and not args.rules_only:
+                continue
+            if not args.rules_only or manage_rules:
+                rule_preference(client, (manage_rules and not args.uninstall, include_maintainer_rules))
 
     if args.init_secrets and not args.uninstall:
         summary["secretsInit"] = init_missing_secrets(

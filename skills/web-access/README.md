@@ -33,7 +33,7 @@
 
 ## 查询与性能验证
 
-先按问题领域选择证据，短问和单站也适用。Codex 与 Antigravity 共用质量要求，按各自挂载的[来源指南](references/search-source-routing.md)选择相关行。检索默认用原生搜索，站点例外与直达经验优先（内置 `xiaohongshu.com`、`wearesellers.com`、`1688.com`、`linux.do`、`v2ex.com`、`reddit.com`）。用户已给公开链接时首轮直接用 `node scripts/fetch-clean.mjs <url>` 抓取并复用本地缓存（查 V2EX / HN 可直接用 `v2ex` / `v2ex-topic` / `hn` 子命令）。仅领域外简单事实及指定页面纯提取可跳过指南。浏览器操作（含 Browser MCP 单行 `eval` 与防截断要点）和 Jina 检查见 [按需说明](references/access-details.md)。同一任务中复用已核实的资料，不跨任务缓存登录状态。查询多个站点时可执行 `node scripts/match-site.mjs example.org example.net`，按站点合并结果，个人同名经验优先。不需要安装额外依赖。
+先按问题领域选择证据，短问和单站也适用。Codex 与 Antigravity 共用质量要求，按各自挂载的[来源指南](references/search-source-routing.md)选择相关行。检索默认用原生搜索，站点例外与直达经验优先（内置 `xiaohongshu.com`、`wearesellers.com`、`1688.com`、`linux.do`、`v2ex.com`、`reddit.com`）。站点例外优先。普通公开查询两端优先原生搜索。给定公开静态链接，Codex 优先实时搜索直读，批量读取 V2EX/HN、大页复用或直读受限时再用 `scripts/fetch-clean.mjs`。Antigravity 首选该脚本直读静态链接和 V2EX/HN。仅领域外简单事实及指定页面纯提取可跳过指南。浏览器操作（含 Browser MCP 单行 `eval` 与防截断要点）和 Jina 检查见 [按需说明](references/access-details.md)。同一任务中复用已核实的资料，不跨任务缓存登录状态。查询多个站点时可执行 `node scripts/match-site.mjs example.org example.net`，按站点合并结果，个人同名经验优先。不需要安装额外依赖。
 
 在技能目录执行 `node scripts/benchmark-access.mjs 9`。脚本在临时目录构造三个模拟站点，验证结果一致，再交替测量逐站和批量启动的中位耗时。仅统计本地子进程、匹配与输出，不访问互联网或用户配置。耗时随机器变化，不设固定毫秒门槛。仓库根目录的 `python3 -m unittest discover -s tests` 检查实际挂载的引用、关键约束和每个入口 2,000 字符预算（Windows 可用 `py -3`）。
 

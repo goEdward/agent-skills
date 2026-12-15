@@ -16,7 +16,8 @@
 - **Browser MCP `eval` 必须单行**：Browser MCP 按行解析命令，多行 JS 会整批报错；一律写为单行 IIFE，并将返回体在 JS 端裁剪控制在 **8 KB 以内**（确需更长输出时显式加 `--max all`），避免 10 KB 硬截断产生残缺 JSON。
 - **同源接口优先于整页 `snapshot`**：对已登录且提供同源 JSON 接口的站点（如 Discourse 论坛 `linux.do` 的 `/search.json`、`/t/<id>.json`），导航确认登录后直接单行 `eval` `fetch()` 提取结构化字段，跳过整页 `snapshot`。
 - **合并可预测步骤**：建页、等待、取数合并在同一调用内；最后一次取数确认无需继续时，直接衔接 `tab close` 减少空转轮次。
-- **静态页与社区直取**：优先 `node scripts/fetch-clean.mjs <url>`（自带现代 UA、正文清洗与 30 分钟本地缓存，追问同一页直接加 `--match "关键词"` 查缓存不重复下载）；查 V2EX / HN 直接用 `fetch-clean.mjs v2ex` / `v2ex-topic` / `hn`。
+- 站点例外优先。普通公开查询两端优先原生搜索。给定公开静态链接，Codex 优先实时搜索直读，批量读取 V2EX/HN、大页复用或直读受限时再用 `scripts/fetch-clean.mjs`。Antigravity 首选该脚本直读静态链接和 V2EX/HN。
+- 在技能根目录运行 `node scripts/fetch-clean.mjs <url>`，用 `--match` 筛选。公开正文最长缓存 30 分钟，下次使用缓存时清理过期文件。敏感网址、内网和带隐私限制的响应不缓存。时效数据或正文可能含隐私时使用 `--no-cache`。V2EX/HN 子命令为 `v2ex`、`v2ex-topic`、`hn`。
 - **避免脆弱单行脚本**：确需临时执行多行 Python 解析时，一律使用 `python3 - <<'EOF'`（heredoc），不要写易因嵌套引号报错的单行 `python3 -c`。
 
 ## 本地 CDP

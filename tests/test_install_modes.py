@@ -34,6 +34,36 @@ class InstallModes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
+    def test_refresh_respects_per_client_rules_and_selection(self):
+        self.agents.write_bytes(b"personal")
+        self.install("--agent", "codex", "--only", "web-access,listing-generation", "--no-rules")
+        self.install("--agent", "antigravity", "--only", "web-access")
+        preview = self.install("--update", "web-access", "--dry-run")
+        self.assertEqual(preview["refreshed"], {"codex": ["web-access"], "antigravity": ["web-access"]})
+        report = self.install("--update", "web-access")
+        self.assertEqual(report["codexSkills"]["pruned"], [])
+        self.assertNotIn("codexRule", report)
+        self.assertIn("antigravityRules", report)
+        self.assertEqual(self.agents.read_bytes(), b"personal")
+        all_clients = self.install("--refresh-installed")["refreshed"]
+        self.assertEqual(all_clients["codex"], ["listing-generation", "web-access"])
+        self.assertEqual(all_clients["antigravity"], ["web-access"])
+        self.assertFalse(self.config.exists())
+        rows = self.install("--agent", "codex", "--only", "listing-generation", "--verify", "--no-rules")
+        self.assertEqual(rows["skills"][0]["codexInvocation"], "explicit")
+
+    def test_refresh_legacy_and_rules_opt_out(self):
+        self.install("--maintainer")
+        (self.codex / ".agent-skills-install.json").unlink()
+        self.install("--update", "web-access")
+        self.assertIn("Personal Skill Management Rule", self.agents.read_text(encoding="utf-8"))
+        self.install("--maintainer", "--no-rules")
+        before = self.agents.read_bytes()
+        result = self.install("--refresh-installed")
+        self.assertNotIn("codexRule", result)
+        self.assertNotIn("antigravityRules", result)
+        self.assertEqual(self.agents.read_bytes(), before)
+
     def test_web_entry_budget_and_mounted_references(self):
         report = self.install("--only", "web-access")
         base = self.repo / "skills/web-access"
@@ -179,7 +209,7 @@ class InstallModes(unittest.TestCase):
         self.assertEqual(modes["web-access"], "implicit-allowed")
         rule = self.repo / "skills/web-access/agents/antigravity/rules/web-access-routing.md"
         rule.write_bytes(rule.read_bytes() + b"\nupdated")
-        self.install(*opts)
+        self.install("--update", "web-access")
         self.assertEqual(self.agy.read_bytes(), rule.read_bytes())
         self.agy.write_bytes(b"personal changes")
         self.install(*opts)
@@ -191,7 +221,9 @@ class InstallModes(unittest.TestCase):
         self.assertFalse(self.agy.exists())
         self.agy.parent.mkdir(parents=True, exist_ok=True)
         self.agy.write_bytes(b"personal")
-        report = self.install("--agent", "antigravity", "--only", "web-access")
+        with self.assertRaisesRegex(AssertionError, "would prune"):
+            self.install("--agent", "antigravity", "--only", "web-access")
+        report = self.install("--agent", "antigravity", "--only", "listing-generation,web-access")
         self.assertIn(self.agy.name, report["antigravityRules"]["conflicts"])
         self.assertEqual(self.agy.read_bytes(), b"personal")
         self.assertFalse(self.agents.exists())

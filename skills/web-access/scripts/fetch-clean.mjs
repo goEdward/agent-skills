@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostnameIsPrivate, redactUrl } from './url-safety.mjs';
+import { classifyUrlForJina, hostnameIsPrivate, redactUrl } from './url-safety.mjs';
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_CHARS = 8000;
@@ -155,26 +155,59 @@ function defaultCacheDir() {
 
 function cachePathFor(url, cacheDir) {
   const hash = crypto.createHash('sha256').update(url).digest('hex').slice(0, 20);
-  return path.join(cacheDir, `${hash}.json`);
+  return path.join(cacheDir, `${hash}.v2.json`);
+}
+
+function prepareCache(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) return false;
+    for (const name of fs.readdirSync(dir)) {
+      if (!/^[a-f0-9]{20}(?:\.v2)?\.json$/.test(name)) continue;
+      const file = path.join(dir, name);
+      try {
+        const info = fs.lstatSync(file);
+        if (!info.isFile()) continue;
+        const expired = Date.now() - info.mtimeMs >= DEFAULT_CACHE_TTL_MS;
+
+        // Only remove our records. Retire pre-privacy-format entries on first use.
+        const prefix = Buffer.alloc(72);
+        const fd = fs.openSync(file, 'r');
+        try { fs.readSync(fd, prefix); } finally { fs.closeSync(fd); }
+        if (prefix.toString().startsWith('{"webAccessCache":2,')) {
+          const deadline = prefix.toString().match(/"expiresAt":(\d+)/);
+          if (expired || (deadline && Date.now() >= Number(deadline[1]))) fs.unlinkSync(file);
+        } else if (prefix.toString().startsWith('{"url":')) {
+          const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (old.fetchedAt && Array.isArray(old.lines) && old.status) fs.unlinkSync(file);
+        }
+      } catch { /* concurrent eviction */ }
+    }
+    return true;
+  } catch { return false; }
 }
 
 function readCache(file, ttlMs) {
   try {
-    const stat = fs.statSync(file);
-    if (Date.now() - stat.mtimeMs > ttlMs) return null;
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return null;
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (record.webAccessCache !== 2 || !classifyUrlForJina(record.url).ok) return null;
+    if (Date.now() - stat.mtimeMs >= ttlMs || Date.now() >= record.expiresAt) {
+      fs.unlinkSync(file);
+      return null;
+    }
+    return record;
+  } catch { return null; }
 }
 
-function writeCache(file, payload) {
+function writeCache(file, payload, ttlMs) {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
-  } catch {
-    // 缓存写入失败不影响主流程
-  }
+    const data = { webAccessCache: 2, expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS), ...payload };
+    fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    return true;
+  } catch { return false; }
 }
 
 export async function safeFetch(rawUrl, options = {}) {
@@ -186,6 +219,8 @@ export async function safeFetch(rawUrl, options = {}) {
   } = options;
 
   let current = validateFetchUrl(rawUrl, { allowPrivate }).href;
+  let cacheable = true;
+  let maxAgeMs = DEFAULT_CACHE_TTL_MS;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -206,6 +241,11 @@ export async function safeFetch(rawUrl, options = {}) {
       clearTimeout(timer);
     }
 
+    const control = res.headers.get('cache-control') || '';
+    const age = control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)/i);
+    if (age) maxAgeMs = Math.min(maxAgeMs, (Number(age[1]) - Number(res.headers.get('age') || 0)) * 1000);
+    cacheable &&= maxAgeMs > 0 && classifyUrlForJina(current).ok && !res.headers.has('set-cookie')
+      && !/no-store|private|no-cache/i.test(control);
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
       const nextUrl = new URL(res.headers.get('location'), current).href;
       current = validateFetchUrl(nextUrl, { allowPrivate }).href;
@@ -215,6 +255,7 @@ export async function safeFetch(rawUrl, options = {}) {
 
     const body = await res.text();
     return {
+      cacheable, maxAgeMs,
       ok: res.ok,
       status: res.status,
       url: current,
@@ -239,8 +280,10 @@ export async function fetchCleanPage(rawUrl, options = {}) {
 
   const validated = validateFetchUrl(rawUrl, { allowPrivate }).href;
   const cacheFile = cachePathFor(validated, cacheDir);
-  let record = useCache ? readCache(cacheFile, cacheTtlMs) : null;
-  let fromCache = Boolean(record);
+  const eligible = useCache && prepareCache(cacheDir) && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
+  let record = eligible ? readCache(cacheFile, cacheTtlMs) : null;
+  const fromCache = Boolean(record);
+  let cached = fromCache;
 
   if (!record) {
     const res = await safeFetch(validated, { timeoutMs, allowPrivate });
@@ -253,7 +296,7 @@ export async function fetchCleanPage(rawUrl, options = {}) {
       lines: extracted.lines,
       fetchedAt: new Date().toISOString(),
     };
-    if (useCache && res.ok) writeCache(cacheFile, record);
+    if (eligible && res.ok && res.cacheable) cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
   }
 
   const lines = match
@@ -268,7 +311,7 @@ export async function fetchCleanPage(rawUrl, options = {}) {
     status: record.status,
     title: record.title,
     fromCache,
-    cacheFile: useCache ? cacheFile : null,
+    cacheFile: cached ? cacheFile : null,
     totalLines: record.lines.length,
     matchedLines: lines.length,
     truncated,

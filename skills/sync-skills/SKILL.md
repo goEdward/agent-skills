@@ -96,7 +96,7 @@ python3 <skill-dir>/scripts/sync_tool.py watch-ci
 ## 安装与更新模式
 
 安装或更新前读仓库根 README 的安装协议，确认已有客户端、模式和选择范围。普通用户无需安装本维护技能即可使用联网规则。普通模式不改 Codex 的描述开关。维护者模式先预览并备份，保留手动调用限制。使用相同参数加 `--verify --json` 核对受管区、各端规则、调用策略及配置提示，实际触发另测。备份只留在本机。
-下方自动刷新默认按完整维护者模式执行。普通模式使用 `pull --refresh-setup --user`。只安装部分技能、指定客户端或跳过规则时，使用 `pull` 后按原参数单独预览、刷新和验收。
+下方自动刷新使用 `setup.py --refresh-installed` 保留各端已装范围和规则偏好。单项使用 `pull` 后按根 README 预览并执行 `setup.py --update NAME`。业务验收见 [双端回归用例](references/business-regression.md)。
 
 ## 场景 B：从 GitHub 拉取最新 Skill 到本机（严禁覆盖本地隐私文件）
 

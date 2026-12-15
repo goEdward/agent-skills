@@ -5,7 +5,7 @@
 ## 1. GitHub 仓库规范目录（严禁写死固定本地克隆路径）
 
 - 仓库根目录结构：
-  - `rules/skills-management.md`：跨 Agent 全局规则模板（由 `setup.py` 自动安装到各端）
+  - `rules/*.md`：维护者规则模板。Antigravity 分文件安装，Codex 合并至受管区。普通安装的联网规则来自 web-access 客户端层。
   - `skills/<skill-name>/`：每个 Skill 一个独立大目录（小写 kebab-case）
   - `setup.py`：跨平台一键挂载器，通过自身位置动态定位 `<repo>`，不依赖固定本机目录
 - 每个 Skill 目录默认包含以下子结构（不使用的子目录放 `.gitkeep` 占位）：
@@ -36,7 +36,7 @@
 
 ## 4. 新增或删除 Skill 后的挂载刷新
 
-- 新增、重命名或删除 Skill，或更新 `rules/skills-management.md` 后，维护者运行 `python3 <repo>/setup.py --maintainer` 刷新本机 Antigravity / Codex 挂载与同步规则（普通使用者默认运行 `python3 <repo>/setup.py` 即可，不装维护者同步规则）。
+- 新增、重命名或删除 Skill，或更新 `rules/*.md` 或客户端覆盖层 后，维护者运行 `python3 <repo>/setup.py --maintainer` 刷新本机 Antigravity / Codex 挂载与同步规则（普通使用者默认运行 `python3 <repo>/setup.py` 即可，不装维护者同步规则）。
 
 ## 5. 代用户安装和更新
 
