@@ -4,6 +4,7 @@
 // 输出：匹配到的站点经验内容，无匹配则静默
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { sitePatternFiles } from './user-data.mjs';
 
 const query = (process.argv[2] || '').trim();
@@ -12,7 +13,9 @@ if (!query) {
   process.exit(0);
 }
 
-for (const [name, file] of sitePatternFiles()) {
+// Node resolves module symlinks. The invoked path keeps the client's merged references.
+const mountedRoot = path.resolve(path.dirname(process.argv[1]), '..');
+for (const [name, file] of sitePatternFiles(undefined, mountedRoot)) {
   const domain = name.replace(/\.md$/, '');
   const raw = fs.readFileSync(file, 'utf8');
 

@@ -158,14 +158,21 @@ export function readConfigPreference(key, home = os.homedir()) {
 }
 
 // Bundled guidance remains versioned in the skill; personal overrides are upgrade-safe.
-export function sitePatternFiles(home = os.homedir()) {
+export function sitePatternFiles(home = os.homedir(), root = SKILL_ROOT) {
   const files = new Map();
-  for (const dir of [path.join(SKILL_ROOT, 'references', 'site-patterns'), userDataPaths(home).sitePatterns]) {
+  const bundled = path.join(root, 'references', 'site-patterns');
+  for (const dir of [bundled, userDataPaths(home).sitePatterns]) {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const entry of entries) {
-      if (entry.isFile() && entry.name.endsWith('.md')) files.set(entry.name, path.join(dir, entry.name));
+      if (!entry.name.endsWith('.md')) continue;
+      const file = path.join(dir, entry.name);
+      // The installer links individual bundled files when combining overrides.
+      if (entry.isFile() || (dir === bundled && entry.isSymbolicLink()
+          && fs.statSync(file, { throwIfNoEntry: false })?.isFile())) {
+        files.set(entry.name, file);
+      }
     }
   }
   return files;

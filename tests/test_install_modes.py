@@ -33,6 +33,32 @@ class InstallModes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the station matcher")
+    def test_site_match_uses_mounted_client(self):
+        report = self.install("--only", "web-access")
+        for key in ("codexSkills", "antigravitySkills"):
+            root = Path(report[key]["targetDir"]) / "web-access"
+            script = root / "scripts/match-site.mjs"
+            def match(query):
+                return subprocess.check_output(
+                    ["node", str(script), query], encoding="utf-8",
+                    env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)))
+            text = match("知无不言")
+            self.assertEqual(text, match("https://www.wearesellers.com/question/1"))
+            self.assertEqual(match("unrelated.invalid"), "")
+            self.assertIn("browsermcp", text)
+            if key == "codexSkills":
+                self.assertIn("必须使用本地浏览器", text)
+                self.assertIn("tab close", text)
+                self.assertNotIn("wearesellers-scan.mjs search", text)
+                self.assertIn("Browser MCP", self.agents.read_text(encoding="utf-8"))
+            else:
+                self.assertIn("wearesellers-scan.mjs search", text)
+        personal = self.home / ".web-access/site-patterns/wearesellers.com.md"
+        personal.parent.mkdir(parents=True, exist_ok=True)
+        personal.write_text("personal pattern", encoding="utf-8")
+        self.assertIn("personal pattern", match("wearesellers.com"))
+
     def test_consumer_routes_and_restore(self):
         self.agents.write_bytes(b"personal\r\n")
         self.config.write_bytes(b"[features]\nomit_skill_descriptions = true\n")

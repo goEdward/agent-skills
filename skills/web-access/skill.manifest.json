@@ -19,7 +19,8 @@
     "claude": "agents/claude/SKILL.md"
   },
   "agentRules": {
-    "antigravity": "agents/antigravity/rules"
+    "antigravity": "agents/antigravity/rules",
+    "codex": "agents/codex/rules"
   },
   "localSecretsTemplate": "templates/config.env.template",
   "localSecretsTarget": "~/.web-access/config.env",
