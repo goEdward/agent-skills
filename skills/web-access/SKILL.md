@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "2.15.1"
+  version: "2.16.0"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -26,7 +26,7 @@ metadata:
 
 - 优先一手证据：规则数据查官方原文，体验查独立实测与真实用户，降权营销/SEO 榜单/转载，同源只算一次；争议或高风险须独立交叉核验并找反例。
 - **按领域触发**，即使问题简短或限定单站：AI/软件、数码消费、服装户外、电商、金融、法律税务、医疗健康、旅行交通、新闻政策，及产品比较、真实体验、事实核查与复杂研究，检索前读[来源指南](references/search-source-routing.md)。现实截图先提取主张再外部核实；仅明确要亚马逊卖家讨论时加读[讨论指南](references/amazon-seller-discussions.md)。指定来源不扩搜。
-- 普通公开查询默认用原生搜索（首轮限 2–3 条高区分查询，无原帖或需登录立刻换路）。已给公开链接首轮直读，不先盲搜或猜变体 URL。领域外简单事实或给定链接纯提取无需加载来源清单。静态页与 V2EX/HN 优先 `scripts/fetch-clean.mjs`（带缓存，亦可用 curl），用 Jina 前读[隐私检查](references/access-details.md#jina)。
+- 普通公开查询默认用原生搜索（首轮限 2–3 条高区分查询，无原帖或需登录立刻换路）。已给公开链接首轮直读，不先盲搜或猜变体 URL。领域外简单事实或给定链接纯提取无需加载来源清单。静态页与 V2EX/HN 优先 `scripts/fetch-clean.mjs`（时效查询用 `--no-cache`，亦可用 curl），用 Jina 前读[隐私检查](references/access-details.md#jina)。
 - 登录评论直接用浏览器，回复数不能代替正文。
 - 交互、动态渲染或登录时读[浏览器操作](references/access-details.md)。默认用当前客户端内置浏览器；未登录或不可用说明原因改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。禁为绕反爬启浏览器；只用任务新页，结束/异常时清理，等用户登录除外。
 

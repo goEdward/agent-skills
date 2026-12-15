@@ -11,7 +11,7 @@ import { classifyUrlForJina, hostnameIsPrivate, redactUrl } from './url-safety.m
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_CHARS = 8000;
-const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_REDIRECTS = 5;
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -244,6 +244,10 @@ export async function safeFetch(rawUrl, options = {}) {
     const control = res.headers.get('cache-control') || '';
     const age = control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)/i);
     if (age) maxAgeMs = Math.min(maxAgeMs, (Number(age[1]) - Number(res.headers.get('age') || 0)) * 1000);
+    else if (res.headers.has('expires')) {
+      const remaining = Date.parse(res.headers.get('expires')) - Date.now();
+      maxAgeMs = Math.min(maxAgeMs, remaining || 0);
+    }
     cacheable &&= maxAgeMs > 0 && classifyUrlForJina(current).ok && !res.headers.has('set-cookie')
       && !/no-store|private|no-cache/i.test(control);
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
@@ -327,7 +331,7 @@ function cleanSnippet(raw, maxLen = 240) {
 }
 
 // Cache normalized public detail fields only. Search terms and result lists stay in memory.
-const DISCUSSION_TTL_MS = 5 * 60 * 1000;
+const DISCUSSION_TTL_MS = 30 * 60 * 1000;
 function discussionCache(options) {
   const dir = options.cacheDir ?? defaultCacheDir();
   const ttl = Math.min(options.cacheTtlMs ?? DISCUSSION_TTL_MS, DISCUSSION_TTL_MS);
@@ -544,7 +548,7 @@ function printUsage() {
       '  node fetch-clean.mjs v2ex <query> [--limit 8] [--since YYYY-MM-DD] [--min-replies 10] [--replies 15] [--sort sumup|created]',
       '  node fetch-clean.mjs v2ex-topic <id> [--replies 20]',
       '  node fetch-clean.mjs hn <query> [--limit 5] [--comments 6]',
-      '  All commands accept --cache-dir DIR and --no-cache. Public topic details expire after 5 minutes.',
+      '  All commands accept --cache-dir DIR and --no-cache. Cache limits: public pages 2 hours, public topic details 30 minutes.',
     ].join('\n') + '\n'
   );
 }

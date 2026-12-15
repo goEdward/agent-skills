@@ -196,6 +196,55 @@ test('CLI executes properly when invoked via a symlink (mounted skill view)', as
   );
 });
 
+test('public page and topic cache hits do not extend the 2h and 30min deadlines', async t => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-age-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const start = Date.now();
+  let minutes = 0;
+  t.mock.method(Date, 'now', () => start + minutes * 60000);
+  let topics = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/topics/')) return Response.json([{ title: String(++topics) }]);
+    if (url.includes('/replies/')) return Response.json([]);
+    return new Response('public page');
+  });
+  const page = () => fetchCleanPage('https://example.org/page', { cacheDir });
+  const topic = () => fetchV2exTopic(12, { cacheDir });
+  assert.equal((await page()).fromCache, false);
+  await topic();
+  minutes = 29;
+  await topic();
+  assert.equal(topics, 1);
+  minutes = 30;
+  await topic();
+  assert.equal(topics, 2);
+  minutes = 119;
+  assert.equal((await page()).fromCache, true);
+  minutes = 120;
+  assert.equal((await page()).fromCache, false);
+});
+
+test('shorter origin lifetimes override local limits', async t => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-origin-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async url => new Response('public page', {
+    headers: url.endsWith('/age') ? { 'Cache-Control': 'max-age=90', Age: '30' }
+      : { Expires: new Date(start + 60000).toUTCString() },
+  }));
+  for (const suffix of ['age', 'expires']) {
+    const read = () => fetchCleanPage('https://example.org/' + suffix, { cacheDir });
+    now = start;
+    assert.equal((await read()).fromCache, false);
+    now += 59000;
+    assert.equal((await read()).fromCache, true);
+    now += 1000;
+    assert.equal((await read()).fromCache, false);
+  }
+});
+
 test('reuse public V2EX/HN details across larger reply requests without saving queries or extra fields', async t => {
   const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'discussion-test-'));
   t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
@@ -229,7 +278,7 @@ test('reuse public V2EX/HN details across larger reply requests without saving q
     const file = path.join(cacheDir, name);
     const data = await fs.readFile(file, 'utf8');
     assert.doesNotMatch(data, /private-search-string|unused-field/);
-    assert.ok(JSON.parse(data).expiresAt <= Date.now() + 300000);
+    assert.ok(JSON.parse(data).expiresAt <= Date.now() + 30 * 60 * 1000);
     await fs.utimes(file, 1, 1);
   }
   await fetchV2exTopic(12, { cacheDir });

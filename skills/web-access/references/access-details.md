@@ -24,7 +24,7 @@
 - **同源接口优先于整页 `snapshot`**：对已登录且提供同源 JSON 接口的站点（如 Discourse 论坛 `linux.do` 的 `/search.json`、`/t/<id>.json`），导航确认登录后直接单行 `eval` `fetch()` 提取结构化字段，跳过整页 `snapshot`。
 - **合并可预测步骤**：建页、等待、取数合并在同一调用内；最后一次取数确认无需继续时，直接衔接 `tab close` 减少空转轮次。
 - 站点例外优先。普通公开查询两端优先原生搜索。给定公开静态链接，Codex 优先实时搜索直读，批量读取 V2EX/HN、大页复用或直读受限时再用 `scripts/fetch-clean.mjs`。Antigravity 首选该脚本直读静态链接和 V2EX/HN。
-- 在技能根目录运行 `node scripts/fetch-clean.mjs <url>`，用 `--match` 筛选。公开正文最长缓存 30 分钟，下次使用缓存时清理过期文件。敏感网址、内网和带隐私限制的响应不缓存。时效数据或正文可能含隐私时使用 `--no-cache`。V2EX/HN 仅缓存公开帖与回复的必要字段，最长 5 分钟，搜索结果不缓存。子命令支持 `--no-cache` 与 `--cache-dir`，命令为 `v2ex`、`v2ex-topic`、`hn`。
+- 在技能根目录运行 `node scripts/fetch-clean.mjs <url>`，用 `--match` 筛选。公开正文最长缓存 2 小时，下次使用缓存时清理过期文件。敏感网址、内网和带隐私限制的响应不缓存。时效数据或正文可能含隐私时使用 `--no-cache`。V2EX/HN 仅缓存公开帖与回复的必要字段，最长 30 分钟，搜索结果不缓存。两类均遵守更短的响应期限，命中不续期。`--no-cache` 跳过本地读写，不刷新旧副本。子命令支持 `--no-cache` 与 `--cache-dir`，命令为 `v2ex`、`v2ex-topic`、`hn`。
 - **避免脆弱单行脚本**：确需临时执行多行 Python 解析时，一律使用 `python3 - <<'EOF'`（heredoc），不要写易因嵌套引号报错的单行 `python3 -c`。
 
 ## 本地 CDP
