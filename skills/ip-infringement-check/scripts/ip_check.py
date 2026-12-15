@@ -759,13 +759,21 @@ def is_public_gp_image_url(url: str) -> bool:
     return bool(url and HASHED_GP_IMG_RE.match(url.strip()))
 
 
-def fetch_patent_media(patent_url: str, timeout: float = 6.0) -> Dict[str, str]:
-    """Fetch a single Google Patents detail page (1 GET, 0 extra HEADs) for cover thumbnail, full figure, and PDF."""
+def fetch_patent_media(patent_url: str, timeout: float = 6.0) -> Dict[str, Any]:
+    """Fetch a single Google Patents detail page (1 GET, 0 extra HEADs); never retries on 429/503."""
     if not patent_url or "patents.google.com/patent/" not in patent_url:
-        return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
-    status, body, err = http_request(patent_url, timeout=int(max(3, round(timeout))), retries=1)
+        return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": False}
+    status, body, err = http_request(patent_url, timeout=int(max(3, round(timeout))), retries=0)
+    if status in (429, 503):
+        return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": True}
+    if (err or status != 200 or not body) and status not in (404, 410):
+        # Single retry only for transient network blips, never for 404/429/503
+        time.sleep(0.25)
+        status, body, err = http_request(patent_url, timeout=int(max(3, round(timeout))), retries=0)
+        if status in (429, 503):
+            return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": True}
     if err or status != 200 or not body:
-        return {"image_url": "", "thumbnail_url": "", "pdf_url": ""}
+        return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": False}
     parsed = parse_patent_page_media(body)
     image_url = next((u for u in parsed["full_images"][:2] if is_public_gp_image_url(u)), "")
     thumb_url = next((u for u in parsed["thumbnails"][:2] if is_public_gp_image_url(u)), "")
@@ -777,6 +785,7 @@ def fetch_patent_media(patent_url: str, timeout: float = 6.0) -> Dict[str, str]:
         "image_url": image_url,
         "thumbnail_url": thumb_url,
         "pdf_url": parsed["pdf_url"],
+        "rate_limited": False,
     }
 
 
@@ -796,8 +805,9 @@ def enrich_patent_images(
     max_previews: int = -1,
     timeout: float = 6.0,
     total_budget_sec: float = 10.0,
+    max_workers: int = 4,
 ) -> Optional[Dict[str, Any]]:
-    """Concurrently enrich displayed design patents with cover thumbnails, full figures, and USPTO PDF fallback.
+    """Concurrently enrich displayed design patents (<=4 workers + 429/503 circuit breaker + USPTO PDF fallback).
 
     - max_previews == 0: disabled
     - max_previews < 0: fetch for EVERY displayed patent (unless Google Patents has no public image, e.g., CN...S or 403 new grants)
@@ -809,7 +819,7 @@ def enrich_patent_images(
     if not items:
         return pat_res
 
-    # Always attach keyless USPTO official PDF fallback for US grants (works even when GP image bucket returns 403)
+    # Always attach keyless USPTO official PDF fallback for US grants (works even when GP image bucket returns 403/429)
     for it in items:
         if not it.get("pdf_url"):
             fallback_pdf = uspto_public_pdf_url(str(it.get("publication_number") or ""))
@@ -834,8 +844,24 @@ def enrich_patent_images(
     if not candidates:
         return pat_res
 
-    ex = ThreadPoolExecutor(max_workers=min(6, len(candidates)))
-    fut_map = {ex.submit(fetch_patent_media, it["patent_url"], timeout): it for it in candidates}
+    workers = max(1, min(max_workers, 4, len(candidates)))
+    stop_event = threading.Event()
+
+    def _guarded_fetch(idx: int, url: str) -> Dict[str, Any]:
+        if stop_event.is_set():
+            return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": False}
+        # Gentle stagger on queued batches after the first wave to stay polite to Google Patents
+        if idx >= workers:
+            time.sleep(0.12)
+            if stop_event.is_set():
+                return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": False}
+        return fetch_patent_media(url, timeout)
+
+    ex = ThreadPoolExecutor(max_workers=workers)
+    fut_map = {
+        ex.submit(_guarded_fetch, idx, it["patent_url"]): it
+        for idx, it in enumerate(candidates)
+    }
     found = sum(1 for it in items if (it.get("thumbnail_url") or it.get("image_url")))
     try:
         for fut in as_completed(fut_map, timeout=total_budget_sec):
@@ -844,6 +870,9 @@ def enrich_patent_images(
                 media = fut.result()
             except Exception:
                 continue
+            if media.get("rate_limited"):
+                stop_event.set()
+                break
             if media.get("image_url"):
                 it["image_url"] = media["image_url"]
             if media.get("thumbnail_url"):
@@ -853,10 +882,12 @@ def enrich_patent_images(
             if media.get("thumbnail_url") or media.get("image_url"):
                 found += 1
                 if max_previews > 0 and found >= max_previews:
+                    stop_event.set()
                     break
     except TimeoutError:
-        pass
+        stop_event.set()
     finally:
+        stop_event.set()
         ex.shutdown(wait=False, cancel_futures=True)
 
     return pat_res

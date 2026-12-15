@@ -223,6 +223,43 @@ class TestIpCheck(unittest.TestCase):
         finally:
             ip_check.fetch_patent_media = orig_fetch
 
+    def test_enrich_patent_images_circuit_breaker_on_429(self):
+        orig_fetch = ip_check.fetch_patent_media
+        calls = {"n": 0}
+        try:
+            def fake_429(url, timeout=6.0):
+                calls["n"] += 1
+                return {"image_url": "", "thumbnail_url": "", "pdf_url": "", "rate_limited": True}
+
+            ip_check.fetch_patent_media = fake_429
+            pat_res = {
+                "source": "USPTO PPUBS",
+                "ok": True,
+                "total": 6,
+                "items": [
+                    {
+                        "publication_number": f"USD98406{i}S1",
+                        "title": f"Item {i}",
+                        "assignee": "-",
+                        "filing_date": "2023-01-01",
+                        "grant_date": "2024-01-01",
+                        "patent_url": f"https://patents.google.com/patent/USD98406{i}S1/en",
+                    }
+                    for i in range(6)
+                ],
+            }
+            ip_check.enrich_patent_images(pat_res, max_previews=-1, max_workers=1)
+            # Circuit breaker trips on the very first 429/503 instead of hammering remaining items
+            self.assertEqual(calls["n"], 1)
+            # Every US grant still gets the USPTO keyless official PDF fallback
+            for i, it in enumerate(pat_res["items"]):
+                self.assertEqual(
+                    it.get("pdf_url"),
+                    f"https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/D98406{i}",
+                )
+        finally:
+            ip_check.fetch_patent_media = orig_fetch
+
     def test_format_markdown_report_handles_empty_gracefully(self):
         sample = {
             "meta": {"product": "test gadget", "country": "US"},
