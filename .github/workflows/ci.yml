@@ -62,7 +62,12 @@ jobs:
           assert not (home / ".gemini" / "config" / "skills" / "sync-skills").exists(), "consumer mode must not mount sync-skills"
           assert not (home / ".gemini" / "config" / "skills" / "skill-auditor").exists(), "consumer mode must not mount skill-auditor"
           assert not (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "consumer mode must not install maintainer rule"
-          assert "agent-skills:start" not in codex_agents.read_text(encoding="utf-8"), "consumer mode must not edit Codex AGENTS.md"
+          # Consumer mode installs only the selected web-access rule inside the managed block.
+          web_rule = Path("skills/web-access/agents/codex/rules/web-access-routing.md").read_text(encoding="utf-8").strip()
+          user_rules, start, managed = codex_agents.read_text(encoding="utf-8").partition("<!-- agent-skills:start -->")
+          block, end, trailing = managed.partition("<!-- agent-skills:end -->")
+          assert start and end and user_rules.strip() == "User custom rule line." and not trailing.strip()
+          assert web_rule and block.strip() == web_rule, "consumer mode must install only the web-access rule"
           v1_out = subprocess.check_output([sys.executable, "setup.py", "--verify", "--json"], text=True, encoding="utf-8")
           v1 = json.loads(v1_out)
           assert v1["ok"], v1
@@ -125,6 +130,7 @@ jobs:
           assert (home / ".gemini" / "config" / "rules" / "skills-management.md").exists(), "maintainer mode must install global rule"
           codex_text = codex_agents.read_text(encoding="utf-8")
           assert "User custom rule line." in codex_text and "agent-skills:start" in codex_text
+          assert "# Personal Skill Management Rule" in codex_text and codex_text.count(web_rule) == 1
           run_py("setup.py", "--maintainer", "--verify", "--json")
           run_py("skills/sync-skills/scripts/sync_tool.py", "doctor")
           if os.name == "nt":
