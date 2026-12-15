@@ -21,9 +21,11 @@ test('Windows 没有 Chrome 时优先选择 Edge', () => {
   assert.equal(result.browser.id, 'edge');
 });
 
-test('非 Windows 未配置偏好时仍询问用户', () => {
+test('非 Windows 唯一可用浏览器自动选择，多个时询问', () => {
+  assert.equal(resolveUnconfiguredBrowser([{ id: 'chrome' }], 'darwin').kind, 'ok');
   const result = resolveUnconfiguredBrowser([
     { id: 'chrome', label: 'Chrome' },
+    { id: 'edge', label: 'Edge' },
   ], 'darwin');
   assert.equal(result.kind, 'ambiguous');
 });

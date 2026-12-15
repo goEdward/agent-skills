@@ -17,6 +17,7 @@ function parseArgs(argv) {
       continue;
     }
     const key = arg.slice(2);
+    if (key === 'profile' && !rest[i + 1]) throw Error('Missing --profile value');
     if (key === 'stdin') opts[key] = true;
     else if (rest[i + 1] !== undefined) opts[key] = rest[++i];
   }
@@ -27,6 +28,7 @@ function usage() {
   console.error(`用法：cdp-call.mjs <command> [options]
 命令：health, connect, probe, targets, new, close, close-owned, navigate, back,
       info, eval, frames, click, click-at, click-xy, set-files, scroll, screenshot, shutdown
+仅 new：--profile DIR（本次目录，不修改偏好）
 通用：--owner OWNER --target ID；iframe：--frame FRAME_ID；坐标：--x X --y Y
 内容：eval 使用 --expr CODE 或 --stdin；click/click-at 使用 --selector CSS
 截图：screenshot 使用 --output FILE；上传：set-files 使用 --json JSON`);
@@ -40,7 +42,7 @@ async function stdinText() {
 
 function specFor(command, opts) {
   const query = new URLSearchParams();
-  for (const key of ['owner', 'target', 'url', 'frame', 'x', 'y', 'direction', 'format', 'resetContext']) {
+  for (const key of ['owner', 'target', 'url', 'frame', 'x', 'y', 'direction', 'format', 'resetContext', 'profile']) {
     if (opts[key] !== undefined) query.set(key, opts[key]);
   }
   const specs = {
@@ -91,6 +93,13 @@ async function main() {
   if (command === 'set-files') {
     body = opts.json;
     contentType = 'application/json; charset=utf-8';
+  }
+  if (opts.profile !== undefined) {
+    if (command !== 'new' || !/^(Default|Profile [0-9]+)$/.test(opts.profile)) throw Error('Invalid --profile');
+    const health = await fetch(`http://127.0.0.1:${PORT}/health`, {
+      headers: { Authorization: bearerHeader(state.token) }, signal: AbortSignal.timeout(3000),
+    });
+    if (!health.ok || !(await health.json()).profileOverride) throw Error('当前代理不支持临时 Profile，停止建页');
   }
   if (command === 'shutdown') {
     const health = await fetch(`http://127.0.0.1:${PORT}/health`, {

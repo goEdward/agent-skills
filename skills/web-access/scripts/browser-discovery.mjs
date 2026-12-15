@@ -5,7 +5,7 @@
 //   1. 调用方传入 override 参数（来自命令行 --browser） → 严格模式，找不到则硬错
 //   2. config.env 里 WEB_ACCESS_DEBUG_PORT 设了 → 严格模式，端口不通则硬错
 //   3. config.env 里 WEB_ACCESS_BROWSER 设了 → 严格模式，找不到则硬错
-//   4. 都没设 → Windows 自动选择 Chrome > Edge > Chromium；其他平台询问用户
+//   4. 都没设 → Windows 自动选择 Chrome > Edge > Chromium；其他平台多个候选时询问用户
 //
 // 不擅自降级：偏好不可用一律硬错，让用户介入。
 // 持久态只有 config.env 一处；override 是单次 spawn 通过命令行参数表达，不读 process.env。
@@ -104,12 +104,13 @@ async function detectConfiguredPort(port, detected) {
 // 返回 { kind, browser?, source?, detected, configured, configuredPort?, override? }
 //   kind ∈ 'ok' | 'ambiguous' | 'mismatch' | 'port_mismatch' | 'empty'
 //   source ∈ 'override' | 'preference' | 'port-preference' | 'auto' | undefined
-//   ambiguous = 非 Windows 没设偏好 + 至少一个浏览器开了 toggle，需问用户
+//   ambiguous = 非 Windows 没设偏好 + 多个浏览器开了 toggle，需问用户
 //   mismatch  = override/配偏好设了但未检测到对应 toggle，硬错
 //   port_mismatch = 配了固定调试端口，但端口未连通，硬错
 //   empty     = 0 浏览器开 toggle 且未设偏好/override
 export function resolveUnconfiguredBrowser(detected, platform = os.platform()) {
   if (detected.length === 0) return { kind: 'empty' };
+  if (detected.length === 1) return { kind: 'ok', browser: detected[0], source: 'auto' };
   if (platform === 'win32') {
     const priority = ['chrome', 'edge', 'chromium'];
     const browser = priority.map(id => detected.find(item => item.id === id)).find(Boolean) || detected[0];
@@ -145,7 +146,7 @@ export async function selectBrowser(override = null) {
     return { kind: 'mismatch', source: 'preference', detected, configured, configuredPort };
   }
 
-  // 4. 无偏好 —— Windows 自动选择，其他平台询问用户
+  // 4. 无偏好 —— Windows 自动选择，其他平台多个候选时询问用户
   return {
     ...resolveUnconfiguredBrowser(detected),
     detected,

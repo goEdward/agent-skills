@@ -11,4 +11,4 @@ trigger: always_on
 - **标签页用完即关**：用 `tab new` 建任务页并记录 ID，不动用户原有标签。复用前在同批命令先 `tab select <id>`，无法确认归属即停；单轮取数完成后、回复前必须 `tab close`（或 `close-owned`），仅等用户登录/验证/接管确认时保留并说明。
 - **行内附来源链接**：每条核心结论、数据或案例旁直接附原始 Markdown 链接（隐藏裸 URL、不加 `title` 参数，格式如 `[站点·极短主题](url)`），签名参数如 `xsec_token` 先脱敏，明确区分已读原文与搜索摘要。
 
-Browser MCP 未指定实例时沿用插件默认绑定；若有个人指定，先用 `browser list` 核对唯一目标，每次用 `tab new --browser "<名称>" <url>`，无法确认不盲开、不改全局默认。
+Browser MCP 先 `browser list`，禁用跨实例 `tab list`。按 web-access 的 references/access-details.md 选目标：本次指定、个人规则、已存偏好依次优先；无偏好单实例沿用插件默认绑定，多实例首次询问。指定目标须唯一，逐次 `tab new --browser "<名称>" <url>`。只用后台任务页，禁止抢焦点，遇干扰即停。

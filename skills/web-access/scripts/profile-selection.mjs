@@ -74,7 +74,7 @@ export function rankProfileContexts(contexts, contextStats) {
 export function createProfileRouter({
   sendCDP, ensureSession, managedTabs, registerManagedTarget, closeManagedTargets,
   forgetSession, touchTab, persistManagedTabs, readConfigPreference, getBrowserId,
-  internalOwner,
+  internalOwner, temporary = false,
 }) {
   const INTERNAL_PROBE_OWNER = internalOwner;
   let preferredBrowserContextId;
@@ -297,7 +297,7 @@ export function createProfileRouter({
     } finally {
       // 显式 Profile context 的验证页保留为桥接页。若它由 background:true
       // 创建，整个过程不抢焦点；只有 Chrome 拒绝后台创建时才会首次回退。
-      if (probeContextId && profileMatched) {
+      if (!temporary && probeContextId && profileMatched) {
         profileBridgeTargetId = targetId;
         profileBridgeContextId = probeContextId;
         registerManagedTarget(targetId, INTERNAL_PROBE_OWNER, 'profile-bridge');

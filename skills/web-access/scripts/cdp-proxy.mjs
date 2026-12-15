@@ -264,11 +264,12 @@ let reconnectBlockedUntil = 0;
 const RECONNECT_COOLDOWN = Number(process.env.CDP_RECONNECT_COOLDOWN || 30000);
 // Chrome remote-debugging 授权弹窗需要用户切窗口点击，默认给足 25 秒避免误超时重连
 const CONNECT_TIMEOUT_MS = Number(process.env.CDP_CONNECT_TIMEOUT_MS || 25000);
-const profiles = createProfileRouter({
+const routerOptions = {
   sendCDP, ensureSession, managedTabs, registerManagedTarget, closeManagedTargets,
   forgetSession, touchTab, persistManagedTabs, readConfigPreference,
   getBrowserId: () => connectedBrowser?.id, internalOwner: INTERNAL_PROBE_OWNER,
-});
+};
+const profiles = createProfileRouter(routerOptions);
 const pageFrames = createPageFrames({ send: sendCDP, ensureSession });
 const connection = createCdpConnection({
   WebSocketImpl: WS,
@@ -693,7 +694,7 @@ const server = http.createServer(async (req, res) => {
         managedTabs: managedTabs.size,
         chromePort,
         pid: process.pid, instanceId: INSTANCE_ID, startedAt: STARTED_AT,
-        runningRevision: RUNNING_REVISION, connectionState: connection.state,
+        profileOverride: true, runningRevision: RUNNING_REVISION, connectionState: connection.state,
         connectionAttempts: connection.attemptCount, pendingCommands: connection.pendingCount,
         activeRequests, maintenance,
       });
@@ -774,7 +775,16 @@ const server = http.createServer(async (req, res) => {
       let targetId;
 
       // background:true 不会像 window.open 那样抢占用户前台，也不会因识别超时遗留无主空白页。
-      const resp = await profiles.createTarget({ url: 'about:blank', background: true });
+      let router = profiles;
+      if (q.profile !== undefined) {
+        if (!/^(Default|Profile [0-9]+)$/.test(q.profile)) {
+          sendJson(res, 400, { error: 'Invalid Profile directory' }); return;
+        }
+        // Keep per-request selection, probes and cached context separate from the shared router.
+        router = createProfileRouter({ ...routerOptions, temporary: true,
+          readConfigPreference: key => key === 'WEB_ACCESS_BROWSER_PROFILE' ? q.profile : null });
+      }
+      const resp = await router.createTarget({ url: 'about:blank', background: true });
       targetId = resp.result.targetId;
       registerManagedTarget(targetId, owner);
 

@@ -333,3 +333,19 @@ test('Chrome 151+ rejected browserContextId falls back to verified context bridg
   assert.match(page.data.targetId, /^opened-/);
   assert.equal((await f.request('/close-owned?owner=' + owner, 'POST')).data.retained, 0);
 });
+
+test('one-off profile is isolated from saved preference, with background-only creation', async t => {
+  const f = await fixture(t);
+  const owner = crypto.randomUUID();
+  const open = (...args) => f.cli('cdp-call.mjs', 'new', '--owner', owner, ...args);
+  const lastContext = () => f.commands().filter(c => c.method === 'Target.createTarget' &&
+    c.params.url === 'about:blank').at(-1).params.browserContextId;
+  await open('--profile', 'Profile 1');
+  assert.equal(lastContext(), 'work');
+  await open();
+  assert.equal(lastContext(), 'target');
+  await assert.rejects(open('--profile', 'Profile 80'));
+  assert.equal((await f.request('/targets?owner=' + owner)).data.length, 2);
+  assert.ok(f.commands().filter(c => c.method === 'Target.createTarget').every(c => c.params.background));
+  assert.equal((await f.request('/close-owned?owner=' + owner, 'POST')).data.retained, 0);
+});

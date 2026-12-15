@@ -22,6 +22,9 @@
 
 ## Profile 与后台页面
 
+- 单一可用上下文或已指定 Profile 时不重复询问。只有多个上下文无法唯一定位时，运行 `node scripts/browser-preference.mjs profiles chrome`（替换为本次浏览器 ID）。只展示本机目录名和显示名，已安装不代表已连接。自定义数据目录、未知调试端口或无法枚举时请用户提供内部目录名，不猜测。不能把 MCP 名称当作 CDP 目录。
+- 让用户选择编号，说明默认保存并提供“仅本次”。确认长期选择后用 `node scripts/browser-preference.mjs set cdp "Profile 2" --confirmed`（换成实际目录）写本机偏好；清除用 `clear` 代替目录，同时清除旧兼容字段。仅本次在每条 `cdp-call.mjs new` 命令加 `--profile "Profile 2"`，不会改默认值。旧代理不支持时停止，不能省略参数重试。目录始终要通过实际 Profile Path 核验。
+
 - `WEB_ACCESS_BROWSER_PROFILE` 指定内部目录，兼容 `WEB_ACCESS_CHROME_PROFILE`；允许 `Profile8` 的空格差异，不把 `Profile 80` 当成 `Profile 8`。
 - 正向 `WEB_ACCESS_CHROME_ANCHOR_URLS` / 排除 `WEB_ACCESS_CHROME_EXCLUDE_URLS` 仅对候选上下文排序。指定 Profile 后读取临时版本页的实际 `Profile Path` 最终验证，失败不降级到其它 Profile。锚点可独立使用；多个上下文无法唯一确定时报 `profile_ambiguous`。
 - 配置在创建任务页时重新读取，无需为修改锚点重启服务。上下文失效时自动清除缓存、重定位并重试一次。
