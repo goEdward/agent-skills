@@ -681,11 +681,29 @@ def _ppubs_get_session(timeout: int = 10, retries: int = 2) -> Tuple[Optional[st
         return None, None, last_err
 
 
+US_DESIGN_S1_START = 435713
+
+
 def normalize_patent_number(raw_id: str) -> str:
-    """Normalize 'US D1158950 S' -> 'USD1158950S' so Google Patents URLs contain no spaces."""
-    compact = re.sub(r"\s+", "", (raw_id or "").strip())
-    if compact and not compact.upper().startswith("US"):
+    """Normalize US/PPUBS patent numbers for valid Google Patents URLs and cross-source dedup.
+
+    Examples:
+    - 'US D1158950 S' -> 'USD1158950S1' (USPTO switched design kind code S -> S1 from D435713 in 2001)
+    - 'US-D984061-S'  -> 'USD984061S1'
+    - 'US D435712 S'  -> 'USD435712S'   (pre-2001 design patents keep 'S')
+    - 'D967086S1'     -> 'USD967086S1'
+    """
+    compact = re.sub(r"[\s-]+", "", (raw_id or "").strip()).upper()
+    if not compact:
+        return ""
+    if not re.match(r"^[A-Z]{2}", compact):
         compact = "US" + compact
+    m = re.match(r"^USD(\d+)(S1|S)?$", compact)
+    if m:
+        num = int(m.group(1))
+        if num >= US_DESIGN_S1_START:
+            return f"USD{m.group(1)}S1"
+        return f"USD{m.group(1)}S"
     return compact
 
 
@@ -1315,6 +1333,8 @@ def build_verification_links(
         "google_patents_utility": f"https://patents.google.com/?{gp_utility_qs}",
         "uspto_patent_public_search": "https://ppubs.uspto.gov/pubwebapp/",
         "uspto_trademark_search": "https://tmsearch.uspto.gov/",
+        "cnipa_patent_search": "https://pss-system.cponline.cnipa.gov.cn/",
+        "baiten_search": "https://www.baiten.cn/",
         "wipo_design_db": "https://designdb.wipo.int/designdb/en/index.jsp",
         "wipo_brand_db": f"https://branddb.wipo.int/en/quicksearch?by=brandName&v={q_brand}",
         "euipo_esearch_image": "https://euipo.europa.eu/eSearch/",
@@ -1558,15 +1578,31 @@ def format_patents_markdown(
                 link_parts.append(f"[详情]({it['patent_url']})")
             if it.get("thumbnail_url"):
                 link_parts.append(f"[外观图]({it['thumbnail_url']})")
+            if it.get("pdf_url"):
+                link_parts.append(f"[PDF]({it['pdf_url']})")
             lines.append(
                 f"| `{it.get('publication_number', '')}` | {str(it.get('title') or '')[:50]} | {str(it.get('assignee') or '-')[:32]} | {dates} | {' / '.join(link_parts)} |"
             )
     else:
         for it in pat_res["items"]:
+            extra_links = ""
+            if it.get("thumbnail_url"):
+                extra_links += f" / [外观图]({it['thumbnail_url']})"
+            if it.get("pdf_url"):
+                extra_links += f" / [PDF]({it['pdf_url']})"
             lines.append(
                 f"- `{it.get('publication_number', '')}` **{it.get('title', '')}**（{it.get('assignee') or '未知持有人'}，申请日 {it.get('filing_date', '')}）[详情]({it.get('patent_url', '')})"
-                + (f" / [外观图]({it['thumbnail_url']})" if it.get("thumbnail_url") else "")
+                + extra_links
             )
+    has_cn_design_without_img = any(
+        re.match(r"^CN\d+S$", str(it.get("publication_number") or "").upper())
+        and not it.get("thumbnail_url")
+        for it in (pat_res.get("items") or [])
+    )
+    if has_cn_design_without_img:
+        lines.append(
+            "- ℹ️ **中国外观专利看图提示**：Google Patents 对中国外观专利（`CN...S`）常不显示图纸，查看高清六视图请用 [国知局专利检索系统](https://pss-system.cponline.cnipa.gov.cn/) 或 [佰腾网](https://www.baiten.cn/) 搜索上述专利号。"
+        )
     lines.append("")
     return lines
 
@@ -1760,8 +1796,13 @@ def format_markdown_report(result: Dict[str, Any]) -> str:
     links = result.get("verification_links") or {}
     if links:
         lines.append("### 6. 人工深挖、以图搜图与 TRO 卷宗直达入口")
+        cn_design_part = (
+            f" · [国知局 CN 外观库]({links['cnipa_patent_search']}) · [佰腾网查 CN 图]({links['baiten_search']})"
+            if str(meta.get("country") or "").upper() in ("CN", "ALL") and links.get("cnipa_patent_search")
+            else ""
+        )
         lines.append(
-            f"- 外观图比对：[Google Patents 外观]({links['google_patents_design']}) · "
+            f"- 外观图比对：[Google Patents 外观]({links['google_patents_design']}){cn_design_part} · "
             f"[WIPO 全球外观库]({links['wipo_design_db']}) · "
             f"[EUIPO 欧洲以图搜图]({links['euipo_esearch_image']}) · "
             f"[Google Lens]({links['google_lens']})"

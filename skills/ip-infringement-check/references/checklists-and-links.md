@@ -4,7 +4,8 @@
 
 | 地区 | 专利（外观 / 发明） | 商标 | 版权 |
 | :--- | :--- | :--- | :--- |
-| **美国 (US)** | [USPTO Patent Public Search](https://ppubs.uspto.gov/pubwebapp/) / [Google Patents](https://patents.google.com/) | [USPTO Trademark Search](https://tmsearch.uspto.gov/) / [TSDR](https://tsdr.uspto.gov/) | [US Copyright Public Records](https://publicrecords.copyright.gov/) |
+| **美国 (US)** | [USPTO Patent Public Search](https://ppubs.uspto.gov/pubwebapp/) / [Google Patents](https://patents.google.com/)（2001 年起外观链接后缀须为 `S1`，如 `USD984061S1`） | [USPTO Trademark Search](https://tmsearch.uspto.gov/) / [TSDR](https://tsdr.uspto.gov/) | [US Copyright Public Records](https://publicrecords.copyright.gov/) |
+| **中国 (CN)** | [国知局专利检索系统](https://pss-system.cponline.cnipa.gov.cn/) / [佰腾网](https://www.baiten.cn/)（Google Patents 查 `CN...S` 外观常缺图） | [中国商标网](https://wcjs.sbj.cnipa.gov.cn/) | [中国版权保护中心](https://www.ccopyright.com.cn/) |
 | **欧盟 / 欧洲 (EU/DE)** | [EUIPO eSearch（支持以图搜图）](https://euipo.europa.eu/eSearch/) / [Espacenet](https://worldwide.espacenet.com/) | [TMview](https://www.tmdn.org/tmview/) / [DPMA（德国）](https://register.dpma.de/) | 各国无统一公开库，依赖原图反搜 |
 | **英国 (UK)** | [UK IPO Design Search](https://www.registered-design.service.gov.uk/find/) | [UK IPO Trademarks](https://trademarks.ipo.gov.uk/ipo-tmtext) | 同上 |
 | **日本 (JP)** | [J-PlatPat](https://www.j-platpat.inpit.go.jp/) | [J-PlatPat](https://www.j-platpat.inpit.go.jp/) | — |

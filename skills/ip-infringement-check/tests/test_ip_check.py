@@ -66,8 +66,12 @@ class TestIpCheck(unittest.TestCase):
         self.assertIn("S.kd.", q_broad)
 
     def test_normalize_patent_number(self):
-        self.assertEqual(ip_check.normalize_patent_number("US D1158950 S"), "USD1158950S")
+        self.assertEqual(ip_check.normalize_patent_number("US D1158950 S"), "USD1158950S1")
+        self.assertEqual(ip_check.normalize_patent_number("US-D984061-S"), "USD984061S1")
+        self.assertEqual(ip_check.normalize_patent_number("D435713S"), "USD435713S1")
+        self.assertEqual(ip_check.normalize_patent_number("US D435712 S"), "USD435712S")
         self.assertEqual(ip_check.normalize_patent_number("D967086S1"), "USD967086S1")
+        self.assertEqual(ip_check.normalize_patent_number("US 10945414 B2"), "US10945414B2")
 
     def test_extract_candidate_trademark_terms_prioritizes_brands(self):
         listing = (
@@ -95,6 +99,51 @@ class TestIpCheck(unittest.TestCase):
         self.assertTrue(links["google_patents_design"].startswith("https://patents.google.com/?"))
         self.assertIn("MagSafe", links["wipo_brand_db"])
         self.assertIn("euipo.europa.eu", links["euipo_esearch_image"])
+        self.assertIn("cnipa.gov.cn", links["cnipa_patent_search"])
+        self.assertIn("baiten.cn", links["baiten_search"])
+
+    def test_format_patents_markdown_cn_image_hint_and_pdf_link(self):
+        cn_res = {
+            "source": "Google Patents",
+            "ok": True,
+            "total": 1,
+            "items": [
+                {
+                    "publication_number": "CN309138290S",
+                    "title": "Pet Suit Bandana",
+                    "assignee": "Test Pet Co",
+                    "filing_date": "2024-07-03",
+                    "grant_date": "2025-02-25",
+                    "patent_url": "https://patents.google.com/patent/CN309138290S/en",
+                    "thumbnail_url": "",
+                    "pdf_url": "",
+                }
+            ],
+        }
+        md_cn = "\n".join(ip_check.format_patents_markdown(cn_res, heading="外观专利", as_table=True))
+        self.assertIn("中国外观专利看图提示", md_cn)
+        self.assertIn("pss-system.cponline.cnipa.gov.cn", md_cn)
+
+        us_res = {
+            "source": "Google Patents",
+            "ok": True,
+            "total": 1,
+            "items": [
+                {
+                    "publication_number": "USD984061S1",
+                    "title": "Dog bandana",
+                    "assignee": "Test",
+                    "filing_date": "2022-09-14",
+                    "grant_date": "2023-04-18",
+                    "patent_url": "https://patents.google.com/patent/USD984061S1/en",
+                    "thumbnail_url": "",
+                    "pdf_url": "https://patentimages.storage.googleapis.com/example.pdf",
+                }
+            ],
+        }
+        md_us = "\n".join(ip_check.format_patents_markdown(us_res, heading="外观专利", as_table=True))
+        self.assertIn("[PDF](https://patentimages.storage.googleapis.com/example.pdf)", md_us)
+        self.assertNotIn("中国外观专利看图提示", md_us)
 
     def test_format_markdown_report_handles_empty_gracefully(self):
         sample = {
@@ -332,12 +381,12 @@ class TestIpCheck(unittest.TestCase):
                 "total": 1,
                 "items": [
                     {
-                        "publication_number": "USD999999S",
+                        "publication_number": "USD999999S1",
                         "title": "Coaster",
                         "assignee": "Test LLC",
                         "filing_date": "2024-01-01",
                         "grant_date": "2025-01-01",
-                        "patent_url": "https://patents.google.com/patent/USD999999S/en",
+                        "patent_url": "https://patents.google.com/patent/USD999999S1/en",
                         "thumbnail_url": "",
                     }
                 ],
@@ -374,7 +423,7 @@ class TestIpCheck(unittest.TestCase):
                 self.assertEqual(ip_check.main(["patent", "--query", "coaster", "--format", "markdown"]), 0)
             out_pat = buf_pat.getvalue()
             self.assertIn("### 专利检索", out_pat)
-            self.assertIn("`USD999999S`", out_pat)
+            self.assertIn("`USD999999S1`", out_pat)
 
             buf_cr = io.StringIO()
             with redirect_stdout(buf_cr):
