@@ -157,6 +157,30 @@ class InstallModes(unittest.TestCase):
         personal.write_text("personal pattern", encoding="utf-8")
         self.assertIn("personal pattern", match("wearesellers.com"))
 
+    def test_browser_target_is_local_and_preserved(self):
+        personal = b'Personal: tab new --browser "demo-personal" <url>'
+        self.agents.write_bytes(personal)
+        other = self.agy.parent / "personal.md"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_bytes(personal)
+        report = self.install("--only", "web-access")
+        self.install("--update", "web-access")
+        self.assertTrue(self.agents.read_bytes().startswith(personal))
+        self.assertEqual(other.read_bytes(), personal)
+        for path in (self.agents, self.agy):
+            managed = path.read_text(encoding="utf-8").split("<!-- agent-skills:start -->")[-1]
+            self.assertIn("插件默认绑定", managed)
+            self.assertIn("browser list", managed)
+            self.assertEqual(re.findall(r'tab new --browser "([^"]+)"', managed), ["<名称>"])
+        for client in ("codexSkills", "antigravitySkills"):
+            refs = Path(report[client]["targetDir"]) / "web-access/references"
+            details = (refs / "access-details.md").read_text(encoding="utf-8")
+            self.assertIn("禁止无目标重试", details)
+            self.assertIn("tab close <id>", details)
+            linux = (refs / "site-patterns/linux.do.md").read_text(encoding="utf-8")
+            self.assertRegex(linux, r"tab select <id>\n[ \t]*eval ")
+            self.assertRegex(linux, r"tab select <id>\n[ \t]*goto ")
+
     def test_consumer_routes_and_restore(self):
         self.agents.write_bytes(b"personal\r\n")
         self.config.write_bytes(b"[features]\nomit_skill_descriptions = true\n")

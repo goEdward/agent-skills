@@ -19,6 +19,8 @@ only from the target product's authoritative language; competitor language
 alone is not a marketplace signal, and unresolved language requires
 clarification.
 
+若用户仅点名技能或只给站点，且没有商品资料、附件或可用的上文，先问站点（如未知）和目标商品事实或竞品资料。此时停止，不加载正文参考、不运行生成脚本。已有可用资料时按下方路由。
+
 ## Scope Routing (重要)
 
 默认使用 `scope: full_listing`，生成新链接所需的完整 listing（Title、Item Highlights、Bullets 和 Description，按完整 listing 规则输出）。输入中出现旧标题、旧五点、竞品标题或 ASIN，不会自动触发迁移模式；这些内容默认作为新 listing 的事实与市场参考资料。

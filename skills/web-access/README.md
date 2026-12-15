@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 2.12.1）
+# web-access（跨平台 · Antigravity & Codex 适配版 2.13.0）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -21,6 +21,8 @@
 | `SKILL.md` | 通用基线入口（供其他兼容 Agent 使用） |
 
 ## 🔒 本地配置（物理隔离，绝不进 Git）
+
+Browser MCP 默认沿用插件绑定，不预设任何人的浏览器名称。多实例用户可在客户端个人规则中指定扩展实例名（Codex 写在受管区之外，Antigravity 用独立本机规则）。插件名称与本地 CDP Profile 目录分开配置。新建、复用和清理参见[实例选择规则](references/access-details.md)。
 
 每台设备的浏览器类型、Profile 名称与 CDP 端口不同，配置统一保存在仓库外部：
 
