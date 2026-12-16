@@ -1,6 +1,6 @@
 {
   "name": "bookmarks-to-notion",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "整理浏览器书签、已打开标签页或直接发送的电商选品链接并同步到 Notion 数据库（支持同款归并、主图作封面、中英文简短标题、亚马逊/1688 分栏、自动抓取前台核心指标、前置 Notion 登录检测与自定义存放位置）。",
   "agents": [
     "antigravity",
