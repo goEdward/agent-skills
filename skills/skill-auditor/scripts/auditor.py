@@ -435,6 +435,13 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
     broken: set[str] = set()
     doc_dir = doc_path.parent
 
+    # An overlay is mounted over the shared tree at the same relative path.
+    parts = doc_dir.relative_to(skill_dir).parts
+    roots = [doc_dir]
+    if len(parts) >= 2 and parts[0] == "agents":
+        roots.append(skill_dir.joinpath(*parts[2:]))
+    roots.append(skill_dir)
+
     # Strip fenced code blocks to avoid false positives from example snippets
     in_fence = False
     clean_lines: list[str] = []
@@ -449,7 +456,7 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
     candidates: list[tuple[str, bool]] = []
     for m in MD_LINK_RE.finditer(clean_text):
         raw = m.group(1).split("#", 1)[0].split("?", 1)[0].strip()
-        if raw and not raw.startswith(("http://", "https://", "mailto:", "customization://")):
+        if raw and raw not in {"url", "thumbnail_url"} and not raw.startswith(("http://", "https://", "mailto:", "customization://")):
             candidates.append((raw, True))
     for m in BACKTICK_PATH_RE.finditer(clean_text):
         raw = m.group(1).rstrip(".,:;")
@@ -469,11 +476,11 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
                 broken.add(raw)
             continue
 
-        # Try relative to doc_dir first, then skill_dir
         target = None
-        for cand in (doc_dir / raw, skill_dir / raw):
+        for root in roots:
+            cand = (root / raw).resolve()
             if cand.exists():
-                target = cand.resolve()
+                target = cand
                 break
         if target is not None:
             try:
@@ -481,7 +488,6 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
             except ValueError:
                 pass
         else:
-            # Also check if inside agents/<agent>/ referring to shared skill_dir file
             if is_md_link or "/" in raw:
                 broken.add(raw)
 
@@ -903,6 +909,33 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
     }
 
 
+def portability_warnings(skill_dir: Path) -> list[str]:
+    warnings = []
+    for entry in [skill_dir / "SKILL.md", *skill_dir.glob("agents/*/SKILL.md")]:
+        if not entry.is_file():
+            continue
+        text = entry.read_text(encoding="utf-8")
+        rel = entry.relative_to(skill_dir)
+        if skill_dir.name == "web-access" and len(text) > 2000:
+            warnings.append(f"{rel}: web-access exceeds 2000 characters")
+        if re.search(r"(?m)^\s*(?:python3?|py -3)\s+", text) and not re.search(
+                r"Windows|PowerShell|macOS|find-python", text, re.I):
+            warnings.append(f"{rel}: verify interpreter discovery on both platforms")
+    for script in sorted((skill_dir / "scripts").rglob("*.py")):
+        try:
+            tree = ast.parse(script.read_text(encoding="utf-8-sig"))
+        except (UnicodeError, SyntaxError):
+            warnings.append(f"{script.name}: invalid Python source or encoding")
+            continue
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            required = {"read_text": 0, "write_text": 1}.get(call.func.attr)
+            if required == len(call.args) and not any(k.arg == "encoding" for k in call.keywords):
+                warnings.append(f"{script.name}:{call.lineno}: implicit text encoding may vary by OS")
+    return warnings
+
+
 def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict[str, Any]:
     skill_dir = repo / "skills" / skill_name
     if not skill_dir.is_dir():
@@ -938,7 +971,7 @@ def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict
     rules_summary = build_rules_map(repo, skill_dir, ledger)
     ledger_state = evaluate_ledger_entries(repo, ledger, skill_name)
 
-    l1_warnings: list[str] = []
+    l1_warnings = portability_warnings(skill_dir)
     if len(main_text.splitlines()) > 180:
         l1_warnings.append(
             f"SKILL.md is {len(main_text.splitlines())} lines (~{estimate_tokens(main_text)} tokens); check D6 for offloading to references/"

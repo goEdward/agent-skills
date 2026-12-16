@@ -104,22 +104,6 @@ SYNTHETIC_ASIN_PATTERNS = [
 
 CRLF_ALLOWED_SUFFIXES = {".ps1", ".bat", ".cmd"}
 
-CI_WATCH_SUFFIXES = {
-    ".py",
-    ".mjs",
-    ".js",
-    ".cjs",
-    ".ps1",
-    ".command",
-    ".sh",
-    ".bat",
-    ".cmd",
-    ".json",
-    ".yml",
-    ".yaml",
-}
-CI_WATCH_FILENAMES = {".gitattributes", ".gitignore"}
-
 # Cross-agent & cross-OS portability heuristics (emit warnings, never false-block valid guarded code)
 SHARED_SKILL_AGENT_SPECIFIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Antigravity-only tool 'run_command'", re.compile(r"`run_command`")),
@@ -402,12 +386,8 @@ def find_gh_cli() -> str | None:
 
 
 def files_need_ci_watch(file_paths: list[str]) -> bool:
-    """Return True if any changed file affects code, config, or workflows (skip pure-Markdown edits)."""
-    for rel in file_paths:
-        p = Path(rel)
-        if p.name in CI_WATCH_FILENAMES or p.suffix.lower() in CI_WATCH_SUFFIXES:
-            return True
-    return False
+    """Only the root README is exempt from waiting for the matrix."""
+    return any(rel != "README.md" for rel in file_paths)
 
 
 def remote_to_actions_url(remote_url: str) -> str:
@@ -511,9 +491,58 @@ def _combine_process_output(proc: subprocess.CompletedProcess[str]) -> list[str]
     return "\n".join(parts).splitlines()
 
 
-def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: bool = False) -> dict[str, Any]:
+def test_plan(repo: Path, base: str | None = None) -> tuple[bool, list[str], list[str]]:
+    """Return full-suite flag, skill targets and root unittest filters."""
+    if base is not None:
+        if not re.fullmatch(r"[0-9a-f]{40}", base):
+            return True, [], []
+        diff = run_git(repo, ["diff", "--no-renames", "--name-only", "-z", base, "HEAD"])
+        if diff.returncode:
+            return True, [], []
+        paths = set(diff.stdout.split("\x00")) - {""}
+    else:
+        ok, entries = parse_porcelain_z(repo)
+        if not ok:
+            return True, [], []
+        if any("R" in status for status, _ in entries):
+            return True, [], []
+        paths = {rel for _, rel in entries}
+        for sha in list_unpushed_commits(repo):
+            paths.update(rel for _, rel in list_commit_changed_entries(repo, sha))
+
+    targets, suites = set(), set()
+    for rel in paths:
+        if rel == "README.md":
+            continue
+        path = Path(rel)
+        parts = path.parts
+        if len(parts) < 3 or parts[0] != "skills":
+            return True, [], []
+        name = parts[1]
+        if name in {"sync-skills", "skill-auditor"} or path.name == "skill.manifest.json" or "rules" in parts:
+            return True, [], []
+        suites.add("test_entry_contract")
+        if path.name == "SKILL.md" or name == "web-access":
+            suites.add("test_install_modes")
+        if name in {"listing-generation", "web-access"}:
+            suites.add("test_runtime")
+        if name == "listing-generation":
+            suites.add("test_listing_regression")
+        if path.suffix.lower() != ".md" or parts[2] in {"scripts", "tests", "templates", "platforms"}:
+            targets.add(name)
+    return False, sorted(targets), sorted(suites)
+
+
+def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
+                    run_all: bool = False, base: str | None = None) -> dict[str, Any]:
     """Run bundled tests (selftest.py, unittest, node --test) for selected or changed skills."""
     skills_root = repo / "skills"
+    suites = []
+    if skill_names is None and not run_all:
+        run_all, targets, suites = test_plan(repo, base)
+    if base is not None and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"full={str(run_all).lower()}", file=output)
     if skill_names is not None:
         targets = skill_names
     elif run_all:
@@ -534,8 +563,6 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
         targets = sorted(
             p.name for p in skills_root.iterdir() if p.is_dir() and not p.name.startswith(".")
         )
-    else:
-        targets = detect_changed_skills_with_code(repo)
 
     py_bin = find_python_for_tests()
     node_bin = find_node_for_tests()
@@ -548,10 +575,11 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None, run_all: b
         skill_names is None
         and root_tests_dir.is_dir()
         and list(root_tests_dir.glob("test_*.py"))
-        and (run_all or detect_changed_root_tests(repo))
+        and (run_all or suites)
     ):
         proc = subprocess.run(
-            [py_bin, "-m", "unittest", "discover", "-s", "tests"],
+            [py_bin, "-m", "unittest", "discover", "-s", "tests",
+             *(f"-k{suite}" for suite in suites)],
             cwd=str(repo),
             env=py_env,
             capture_output=True,
@@ -1527,12 +1555,12 @@ def cmd_test(repo: Path, run_all: bool, skill: str | None, as_json: bool) -> int
 
 
 def cmd_audit(
-    repo: Path, local_env: dict[str, str], scan_all: bool, with_tests: bool, as_json: bool
+    repo: Path, local_env: dict[str, str], scan_all: bool, with_tests: bool, as_json: bool, test_base: str | None = None
 ) -> int:
     res = run_audit(repo, local_env, scan_all=scan_all)
     test_res = None
     if with_tests:
-        test_res = run_skill_tests(repo, run_all=scan_all)
+        test_res = run_skill_tests(repo, run_all=scan_all and test_base is None, base=test_base)
         res["tests"] = test_res
         if not test_res["ok"]:
             res["ok"] = False
@@ -1567,6 +1595,26 @@ def cmd_audit(
     return 0 if res["ok"] else 1
 
 
+def preflight(repo: Path) -> int:
+    status = run_git(repo, ["status", "--porcelain"])
+    if status.returncode or status.stdout.strip():
+        print("Working tree unavailable or dirty. Preserve local edits before syncing.", file=sys.stderr)
+        return 1
+    fetch = run_git_network(repo, ["fetch"])
+    if fetch.returncode:
+        print(fetch.stderr, file=sys.stderr)
+        return 1
+    counts = run_git(repo, ["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+    if counts.returncode:
+        print("Cannot verify upstream tracking branch.", file=sys.stderr)
+        return 1
+    ahead, behind = map(int, counts.stdout.split())
+    print(f"ahead={ahead} behind={behind}")
+    if behind:
+        print("Branches diverged." if ahead else "Fast-forward with pull before editing.")
+    return int(behind > 0)
+
+
 def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
     remote_res = run_git(repo, ["remote", "get-url", "origin"])
     if remote_res.returncode != 0 or not remote_res.stdout.strip():
@@ -1575,14 +1623,18 @@ def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
 
     old_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
     print(f"Pulling latest updates in {repo} (local secret files outside Git are NEVER overwritten) ...")
-    pull_res = run_git_network(repo, ["pull", "--rebase", "--autostash"])
+    status = run_git(repo, ["status", "--porcelain"])
+    if status.returncode or status.stdout.strip():
+        print("Cannot pull over local edits.", file=sys.stderr)
+        return 1
+    pull_res = run_git_network(repo, ["pull", "--ff-only"])
     if pull_res.stdout.strip():
         print(pull_res.stdout.strip())
     if pull_res.stderr.strip():
         print(pull_res.stderr.strip(), file=sys.stderr)
     if pull_res.returncode != 0:
         print(
-            "ERROR: git pull --rebase failed. Resolve conflicts manually before pushing.",
+            "ERROR: git pull --ff-only failed. Resolve conflicts manually before pushing.",
             file=sys.stderr,
         )
         return pull_res.returncode
@@ -1682,11 +1734,8 @@ def cmd_commit_push(
 
     upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     if upstream_res.returncode == 0 and upstream_res.stdout.strip():
-        pull_res = run_git_network(repo, ["pull", "--rebase"])
-        if pull_res.returncode != 0:
-            print("ERROR: git pull --rebase encountered conflicts or network error:", file=sys.stderr)
-            print(pull_res.stdout + pull_res.stderr, file=sys.stderr)
-            return pull_res.returncode
+        if preflight(repo):
+            return 1
         push_args = ["push"]
     else:
         branch = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() or "main"
@@ -1735,7 +1784,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
     remote_url = run_git(repo, ["remote", "get-url", "origin"]).stdout.strip()
     actions_url = remote_to_actions_url(remote_url)
 
-    # Skip CI wait when only docs (.md) changed unless --force is given
+    # Skip the wait for README-only changes unless --force is given.
     changed_files = list_ci_watch_changed_files(repo, sha, commit_ref)
     if not force and changed_files and not files_need_ci_watch(changed_files):
         payload = {
@@ -2002,6 +2051,7 @@ def main() -> int:
     parser.add_argument("--repo", help="Path to agent-skills repository")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("preflight", parents=[repo_parent], help="Fetch and check before editing")
     p_doctor = sub.add_parser(
         "doctor", parents=[repo_parent], help="Check global rules, agent mounts, setup verify, and secrets"
     )
@@ -2021,6 +2071,7 @@ def main() -> int:
         "audit", parents=[repo_parent], help="Audit SKILL.md, manifests, privacy, and optionally tests"
     )
     p_audit.add_argument("--all", action="store_true", help="Scan entire repository")
+    p_audit.add_argument("--test-base", help="Select tests by Git base SHA independently of privacy scan")
     p_audit.add_argument("--with-tests", action="store_true", help="Also run skill unit test gate")
     p_audit.add_argument("--json", action="store_true", help="Output JSON")
 
@@ -2031,7 +2082,7 @@ def main() -> int:
     p_pull.add_argument("--user", action="store_true", help="Legacy consumer refresh, leave rules untouched")
 
     p_push = sub.add_parser(
-        "commit-push", parents=[repo_parent], help="Audit, test gate, commit, rebase-pull, and push"
+        "commit-push", parents=[repo_parent], help="Audit, test gate, commit, check upstream, and push"
     )
     p_push.add_argument("-m", "--message", required=True, help="Commit message")
     p_push.add_argument("--no-push", action="store_true", help="Only commit locally without pushing")
@@ -2050,13 +2101,15 @@ def main() -> int:
 
     if args.command == "doctor":
         return cmd_doctor(repo, local_env, as_json=args.json)
+    if args.command == "preflight":
+        return preflight(repo)
     if args.command == "status":
         return cmd_status(repo, local_env, as_json=args.json)
     if args.command == "test":
         return cmd_test(repo, run_all=args.all, skill=args.skill, as_json=args.json)
     if args.command == "audit":
         return cmd_audit(
-            repo, local_env, scan_all=args.all, with_tests=args.with_tests, as_json=args.json
+            repo, local_env, scan_all=args.all, with_tests=args.with_tests, as_json=args.json, test_base=args.test_base
         )
     if args.command == "pull":
         return cmd_pull(repo, refresh_setup=args.refresh_setup, user_mode=args.user)

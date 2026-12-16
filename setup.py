@@ -1345,13 +1345,64 @@ def check_node_version() -> tuple[bool, str]:
     if not node_bin:
         return False, "not found"
     try:
-        out = subprocess.check_output([node_bin, "-v"], text=True).strip()
+        out = subprocess.check_output([node_bin, "-v"], text=True, timeout=10).strip()
         m = re.match(r"v?(\d+)", out)
         major = int(m.group(1)) if m else 0
         return major >= 22, out
     except Exception as exc:
         return False, str(exc)
 
+
+
+def missing_dependencies(names: set[str]) -> list[str]:
+    missing = []
+    if names and sys.version_info < (3, 10):
+        missing.append("python")
+    if "web-access" in names and not check_node_version()[0]:
+        missing.append("node")
+    if "amazon-ads-optimizer" in names:
+        probe = subprocess.run([sys.executable, "-B", "-c", "import openpyxl"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if probe.returncode:
+            missing.append("openpyxl")
+    return missing
+
+
+def report_dependencies(summary: dict, names: set[str], quiet: bool) -> None:
+    missing = missing_dependencies(names)
+    summary["missingDependencies"] = missing
+    if missing and not quiet:
+        print("Missing dependencies:", ", ".join(missing))
+        print("Use bootstrap for Python 3.10+, --install-deps node for web scripts (22+), "
+              "or --install-deps openpyxl for ad Excel files.")
+
+
+def install_dependency(package: str) -> int:
+    names = {"node": {"web-access"}, "openpyxl": {"amazon-ads-optimizer"}}[package]
+    if package not in missing_dependencies(names):
+        print(f"{package} already available.")
+        return 0
+    if package == "openpyxl":
+        command = [sys.executable, "-m", "pip", "install", "openpyxl"]
+    elif sys.platform == "win32":
+        command = ["winget", "install", "--exact", "--id", "OpenJS.NodeJS.LTS"]
+    elif sys.platform == "darwin":
+        command = ["brew", "install", "node"]
+    else:
+        print("Install Node.js 22+ and retry.", file=sys.stderr)
+        return 1
+    try:
+        result = subprocess.run(command)
+    except OSError as exc:
+        print(f"Installer unavailable: {exc}", file=sys.stderr)
+        return 1
+    if result.returncode:
+        return result.returncode
+    if package in missing_dependencies(names):
+        print(f"{package} still unavailable. Check PATH and interpreter, restart and verify.", file=sys.stderr)
+        return 1
+    print(f"Verified {package}.")
+    return 0
 
 
 _BROWSER_MCP_ACTIONS = {
@@ -1957,6 +2008,7 @@ def refresh_installed(args, skills, parser):
     if requested and requested - found:
         parser.error("Unknown or not mounted: " + ", ".join(sorted(requested - found)))
     result = {"dryRun": args.dry_run, "refreshed": {}}
+    report_dependencies(result, found, args.json)
     failed = False
     for client, (installed, chosen, (rules, maintainer)) in plans.items():
         names = [s["name"] for s in chosen]
@@ -2034,7 +2086,16 @@ def main() -> int:
     refresh.add_argument("--update", metavar="NAMES", help="Refresh selected existing mounts without pruning")
     refresh.add_argument("--refresh-installed", action="store_true", help="Refresh each client's existing mounts")
     refresh.add_argument("--browser-mcp-guide", action="store_true", help="Open the Browser MCP setup guide")
+    parser.add_argument("--install-deps", choices=("node", "openpyxl"),
+                        help="Install one approved dependency and verify it")
     args = parser.parse_args()
+    if args.install_deps:
+        if any((args.only is not None, args.maintainer, args.user, args.uninstall, args.rules_only,
+                args.init_secrets, args.force, args.verify, args.status, args.probe_browser_mcp,
+                args.dry_run, args.no_rules, args.json, args.agent != "all", args.update is not None,
+                args.refresh_installed, args.browser_mcp_guide)):
+            parser.error("--install-deps is a standalone command")
+        return install_dependency(args.install_deps)
     if args.browser_mcp_guide:
         if any((args.only, args.maintainer, args.user, args.uninstall, args.rules_only,
                 args.init_secrets, args.force, args.verify, args.status, args.probe_browser_mcp,
@@ -2226,6 +2287,8 @@ def main() -> int:
             selected_skills, dry_run=args.dry_run, quiet=quiet
         )
 
+    if not args.uninstall and not args.rules_only:
+        report_dependencies(summary, selected_names, quiet)
     if web and not args.uninstall and not args.rules_only:
         add_browser_mcp_report(summary, (c for c in CLIENTS if args.agent in ("all", c)))
     if args.json:

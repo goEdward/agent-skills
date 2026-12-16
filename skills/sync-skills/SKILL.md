@@ -18,6 +18,8 @@ metadata:
 
 ## 编写规范与维护复核
 
+跨设备维护开始前运行 `python3 <skill-dir>/scripts/sync_tool.py preflight`。若只落后，先快进更新再修改。若本机有改动或双方已分叉，保留现场，先核对差异。获取上游失败时注明未验证。
+
 创建、修改、审计技能，或同步涉及技能变更时，先读[统一编写指南](references/skill-authoring-guide.md)。检查正反触发用例、手动调用限制和平台兼容性。按指南在满 90 天或重大版本变更时复核 [Codex](references/openai-codex.md) 与 [Antigravity、Gemini CLI](references/google-gemini.md) 的官方来源。区分静态检查与实际激活测试。
 
 ## 定位脚本与仓库（不依赖固定本机路径）
@@ -59,7 +61,7 @@ python3 <skill-dir>/scripts/sync_tool.py audit --with-tests
 - 所有 `SKILL.md` frontmatter（`name` 匹配目录名、`description` 非空）及 `skill.manifest.json` 完整性（含 `repository` URL、模板存在性、`localSecretsTarget` 必须位于仓库外）；
 - 禁止提交的文件模式（`.env`、私钥、本地临时文件等）；
 - 高危密钥/Token、本机绝对路径、个人邮箱、非占位真实 Amazon ASIN、本地自定义敏感词及换行符；
-- 若本次修改触及任意 Skill 的 `scripts/` 或 `tests/`，自动运行该 Skill 的单元测试（`selftest.py` / `unittest` / `node --test`）。
+- 本地与 Actions 按 Git 差异选测。根 README 仅审计，入口检查元数据、引用与挂载，脚本触发所属技能测试。Listing 追加合成案例，共享安装、规则、清单、同步工具和未知基线走全量。可手动触发 Actions 全测。
 
 **若任一项阻断失败（exit code != 0）**：立即停止，列出具体文件与行号协助修复并重跑，直到全部通过。
 
@@ -80,17 +82,17 @@ python3 <skill-dir>/scripts/sync_tool.py audit --with-tests
 ```bash
 python3 <skill-dir>/scripts/sync_tool.py commit-push -m "<commit-message>"
 ```
-- 脚本内置安检 + 测试门禁 + `pull --rebase` + `push`，遇 TLS/HTTP2 抖动会自动回退 `HTTP/1.1` 重试；
-- 若 `pull --rebase` 遇到冲突，严禁 `--force`，停止并协助合并；
+- 脚本内置安检 + 测试门禁 + `preflight` + `push`，遇 TLS/HTTP2 抖动会自动回退 `HTTP/1.1` 重试；
+- 若上游有新提交或出现分叉，严禁 `--force`，停止并协助合并；
 - 如涉及新增/删除 Skill、规则变更或 `agents/<agent>/SKILL.md` 变更，运行 `python3 <repo>/setup.py --maintainer` 刷新本机挂载。
 
-### Step 6：云端双系统 CI 验绿闭环（仅代码/配置改动时）
+### Step 6：云端双系统 CI 验绿闭环（含技能入口改动）
 推送成功后运行：
 
 ```bash
 python3 <skill-dir>/scripts/sync_tool.py watch-ci
 ```
-- **纯改 `.md` 文档**：脚本自动跳过等待（无需浪费 40 秒），可直接汇报完成。
+- **仅改根 README**：脚本自动跳过等待（无需浪费 40 秒），可直接汇报完成。
 - **未安装 `gh` CLI**：脚本自动降级输出 GitHub Actions 网页链接，提示用户自行查看。
 - **macOS 与 Windows 双绿**：直接向用户汇报双系统 CI 全部通过并收工。
 - **任一系统红灯**：脚本会自动拉取 `--log-failed` 报错堆栈。请分析根因、按四端一致原则（macOS + Windows × Antigravity + Codex）修复并通过本地测试，**向用户说明修复内容并征得同意后再推**；最多连续闭环修复 **2 轮**，若 2 轮后仍未通过则停止并向用户汇报未解阻塞，严禁死循环。
@@ -105,7 +107,7 @@ python3 <skill-dir>/scripts/sync_tool.py watch-ci
 ```bash
 python3 <skill-dir>/scripts/sync_tool.py pull --refresh-setup
 ```
-- 安全执行 `git pull --rebase --autostash`（遇 TLS/HTTP2 抖动自动回退 HTTP/1.1）并刷新本机挂载；
+- 安全执行 `git pull --ff-only`（工作区须干净）（遇 TLS/HTTP2 抖动自动回退 HTTP/1.1）并刷新本机挂载；
 - **绝不覆盖** `~/.config/agent-secrets/**` 和 `~/.web-access/**` 中任何已存在的本地隐私文件；
 - 若本次拉取更新了任意 Skill 的 `templates/`，脚本会自动列出变更模板提醒用户对照补充新字段。
 

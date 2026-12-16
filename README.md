@@ -17,6 +17,12 @@
 - **后续一键更新**：
   > 请帮我更新本地已安装的 `agent-skills` 到 GitHub 最新版并刷新挂载，严禁覆盖我的本地隐私配置文件。
 
+### 首次安装及更新前检查依赖
+
+1. 在仓库根目录用 Windows PowerShell `.\bootstrap.ps1` 或 macOS `sh bootstrap.sh` 探测 Python 3.10+。把返回的可执行文件路径用于后续命令。缺失时说明安装范围，经授权用 `.\bootstrap.ps1 -InstallPython` 或 `sh bootstrap.sh --install-python` 通过 winget 或 Homebrew 安装并复查。
+2. 查看安装或更新预览 JSON 的 `missingDependencies`。`node` 对应 web-access 的 Node.js 22+ 脚本，`openpyxl` 对应广告 Excel 输入。根据实际需要和授权，分别执行 `python3 setup.py --install-deps node` 或 `python3 setup.py --install-deps openpyxl`。安装命令单独执行，每次只装一项。包管理器缺失、权限受限或复查失败时，报告具体缺口。
+3. 重新预览并按原协议验证。跨系统回归只使用仓库中的合成样例，真实报告、商品信息和浏览器数据保留在本地。
+
 已有安装先执行[统一更新协议](#update-protocol)。首次安装先读[客户端配置与恢复](#install-policy)。
 
 <a id="update-protocol"></a>

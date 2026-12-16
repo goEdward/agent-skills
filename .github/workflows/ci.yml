@@ -19,6 +19,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -33,10 +36,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run full privacy/portability audit + all skill unit tests
-        run: python skills/sync-skills/scripts/sync_tool.py audit --all --with-tests
+      - name: Run full privacy audit and affected tests
+        id: gate
+        env:
+          TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'full' }}
+        shell: bash
+        run: python skills/sync-skills/scripts/sync_tool.py audit --all --with-tests --test-base "$TEST_BASE"
 
       - name: End-to-end test setup.py (consumer mode, non-overwrite secrets, maintainer mode, uninstall)
+        if: steps.gate.outputs.full == 'true'
         shell: python
         run: |
           import json

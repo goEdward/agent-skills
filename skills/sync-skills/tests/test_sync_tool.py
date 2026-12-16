@@ -72,7 +72,8 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         self.assertFalse(SYNC.is_synthetic_asin("B09K" + "X8M2QR"))
 
     def test_ci_watch_skip_for_docs_only_and_trigger_for_code(self) -> None:
-        self.assertFalse(SYNC.files_need_ci_watch(["README.md", "skills/demo/SKILL.md"]))
+        self.assertFalse(SYNC.files_need_ci_watch(["README.md"]))
+        self.assertTrue(SYNC.files_need_ci_watch(["skills/demo/SKILL.md"]))
         self.assertTrue(SYNC.files_need_ci_watch(["README.md", "setup.py"]))
         self.assertTrue(SYNC.files_need_ci_watch([".github/workflows/ci.yml"]))
         self.assertTrue(SYNC.files_need_ci_watch(["skills/web-access/scripts/find-url.mjs"]))
@@ -362,6 +363,38 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             capture_output=True,
         )
         return bare, repo, branch
+
+    def test_plan_and_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, repo, branch = self._init_git_repo_with_origin(Path(tmp).resolve())
+            self.assertEqual(SYNC.preflight(repo), 0)
+            base = SYNC.run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+            (repo / "README.md").write_text("docs", encoding="utf-8")
+            self.assertEqual(SYNC.test_plan(repo), (False, [], []))
+            self.assertNotEqual(SYNC.preflight(repo), 0)
+            self.assertNotEqual(SYNC.cmd_pull(repo, False, False), 0)
+            entry = repo / "skills/listing-generation/SKILL.md"
+            entry.parent.mkdir(parents=True)
+            entry.write_text("demo", encoding="utf-8")
+            plan = SYNC.test_plan(repo)
+            self.assertFalse(plan[0])
+            self.assertIn("test_listing_regression", plan[2])
+            SYNC.run_git(repo, ["add", "-A"], check=True)
+            SYNC.run_git(repo, ["commit", "-m", "entry"], check=True)
+            self.assertEqual(SYNC.test_plan(repo, base), plan)
+            self.assertTrue(SYNC.test_plan(repo, "0" * 40)[0])
+            (repo / "setup.py").touch()
+            self.assertTrue(SYNC.test_plan(repo)[0])
+            (repo / "setup.py").unlink()
+            other = Path(tmp) / "other"
+            subprocess.run(["git", "clone", str(bare), str(other)], check=True, capture_output=True)
+            (other / "README.md").write_text("second device", encoding="utf-8")
+            SYNC.run_git(other, ["-c", "user.name=CI", "-c", "user.email=ci@example.com",
+                                 "commit", "-am", "other"], check=True)
+            SYNC.run_git(other, ["push", "origin", branch], check=True)
+            self.assertNotEqual(SYNC.preflight(repo), 0)
+            self.assertNotEqual(SYNC.cmd_pull(repo, False, False), 0)
+            self.assertEqual(entry.read_text(encoding="utf-8"), "demo")
 
     def test_new_branch_without_upstream_is_audited_and_tested(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
