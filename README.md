@@ -77,7 +77,7 @@
 <a id="install-policy"></a>
 ### 客户端配置与恢复
 
-安装前先确认用户要用的客户端和已有安装方式。只装一个客户端时指定 `--agent codex`、`--agent antigravity` 或 `--agent claude`。默认 all 包括 Codex、Antigravity 和已安装的 Claude Code。先带 `--dry-run` 预览并告知全局影响。只改本仓库管理的部分。更新时沿用原模式与选项，避免切换模式删除已有维护者规则。普通 `--only` 是安装目标集合，若会清理既有挂载则拒绝执行。更新请用 `--update`。单装 Blender 为增量。
+安装前先确认用户要用的客户端和已有安装方式。只装一个客户端时指定 `--agent codex`、`--agent antigravity` 或 `--agent claude`。默认 all 包括 Codex、Antigravity 和已安装的 Claude Code。先带 `--dry-run` 预览并告知全局影响。只改本仓库管理的部分。更新时沿用原模式与选项，避免切换模式删除已有维护者规则。普通 `--only` 是安装目标集合，若会清理既有挂载则拒绝执行。更新请用 `--update`。单装 opt-in Skill 为增量。
 
 首次安装可先运行默认预览和安装，再用同一客户端参数执行验收。若选中 `web-access`，按 [Browser MCP 安装与验收](#browser-mcp-onboarding) 处理报告中的可选浏览器能力。
 
@@ -105,7 +105,6 @@
 | fba-clearance-eval | 自动 | 比较 FBA 清库存和移除成本 |
 | ip-infringement-check | 自动 | 排查这款商品的外观专利风险 |
 | listing-generation | 手动 | 用 $listing-generation 给这款产品写美国站 Listing |
-| blender | 指定工具 | 用 Blender 建模 |
 | amazon-ads-optimizer | 手动 | `$amazon-ads-optimizer` 分析这份广告报表 |
 | amazon-st-search-terms | 手动 | `$amazon-st-search-terms` 生成美国站后台词 |
 | sync-skills | 维护者安装后可自动 | 同步技能，先审查变更 |
@@ -124,7 +123,6 @@
 | [`amazon-st-search-terms`](./skills/amazon-st-search-terms/README.md) | Amazon 后台 Search Terms 生成与 250-byte 严格裁剪 | ✅ | 无 |
 | [`amazon-ads-optimizer`](./skills/amazon-ads-optimizer/README.md) | Amazon US/DE 广告搜索词报表分析与重建规划 | ✅ | `~/.config/agent-secrets/amazon-ads-optimizer/products.json` |
 | [`web-access`](./skills/web-access/README.md) | 联网研究、事实核实、静态抓取与外部浏览器 CDP 自动化 | ✅ | `~/.web-access/config.env` |
-| [`blender`](./skills/blender/README.md) | Blender 后台建模与渲染 | ❌（含维护者模式，按需使用 `--only blender --no-rules`） | `~/.config/agent-secrets/blender.env`（可选） |
 | [`sync-skills`](./skills/sync-skills/README.md) | 仅仓库作者 / Fork 维护者手动启用：规则体检、脱敏扫描与 GitHub 同步 | ❌（仅 `--maintainer` 或 `--only sync-skills`） | `~/.config/agent-secrets/sync-skills.env`（可选） |
 | [`skill-auditor`](./skills/skill-auditor/README.md) | 仅仓库作者 / Fork 维护者手动启用：省额度切片式 Skill 巡检（AST 脚本切片、规则冲突对、哈希账本） | ❌（仅 `--maintainer` 或 `--only skill-auditor`） | 无（纯技术 `ledger.json` 随仓库同步） |
 
