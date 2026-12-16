@@ -149,6 +149,50 @@ class TestBookmarksTool(unittest.TestCase):
             self.assertEqual([c["id"] for c in src["node"]["children"]], ["103"])
             self.assertEqual([c["id"] for c in dst["node"]["children"]], ["101", "102"])
 
+    def test_parse_urls_and_tab_filter(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "parse-urls",
+                "--only-products",
+                "--dedupe",
+                "竞品1: https://www.amazon.com/Foo/dp/B0EXAMPLE1/ref=sr_1_1?th=1，同款重复 https://www.amazon.com/dp/B0EXAMPLE1?th=1",
+                "1688货源 https://detail.1688.com/offer/123456789012.html?spm=test",
+                "无关页面 https://example.com/news",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        parsed = json.loads(proc.stdout)
+        self.assertEqual(parsed["count"], 2)
+        self.assertEqual(parsed["items"][0]["clean_url"], "https://www.amazon.com/dp/B0EXAMPLE1?th=1")
+        self.assertEqual(parsed["items"][1]["clean_url"], "https://detail.1688.com/offer/123456789012.html")
+
+        tabs = bookmarks_tool.filter_tab_records(
+            [
+                {
+                    "window_index": 1,
+                    "tab_index": 1,
+                    "title": "Sample Product",
+                    "url": "https://www.amazon.com/dp/B0EXAMPLE2?qid=999&th=1",
+                },
+                {
+                    "window_index": 1,
+                    "tab_index": 2,
+                    "title": "Search Engine",
+                    "url": "https://example.com/",
+                },
+            ],
+            only_products=True,
+            dedupe=True,
+        )
+        self.assertEqual(len(tabs), 1)
+        self.assertEqual(tabs[0]["asin"], "B0EXAMPLE2")
+        self.assertEqual(tabs[0]["clean_url"], "https://www.amazon.com/dp/B0EXAMPLE2?th=1")
+
 
 if __name__ == "__main__":
     unittest.main()

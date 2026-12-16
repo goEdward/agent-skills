@@ -23,6 +23,14 @@ from urllib.parse import parse_qs, urlparse
 
 AMAZON_ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.IGNORECASE)
 OFFER_1688_RE = re.compile(r"detail\.1688\.com/offer/(\d+)\.html", re.IGNORECASE)
+URL_EXTRACT_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+", re.IGNORECASE)
+
+MACOS_APP_NAMES: dict[str, str] = {
+    "chrome": "Google Chrome",
+    "chrome-canary": "Google Chrome Canary",
+    "edge": "Microsoft Edge",
+    "chromium": "Chromium",
+}
 
 BROWSER_PROCESS_NAMES: dict[str, dict[str, list[str]]] = {
     "darwin": {
@@ -415,6 +423,175 @@ def cmd_move(args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_url_inputs(raw_inputs: list[str], only_products: bool = False, dedupe: bool = False) -> list[dict[str, Any]]:
+    urls: list[str] = []
+    for chunk in raw_inputs:
+        found = URL_EXTRACT_RE.findall(chunk)
+        if found:
+            urls.extend(found)
+        elif chunk.strip().startswith(("http://", "https://")):
+            urls.append(chunk.strip())
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_url in urls:
+        cleaned_raw = raw_url.rstrip(".,;:!?，。；：！？")
+        parsed = clean_product_url(cleaned_raw)
+        if only_products and parsed["platform"] not in ("amazon", "1688"):
+            continue
+        if dedupe and parsed["clean_url"] in seen:
+            continue
+        seen.add(parsed["clean_url"])
+        items.append(
+            {
+                "platform": parsed["platform"],
+                "asin": parsed["asin"],
+                "offer_id": parsed["offer_id"],
+                "clean_url": parsed["clean_url"],
+                "raw_url": cleaned_raw,
+            }
+        )
+    return items
+
+
+def filter_tab_records(
+    records: list[dict[str, Any]],
+    only_products: bool = False,
+    dedupe: bool = False,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for rec in records:
+        raw_url = str(rec.get("url") or "")
+        parsed = clean_product_url(raw_url)
+        if only_products and parsed["platform"] not in ("amazon", "1688"):
+            continue
+        if dedupe and parsed["clean_url"] in seen:
+            continue
+        seen.add(parsed["clean_url"])
+        items.append(
+            {
+                "window_index": rec.get("window_index"),
+                "tab_index": rec.get("tab_index"),
+                "title": str(rec.get("title") or ""),
+                "platform": parsed["platform"],
+                "asin": parsed["asin"],
+                "offer_id": parsed["offer_id"],
+                "clean_url": parsed["clean_url"],
+                "raw_url": raw_url,
+            }
+        )
+    return items
+
+
+def read_macos_browser_tabs(browser_family: str) -> list[dict[str, Any]]:
+    app_name = MACOS_APP_NAMES.get(browser_family)
+    if not app_name:
+        raise ValueError(f"Unsupported browser for tab listing: {browser_family}")
+    if not is_browser_running(browser_family):
+        return []
+    script = (
+        f'tell application "{app_name}"\n'
+        'set outLines to {}\n'
+        'set wIdx to 0\n'
+        'repeat with w in windows\n'
+        '  set wIdx to wIdx + 1\n'
+        '  set tIdx to 0\n'
+        '  repeat with t in tabs of w\n'
+        '    set tIdx to tIdx + 1\n'
+        '    set end of outLines to (wIdx as string) & tab & (tIdx as string) & tab & (URL of t) & tab & (title of t)\n'
+        '  end repeat\n'
+        'end repeat\n'
+        'set AppleScript\'s text item delimiters to linefeed\n'
+        'return outLines as string\n'
+        'end tell'
+    )
+    proc = subprocess.run(
+        ["osascript", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"Failed to inspect open tabs in {app_name}")
+    records: list[dict[str, Any]] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 3)
+        if len(parts) < 3:
+            continue
+        w_idx, t_idx, url = parts[0], parts[1], parts[2]
+        title = parts[3] if len(parts) > 3 else ""
+        records.append(
+            {
+                "window_index": int(w_idx) if w_idx.isdigit() else w_idx,
+                "tab_index": int(t_idx) if t_idx.isdigit() else t_idx,
+                "url": url,
+                "title": title,
+            }
+        )
+    return records
+
+
+def cmd_list_tabs(args: argparse.Namespace) -> int:
+    browser_family = args.browser or "chrome"
+    if sys.platform != "darwin":
+        print(
+            json.dumps(
+                {
+                    "status": "unsupported_os",
+                    "platform": sys.platform,
+                    "browser": browser_family,
+                    "message": (
+                        "Direct OS-level open-tab enumeration is currently implemented for macOS only. "
+                        "Use your connected browser tool or pass copied URLs to `parse-urls`."
+                    ),
+                    "items": [],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    records = read_macos_browser_tabs(browser_family)
+    items = filter_tab_records(records, only_products=args.only_products, dedupe=args.dedupe)
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "browser": browser_family,
+                "total_open_tabs": len(records),
+                "count": len(items),
+                "items": items,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_parse_urls(args: argparse.Namespace) -> int:
+    raw_inputs = list(args.urls or [])
+    if args.stdin or not raw_inputs:
+        raw_inputs.append(sys.stdin.read())
+    items = parse_url_inputs(raw_inputs, only_products=args.only_products, dedupe=args.dedupe)
+    print(
+        json.dumps(
+            {
+                "count": len(items),
+                "items": items,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cross-platform Chromium bookmarks helper.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -442,6 +619,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_move.add_argument("--bookmarks-file", help="Explicit Bookmarks JSON path (optional).")
     p_move.add_argument("--force", action="store_true", help="Bypass running browser safety check.")
     p_move.set_defaults(func=cmd_move)
+
+    p_tabs = sub.add_parser("list-tabs", help="Read-only list of open browser tabs (macOS native).")
+    p_tabs.add_argument("--browser", choices=["chrome", "chrome-canary", "edge", "chromium"], default="chrome")
+    p_tabs.add_argument("--only-products", action="store_true", help="Keep only Amazon and 1688 URLs.")
+    p_tabs.add_argument("--dedupe", action="store_true", help="Deduplicate by cleaned URL.")
+    p_tabs.set_defaults(func=cmd_list_tabs)
+
+    p_parse = sub.add_parser("parse-urls", help="Parse and clean directly provided product URLs.")
+    p_parse.add_argument("urls", nargs="*", help="URLs or text containing URLs.")
+    p_parse.add_argument("--stdin", action="store_true", help="Read URLs from standard input.")
+    p_parse.add_argument("--only-products", action="store_true", help="Keep only Amazon and 1688 URLs.")
+    p_parse.add_argument("--dedupe", action="store_true", help="Deduplicate by cleaned URL.")
+    p_parse.set_defaults(func=cmd_parse_urls)
 
     return parser
 
