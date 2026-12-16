@@ -23,10 +23,14 @@ import json
 import os
 import runpy
 import platform
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -1349,6 +1353,241 @@ def check_node_version() -> tuple[bool, str]:
         return False, str(exc)
 
 
+
+_BROWSER_MCP_ACTIONS = {
+    "not_registered": (
+        "If local browser access is needed, reuse or install the official browser extension, "
+        "register Browser MCP in the client, then verify the connection."
+    ),
+    "plugin_detected": "Check that the plugin is enabled and exposes the browser tool in a new client session.",
+    "multiple_registrations": "Review the Browser MCP registrations and keep the intended one.",
+    "disabled": "Browser MCP is disabled. Enable it only if the user wants local browser access.",
+    "config_invalid": "Review the MCP configuration before making changes.",
+    "config_unchecked": "Use Python 3.11+ to inspect the Codex MCP configuration.",
+    "unverified": "Verify the browser tool in a new client session, or re-run --verify --probe-browser-mcp for a local stdio registration.",
+    "launch_failed": "Check that the configured Browser MCP launcher and its dependencies are available.",
+    "probe_failed": "Check that the MCP server starts and exposes the browser tool in a new client session.",
+    "awaiting_pairing": "In the Browser MCP extension popup, compare the pairing code with the client and click Allow.",
+    "browser_disconnected": "Open the intended browser profile and check that the official Browser MCP extension is installed, enabled and connected.",
+    "browser_paused": "Resume Browser MCP in the intended extension popup, then check the connection again.",
+    "extension_update_required": "Update the official Browser MCP extension in the intended browser profile.",
+    "connection_unverified": "Check Browser MCP in a new client session and verify it can open, read and close a public test tab.",
+}
+_BROWSER_MCP_DOCS = "https://browsermcp.io/docs"
+_BROWSER_MCP_EXTENSION = "https://chromewebstore.google.com/detail/bjfgambnhccakkhmkepdoekmckoijdlc"
+_BROWSER_MCP_GUIDE = "browser-mcp-setup.html"
+
+
+def open_browser_mcp_guide() -> int:
+    guide = REPO_ROOT / _BROWSER_MCP_GUIDE
+    try:
+        if guide.is_file():
+            if platform.system() == "Windows":
+                os.startfile(str(guide))
+                return 0
+            if webbrowser.open(guide.as_uri(), new=2):
+                return 0
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Could not open the setup guide automatically. Open {guide} in your browser.", file=sys.stderr)
+    return 1
+
+
+def browser_mcp_registrations(path: Path, parser, key: str) -> list[dict[str, Any]]:
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return []
+    doc = parser(raw) if raw.strip() else {}
+    if not isinstance(doc, dict) or not isinstance(doc.get(key, {}), dict):
+        raise ValueError("Expected an MCP server mapping")
+    matches = []
+    for name, config in doc.get(key, {}).items():
+        arguments = [config.get("command"), *config.get("args", [])] if (
+            isinstance(config, dict) and isinstance(config.get("args", []), list)
+        ) else []
+        if re.sub(r"[-_]", "", name.lower()) in {"browsermcp", "mcpserverbrowsermcp"} or any(
+            isinstance(arg, str) and re.search(r"@browsermcp/mcp(?:$|[@/])", arg.replace("\\", "/"))
+            for arg in arguments
+        ):
+            if not isinstance(config, dict):
+                raise ValueError("Expected a Browser MCP server object")
+            matches.append(config)
+    return matches
+
+
+def probe_browser_mcp(config: dict[str, Any]) -> dict[str, str]:
+    command, args = config.get("command"), config.get("args", [])
+    env = config.get("env", {})
+    try:
+        process = subprocess.Popen(
+            [command, *args], cwd=config.get("cwd"), env={**os.environ, **env},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, ValueError, TypeError):
+        return {"status": "launch_failed"}
+
+    messages = queue.Queue(maxsize=16)
+    deadline = time.monotonic() + 15
+
+    def read_responses():
+        for line in process.stdout:
+            try:
+                message = json.loads(line)
+                if isinstance(message, dict) and message.get("id") in (1, 2, 3):
+                    messages.put_nowait(message)
+            except (ValueError, queue.Full):
+                continue
+        try:
+            messages.put_nowait(None)
+        except queue.Full:
+            pass
+
+    reader = threading.Thread(target=read_responses, daemon=True)
+    reader.start()
+
+    def request(method, request_id=None, **params):
+        message = {"jsonrpc": "2.0", "method": method, "params": params}
+        if request_id is not None:
+            message["id"] = request_id
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        if request_id is not None:
+            while True:
+                reply = messages.get(timeout=max(0, deadline - time.monotonic()))
+                if reply is None:
+                    raise ValueError("MCP server exited")
+                if reply.get("id") == request_id:
+                    return reply["result"]
+
+    startup = "probe_failed"
+    try:
+        request("initialize", 1, protocolVersion="2024-11-05", capabilities={},
+                clientInfo={"name": "agent-skills", "version": "1"})
+        request("notifications/initialized")
+        tools = request("tools/list", 2)["tools"]
+        schema = next(tool["inputSchema"] for tool in tools if tool.get("name") == "browser")
+        startup = "tool_available"
+        properties = schema.get("properties", {})
+        if "commands" not in properties:
+            return {"startup": startup, "status": "connection_unverified"}
+        commands = ["browser list"] if properties["commands"].get("type") == "array" else "browser list"
+        response = request("tools/call", 3, name="browser", arguments={"commands": commands})
+        output = "\n".join(item.get("text", "") for item in response["content"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, queue.Empty):
+        status = "connection_unverified" if startup == "tool_available" else startup
+        return {"startup": startup, "status": status}
+    finally:
+        process.kill()
+        process.wait()
+        reader.join(timeout=1)
+        process.stdin.close()
+        if not reader.is_alive():
+            process.stdout.close()
+
+    rows = re.findall(r'^[* ]\s*b\d+\s+"(?:[^"\\]|\\.)*"\s+—\s+(.+)$', output, re.MULTILINE)
+    if any(re.fullmatch(r"\d+ tabs?", row) for row in rows):
+        status = "connected"
+    elif "Click Allow" in output or any("waiting for Allow" in row for row in rows):
+        status = "awaiting_pairing"
+    elif "(no browsers)" in output or "No browser is connected" in output or (
+        rows and all(row == "disconnected" for row in rows)
+    ):
+        status = "browser_disconnected"
+    elif rows and any(row.endswith(", paused") for row in rows):
+        status = "browser_paused"
+    elif "extension is outdated" in output:
+        status = "extension_update_required"
+    else:
+        status = "connection_unverified"
+    return {"startup": startup, "status": status}
+
+
+def inspect_browser_mcp(client: str, probe: bool = False) -> dict[str, Any]:
+    if client == "codex":
+        toml = _config["tomllib"]
+        path, parser, key = CODEX_DIR / "config.toml", toml.loads if toml else None, "mcp_servers"
+    else:
+        path, parser, key = ANTIGRAVITY_CONFIG_DIR / "mcp_config.json", json.loads, "mcpServers"
+    if parser is None:
+        return {"status": "config_unchecked" if path_entry_exists(path) else "not_registered"}
+    try:
+        matches = browser_mcp_registrations(path, parser, key)
+        if client == "antigravity":
+            plugin_matches = []
+            for plugin_config in ANTIGRAVITY_PLUGINS_DIR.glob("*/mcp_config.json"):
+                try:
+                    plugin_matches.extend(browser_mcp_registrations(plugin_config, parser, key))
+                except (OSError, ValueError):
+                    if plugin_config.parent.name.lower().replace("-", "") == "browsermcp":
+                        return {"status": "config_invalid", "source": "plugin"}
+            if plugin_matches:
+                status = "multiple_registrations" if matches or len(plugin_matches) > 1 else "plugin_detected"
+                return {"status": status, "source": "plugin"}
+    except (OSError, ValueError):
+        return {"status": "config_invalid"}
+    if not matches:
+        return {"status": "not_registered"}
+    if len(matches) > 1:
+        return {"status": "multiple_registrations", "source": "global"}
+    config = matches[0]
+    if config.get("enabled") is False or config.get("disabled") is True:
+        return {"status": "disabled", "source": "global"}
+    command = config.get("command")
+    remote = config.get("url") or config.get("serverUrl")
+    if not isinstance(command, str) or not command.strip():
+        if "command" in config or not isinstance(remote, str) or not remote.strip():
+            return {"status": "config_invalid", "source": "global"}
+        return {"source": "global", "transport": "remote", "startup": "unverified", "status": "unverified"}
+    args = config.get("args", [])
+    env = config.get("env", {})
+    cwd = config.get("cwd")
+    if (not isinstance(args, list) or not all(isinstance(arg, str) for arg in args)
+            or not isinstance(env, dict) or not all(isinstance(value, str) for value in env.values())
+            or (cwd is not None and not isinstance(cwd, str))):
+        return {"status": "config_invalid", "source": "global"}
+    result = {"source": "global", "transport": "stdio", "startup": "unverified", "status": "unverified"}
+    if probe:
+        result.update(probe_browser_mcp(config))
+    return result
+
+
+def add_browser_mcp_report(report, clients, *, probe=False):
+    checks = {
+        client: inspect_browser_mcp(client, probe)
+        for client in clients if client in ("codex", "antigravity")
+    }
+    if not checks:
+        return
+    report["browserMcp"] = checks
+    actions = report.setdefault("onboardingActions", [])
+    python = "python" if platform.system() == "Windows" else "python3"
+    for client, check in checks.items():
+        status = check["status"]
+        if status in _BROWSER_MCP_ACTIONS:
+            actions.append({
+                "skill": "web-access", "client": client, "kind": "browser_mcp",
+                "status": status, "optional": True, "action": _BROWSER_MCP_ACTIONS[status],
+                "docsUrl": _BROWSER_MCP_DOCS,
+                "extensionUrl": _BROWSER_MCP_EXTENSION,
+                "guideCommand": f"{python} setup.py --browser-mcp-guide",
+            })
+
+
+def print_browser_mcp_report(report):
+    for client, check in report.get("browserMcp", {}).items():
+        print(f"  Browser MCP ({client}): {check['status']}")
+        action = _BROWSER_MCP_ACTIONS.get(check["status"])
+        if action:
+            print(f"    {action} ({_BROWSER_MCP_DOCS})")
+    guide = next((a["guideCommand"] for a in report.get("onboardingActions", [])
+                  if a["kind"] == "browser_mcp"), None)
+    if guide:
+        print(f"  Open the step-by-step guide: {guide}")
+
+
 def run_verify(
     selected_skills: list[dict[str, Any]],
     *,
@@ -1739,10 +1978,14 @@ def refresh_installed(args, skills, parser):
                 installed, include_maintainer_rules=maintainer, dry_run=args.dry_run,
                 uninstall=False, quiet=args.json)
             failed |= bool(result["antigravityRules"].get("conflicts"))
+    add_browser_mcp_report(result, (client for client, names in result["refreshed"].items()
+                                   if "web-access" in names))
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif not plans:
         print("No managed mounts found.")
+    else:
+        print_browser_mcp_report(result)
     return int(failed)
 
 
@@ -1777,6 +2020,8 @@ def main() -> int:
         help="Initialize missing local secret/config files from templates (NEVER overwrites existing files)",
     )
     parser.add_argument("--verify", action="store_true", help="Verify mounts, runtimes, and local secrets")
+    parser.add_argument("--probe-browser-mcp", action="store_true",
+                        help="With --verify, start the configured local Browser MCP server and check its browser connection")
     parser.add_argument("--status", action="store_true", help="Show current mount and rule status")
     parser.add_argument("--json", action="store_true", help="Output structured JSON where supported")
     parser.add_argument("--rules-only", action="store_true", help="Only install/update rules")
@@ -1788,7 +2033,16 @@ def main() -> int:
     refresh = parser.add_mutually_exclusive_group()
     refresh.add_argument("--update", metavar="NAMES", help="Refresh selected existing mounts without pruning")
     refresh.add_argument("--refresh-installed", action="store_true", help="Refresh each client's existing mounts")
+    refresh.add_argument("--browser-mcp-guide", action="store_true", help="Open the Browser MCP setup guide")
     args = parser.parse_args()
+    if args.browser_mcp_guide:
+        if any((args.only, args.maintainer, args.user, args.uninstall, args.rules_only,
+                args.init_secrets, args.force, args.verify, args.status, args.probe_browser_mcp,
+                args.dry_run, args.no_rules, args.json, args.agent != "all")):
+            parser.error("--browser-mcp-guide is a standalone command")
+        return open_browser_mcp_guide()
+    if args.probe_browser_mcp and (not args.verify or args.dry_run or args.status):
+        parser.error("--probe-browser-mcp requires --verify without --dry-run or --status")
     all_skills = discover_skills()
 
     if args.update is not None or args.refresh_installed:
@@ -1839,6 +2093,9 @@ def main() -> int:
                 dst = ANTIGRAVITY_RULES_DIR / name
                 if not dst.is_file() or dst.read_bytes() != src.read_bytes():
                     result["errors"].append(f"Antigravity rule missing or outdated: {name}")
+        if web:
+            add_browser_mcp_report(result, (c for c in CLIENTS if args.agent in ("all", c)),
+                                   probe=args.probe_browser_mcp)
         result["ok"] = not result["errors"]
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -1847,13 +2104,15 @@ def main() -> int:
             for item in result["skills"]:
                 mounts = ", ".join(f"{k}={v}" for k, v in item["mounts"].items())
                 print(f"  - {item['skill']}: {mounts}")
+            print_browser_mcp_report(result)
             if result["warnings"]:
                 print(f"\nWarnings ({len(result['warnings'])}):")
                 for w in result["warnings"]:
                     print(f"  WARN  {w}")
-            if result.get("onboardingActions"):
-                print(f"\nNew-device setup actions ({len(result['onboardingActions'])}):")
-                for act in result["onboardingActions"]:
+            other_actions = [a for a in result["onboardingActions"] if a["kind"] != "browser_mcp"]
+            if other_actions:
+                print(f"\nSetup actions ({len(other_actions)}):")
+                for act in other_actions:
                     opt = " (optional)" if act.get("optional") else ""
                     cmd_hint = f" | cmd: {act['command']}" if act.get("command") else ""
                     print(f"  TODO  [{act['skill']}] {act['action']}{opt}{cmd_hint}")
@@ -1967,9 +2226,12 @@ def main() -> int:
             selected_skills, dry_run=args.dry_run, quiet=quiet
         )
 
+    if web and not args.uninstall and not args.rules_only:
+        add_browser_mcp_report(summary, (c for c in CLIENTS if args.agent in ("all", c)))
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
+        print_browser_mcp_report(summary)
         print("\nDone.")
     return 0
 

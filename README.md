@@ -29,7 +29,7 @@
 3. **拉取并核对差异。** 确认上游后执行 `git pull --ff-only`，核对新提交和安装脚本变更。共用检出目录会影响指向它的其他技能。要求严格隔离时先另建检出核对影响。ZIP 或手工复制安装先在独立目录取得新版并比对，不能向未知目录直接覆盖或自动接管。
 4. **按原范围预览。** 单项用 `python3 setup.py --update web-access --dry-run --json`，全部用 `python3 setup.py --refresh-installed --dry-run --json`，可加 `--agent CLIENT` 限定客户端。Windows 用 `py -3`。两者只刷新当前仓库能识别的已有挂载，不拉取代码、不安装新项、不清理未选项。单项更新只限制挂载刷新，共用 Git 检出仍可能影响其他链接。Codex 和 Antigravity 在各自配置目录以 `.agent-skills-install.json` 记录维护规则与规则写入偏好，旧版只沿用可识别的受管规则。曾跳过规则或授权不明确时追加 `--no-rules`。增量刷新不写 Codex 描述开关。
 5. **检查全局影响。** 将现有受管规则与新版模板对照，检查新增、过期、冲突和意外移除项。已授权的受管规则随挂载刷新。超出原授权范围的新全局配置先说明并确认。保留个人规则、隐私文件、调用偏好和浏览器配置。禁止用 `--force` 解决冲突。
-6. **刷新与验收。** 预览无误后去掉 `--dry-run` 执行，再按客户端运行 `python3 setup.py --agent CLIENT --only NAMES --verify --json`（NAMES 为该端完整已装清单，沿用原维护者和规则选项），另运行 `python3 setup.py --status --json`。核对各端清单、入口内容、覆盖层、规则、禁用项、警告和缺失配置。若原来用 `--no-rules`，另比对原有全局文件未被改写。即使没有新提交也应检查挂载是否过期。
+6. **刷新与验收。** 预览无误后去掉 `--dry-run` 执行，再按客户端运行 `python3 setup.py --agent CLIENT --only NAMES --verify --json`（NAMES 为该端完整已装清单，沿用原维护者和规则选项），另运行 `python3 setup.py --status --json`。核对各端清单、入口内容、覆盖层、规则、禁用项、警告和缺失配置。选中 web-access 时一并检查 [Browser MCP](#browser-mcp-onboarding)，包括已有安装。若原来用 `--no-rules`，另比对原有全局文件未被改写。即使没有新提交也应检查挂载是否过期。
 7. **汇报。** 列出版本或提交变化、影响的客户端和技能、规则与配置变更、保留项、验收结果和未解决问题。区分文件已刷新与新会话实际触发。更新不授权推送、改远端或上传本地配置。
 
 ### 给 AI 的标准安装 / 更新协议（AI Agents: Follow Strictly）
@@ -48,9 +48,9 @@
    - 必须检查 `errors`、`onboardingActions` 与每个 Skill 的 `mounts` / `secrets.status`（区分 `configured` 与未填写的 `template_default` / `template_placeholder`）。
    - **Antigravity 旧插件去重**：若校验输出出现 `legacy_plugin`（说明 `~/.gemini/config/plugins/<name>` 存在同名旧插件，会导致 `/` 菜单重复或遮挡新版），**不要手动修改 `~/.gemini/config/config.json` 或直接删除插件目录**，而是输出直达链接 `[<name>](customization://<name>)`，引导用户在 Customizations 页面一键关闭或卸载旧插件。
    - **冲突目录告警**：若出现 `conflict_non_managed`（`SKIP`），必须明确提醒用户当前生效的仍是旧目录，确认无未迁移隐私后再决定是否替换。
-4. **新设备一次性环境引导与界面可见性确认（仅首次装机有 `onboardingActions` 时执行；后续更新若已 `configured` 直接跳过）**：
-   - **运行时依赖**（如 `openpyxl`、Node.js 22+）：向用户列出缺项并询问是否现在直接安装。
-   - **`web-access` 仍是 `template_default`**：先说明「公开网页与搜索已直接可用，无需安装任何浏览器扩展」；询问用户是否需要用本机浏览器查需登录的网站（如知无不言；小红书禁止浏览器访问）。若需要，帮助探测本机已装的 Chrome/Edge Profile 目录供用户选择、写入 `~/.web-access/config.env`，并引导在浏览器打开 `chrome://inspect/#remote-debugging` 开启远程调试。
+4. **按验收结果协助配置与复核客户端入口**：
+   - **运行时依赖**（如 `openpyxl`、Node.js 22+）：说明缺项影响，按用户授权协助安装并验收。
+   - **web-access**：公开网页和搜索可直接使用。需要登录态浏览时，按 [Browser MCP 安装与验收](#browser-mcp-onboarding) 协助配置；不可用时可按客户端流程配置本地 CDP。`template_default` 只表示 CDP 配置仍为默认值。
    - **`amazon-ads-optimizer` 仍是 `template_placeholder`**：告知 `~/.config/agent-secrets/amazon-ads-optimizer/products.json` 路径，提示可直接从旧设备拷贝真实文件过来或稍后录入（不阻塞其他 Skill 使用）。
    - **界面可见性复核**：提醒用户在 Antigravity `/` 菜单或 Customizations 列表中确认新装的 Skill 已正常出现（若刚装完页面未刷新，重开一次列表即可）。
 5. **🔒 本地隐私文件永不覆盖红线（CRITICAL）**：
@@ -60,10 +60,26 @@
 
 ---
 
+<a id="browser-mcp-onboarding"></a>
+### Browser MCP 安装、更新与验收
+
+需要登录态浏览时，在仓库根目录运行 `python3 setup.py --browser-mcp-guide`（Windows 可用 `py -3` 或 `python`）。在打开的引导页点击 **打开官方扩展安装页**。装好扩展后回到引导页，选 Codex 或 Antigravity，点击 **复制配对提示词**，粘贴到对应客户端的新会话并发送。按助手提示核对配对码并点击 **Allow**，再回复「已允许」以完成测试。也可以在文件管理器直接打开 `browser-mcp-setup.html`。
+
+选择或刷新 `web-access` 时，`setup.py` 会检查 Codex 和 Antigravity 的 `browserMcp` 状态，并在 `onboardingActions` 给出下一步和官方文档链接。安装、更新、预览和默认验收只读检查配置。Antigravity 也会识别插件目录中的注册。`plugin_detected` 表示找到插件配置，需要在客户端确认是否启用。`unverified` 表示发现全局注册，连接仍待验收。
+
+协助用户安装时，先提供可点击的 **安装官方扩展** 链接（`extensionUrl`）。客户端支持快捷回复时，同时提供 **扩展装好了，开始配对** 和 **暂时跳过** 两个选项。用户选择开始配对后即可按授权协助注册，无需另开会话复制提示词。需要切换客户端或重开会话时，提供 **打开配置引导**（在仓库根目录执行 `guideCommand`），让用户复制对应客户端的提示词继续。
+
+- `not_registered` 且用户需要本机浏览器时，按[官方安装文档](https://browsermcp.io/docs)协助注册官方服务，并检查目标浏览器配置文件是否已有[官方扩展](https://chromewebstore.google.com/detail/bjfgambnhccakkhmkepdoekmckoijdlc)。复用已有组件，按用户授权补齐缺项。遇到 `disabled`、`multiple_registrations` 或 `config_invalid` 时，先核对现有配置再处理。
+- 用 `python3 setup.py --agent CLIENT --only web-access --verify --probe-browser-mcp --json` 检查可信的本地 stdio 注册（Windows 可用 `py -3`）。此选项会运行配置中的服务命令，握手后查询 `browser list`，并报告启动失败、等待配对、扩展未连接、已连接或无法确认。插件注册、远程服务和旧版工具可在客户端新会话中验收。
+- `awaiting_pairing` 时，引导用户在扩展弹窗核对客户端显示的配对码并点击 Allow。`browser_disconnected` 时先确认目标浏览器已打开、扩展已启用。完成连接后，在客户端新会话中新建公开测试页、读标题并关闭。`connected` 只确认浏览器连接；客户端实际网页操作需要单独验收。
+- Browser MCP 为可选能力。报告安装结果时，说明 Skill 挂载、公开网页和本机浏览器各自的验证结果。保留已有配置和配对关系。
+
 <a id="install-policy"></a>
 ### 客户端配置与恢复
 
 安装前先确认用户要用的客户端和已有安装方式。只装一个客户端时指定 `--agent codex`、`--agent antigravity` 或 `--agent claude`。默认 all 包括 Codex、Antigravity 和已安装的 Claude Code。先带 `--dry-run` 预览并告知全局影响。只改本仓库管理的部分。更新时沿用原模式与选项，避免切换模式删除已有维护者规则。普通 `--only` 是安装目标集合，若会清理既有挂载则拒绝执行。更新请用 `--update`。单装 Blender 为增量。
+
+首次安装可先运行默认预览和安装，再用同一客户端参数执行验收。若选中 `web-access`，按 [Browser MCP 安装与验收](#browser-mcp-onboarding) 处理报告中的可选浏览器能力。
 
 | 客户端 | 普通安装选中 web-access | 维护者模式追加行为 |
 | --- | --- | --- |

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>连接本机浏览器 · Agent Skills</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.6; }
+  body { max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; }
+  h1, h2 { line-height: 1.25; }
+  h2 { font-size: 1.15rem; }
+  section { margin: 1.75rem 0; }
+  select, button, textarea { font: inherit; color: inherit; }
+  button, select { cursor: pointer; padding: .4rem .7rem; }
+  textarea { display: block; box-sizing: border-box; width: 100%; margin: .75rem 0; padding: .7rem; resize: vertical; }
+  .install { display: inline-block; padding: .5rem .8rem; border-radius: .35rem; background: #1756b5; color: white; }
+</style>
+<h1>连接本机浏览器</h1>
+<p>需要让助手使用你已登录的网页时，按以下步骤配置 Browser MCP。普通公开网页和搜索可以跳过。</p>
+<section aria-labelledby="extension-heading">
+  <h2 id="extension-heading">1. 安装或确认浏览器扩展</h2>
+  <p>在你打算给助手使用的 Chrome 或 Edge 用户配置中打开商店。已有扩展时可直接继续。</p>
+  <a class="install" target="_blank" rel="noopener noreferrer"
+     href="https://chromewebstore.google.com/detail/bjfgambnhccakkhmkepdoekmckoijdlc">打开官方扩展安装页（新标签页）</a>
+</section>
+<section aria-labelledby="prompt-heading">
+  <h2 id="prompt-heading">2. 发给你的助手</h2>
+  <p>选客户端，复制提示词，再粘贴到该客户端的新会话并发送。</p>
+  <label for="client">客户端</label>
+  <select id="client">
+    <option>Codex</option>
+    <option>Antigravity</option>
+  </select>
+  <textarea id="prompt" aria-label="配对提示词" rows="7" readonly></textarea>
+  <button id="copy" type="button">复制配对提示词</button>
+  <output id="copy-status" role="status"></output>
+</section>
+<section aria-labelledby="pairing-heading">
+  <h2 id="pairing-heading">3. 在浏览器里允许配对</h2>
+  <p>助手提示后，打开 Browser MCP 扩展弹窗，核对两边显示的六位码，再点 Allow。然后回复助手「已允许」，继续测试公开网页。</p>
+</section>
+<script>
+  const client = document.querySelector('#client');
+  const prompt = document.querySelector('#prompt');
+  const status = document.querySelector('#copy-status');
+
+  function showPrompt() {
+    prompt.value = `我已安装官方 Browser MCP 扩展。请协助我为 ${client.value} 配置并验证 Browser MCP。请按官方文档 https://browsermcp.io/docs 检查并复用已有服务和配置。仅在缺失时注册官方服务，写入前备份并保留现有配置。如需重开客户端或新会话，请告诉我具体怎么继续。用 browser list 检查连接；如需配对，请告诉我在哪里核对六位码并由我点击 Allow。我回复「已允许」后，请在所选浏览器新建一个公开测试页，读取标题，再关闭该测试页。请只操作这次新建的测试页。`;
+    status.textContent = '';
+  }
+
+  client.addEventListener('change', showPrompt);
+  showPrompt();
+
+  document.querySelector('#copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(prompt.value);
+      status.textContent = '已复制。请粘贴到新会话并发送。';
+    } catch {
+      prompt.focus();
+      prompt.select();
+      status.textContent = '已选中文字。请按 Ctrl+C（Mac 用 ⌘C）复制。';
+    }
+  });
+</script>

@@ -52,6 +52,106 @@ class InstallModes(unittest.TestCase):
         rows = self.install("--agent", "codex", "--only", "listing-generation", "--verify", "--no-rules")
         self.assertEqual(rows["skills"][0]["codexInvocation"], "explicit")
 
+    def test_fresh_default_install_reports_optional_browser_setup_for_both_clients(self):
+        clients = {"codex", "antigravity"}
+        for result in (
+            self.install("--init-secrets", "--dry-run"),
+            self.install("--init-secrets"),
+            self.install("--verify"),
+            self.install("--refresh-installed"),
+        ):
+            self.assertEqual(set(result["browserMcp"]), clients)
+            actions = {action["client"]: action for action in result["onboardingActions"]
+                       if action["kind"] == "browser_mcp"}
+            self.assertEqual(set(actions), clients)
+            for client, action in actions.items():
+                self.assertEqual(result["browserMcp"][client]["status"], "not_registered")
+                self.assertEqual(action["status"], "not_registered")
+                self.assertTrue(action["optional"])
+                self.assertEqual(action["docsUrl"], "https://browsermcp.io/docs")
+                self.assertTrue(action["extensionUrl"].startswith("https://chromewebstore.google.com/detail/"))
+                self.assertIn(action["guideCommand"], {"python setup.py --browser-mcp-guide",
+                                                        "python3 setup.py --browser-mcp-guide"})
+        status = self.install("--status")
+        for client in clients:
+            self.assertEqual(status[client]["mountedCount"], 7)
+        self.assertTrue(status["codex"]["webRouting"])
+        self.assertIn("web-access-routing.md", status["antigravity"]["managedRules"])
+        self.assertFalse(self.config.exists())
+        self.assertFalse((self.agy.parent.parent / "mcp_config.json").exists())
+
+    def test_browser_mcp_checks_follow_web_access_and_do_not_start_servers_by_default(self):
+        opts = ("--agent", "codex", "--only", "web-access")
+        preview = self.install(*opts, "--dry-run")
+        self.assertEqual(preview["browserMcp"]["codex"]["status"], "not_registered")
+        fake_server = self.home / "fake_browser_mcp.py"
+        marker = self.home / "server-started"
+        fake_server.write_text(
+            "from pathlib import Path\n"
+            "import json, sys\n"
+            f"Path({str(marker)!r}).touch()\n"
+            "for line in sys.stdin:\n"
+            "    request = json.loads(line)\n"
+            "    if 'id' not in request:\n"
+            "        continue\n"
+            "    result = {'initialize': {}, 'tools/list': {'tools': [{'name': 'browser',\n"
+            "        'inputSchema': {'properties': {'commands': {'type': 'string'}}}}]},\n"
+            "        'tools/call': {'content': [{'text': 'Click Allow in the Browser MCP extension popup. 123456'}]}}\n"
+            "    if request['method'] == 'tools/call':\n"
+            "        assert request['params']['arguments'] == {'commands': 'browser list'}\n"
+            "    print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result[request['method']]}), flush=True)\n",
+            encoding="utf-8",
+        )
+        config = ("[mcp_servers.browsermcp]\n"
+                  f"command = {json.dumps(sys.executable, ensure_ascii=False)}\n"
+                  f"args = {json.dumps([str(fake_server)], ensure_ascii=False)}\n")
+        self.config.write_text(config, encoding="utf-8")
+        self.install(*opts)
+        for result in (
+            self.install("--agent", "codex", "--update", "web-access", "--dry-run"),
+            self.install("--agent", "codex", "--refresh-installed"),
+            self.install(*opts, "--verify"),
+        ):
+            self.assertEqual(result["browserMcp"]["codex"]["status"], "unverified")
+            self.assertFalse(marker.exists())
+        probed = self.install(*opts, "--verify", "--probe-browser-mcp")
+        self.assertEqual(probed["browserMcp"]["codex"]["status"], "awaiting_pairing")
+        self.assertTrue(probed["ok"])
+        self.assertTrue(marker.exists())
+        self.assertNotIn("123456", json.dumps(probed))
+        self.assertEqual(self.config.read_text(encoding="utf-8"), config)
+        self.config.write_text(config + "enabled = false\n", encoding="utf-8")
+        self.assertEqual(self.install(*opts, "--verify")["browserMcp"]["codex"]["status"], "disabled")
+        self.assertNotIn("browserMcp", self.install("--agent", "codex", "--only", "listing-generation",
+                                                   "--rules-only", "--dry-run"))
+
+    def test_browser_mcp_antigravity_plugin_and_global_config(self):
+        config = self.home / ".gemini/config/mcp_config.json"
+        plugin = config.parent / "plugins/browsermcp/mcp_config.json"
+        plugin.parent.mkdir(parents=True)
+        opts = ("--agent", "antigravity", "--only", "web-access", "--dry-run")
+        config.touch()
+        self.assertEqual(self.install(*opts)["browserMcp"]["antigravity"]["status"], "not_registered")
+        spec = json.dumps({"mcpServers": {"browser-mcp": {"command": "node"}}})
+        plugin.write_text(spec, encoding="utf-8")
+        self.assertEqual(self.install(*opts)["browserMcp"]["antigravity"]["status"], "plugin_detected")
+        config.write_text(spec, encoding="utf-8")
+        self.assertEqual(self.install(*opts)["browserMcp"]["antigravity"]["status"], "multiple_registrations")
+        config.write_text("{", encoding="utf-8")
+        self.assertEqual(self.install(*opts)["browserMcp"]["antigravity"]["status"], "config_invalid")
+        self.assertEqual(config.read_text(encoding="utf-8"), "{")
+        plugin.unlink()
+        config.write_text(json.dumps({"mcpServers": {"browsermcp": {
+            "command": "node", "args": "unexpected string",
+        }}}), encoding="utf-8")
+        self.assertEqual(self.install(*opts)["browserMcp"]["antigravity"]["status"], "config_invalid")
+        config.write_text(json.dumps({"mcpServers": {"browsermcp": {
+            "serverUrl": "https://browser-mcp.example.invalid",
+        }}}), encoding="utf-8")
+        report = self.install(*opts)["browserMcp"]["antigravity"]
+        self.assertEqual(report["transport"], "remote")
+        self.assertEqual(report["status"], "unverified")
+
     def test_refresh_legacy_and_rules_opt_out(self):
         self.install("--maintainer")
         (self.codex / ".agent-skills-install.json").unlink()
