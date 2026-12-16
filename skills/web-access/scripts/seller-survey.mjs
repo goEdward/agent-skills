@@ -15,8 +15,12 @@ export function plan(opts) {
   const queries = words(opts.queries);
   if (!queries.length || queries.length > 12 || queries.some(q => q.length > 80) || opts.queries === true)
     throw Error('Use --queries with 1–12 short keywords');
-  const terms = words([...queries, ...words(opts.terms)].join(',').toLowerCase());
-  if (terms.length > 32 || terms.some(t => t.length > 80)) throw Error('Too many terms');
+  if (opts.must === true) throw Error('Invalid --must');
+  const must = words(opts.must).map(g => [...new Set(g.split(/[|｜]/).map(x => x.trim().toLowerCase()).filter(Boolean))]).filter(g => g.length);
+  if (must.length > 8 || must.some(g => g.length > 12 || g.some(w => w.length > 80))) throw Error('Invalid --must');
+  const splitTokens = s => String(s || '').toLowerCase().split(/[\s,，]+/).map(x => x.trim()).filter(Boolean);
+  const terms = [...new Set([...queries.flatMap(splitTokens), ...words(opts.terms).map(t => t.toLowerCase()), ...must.flat()])];
+  if (terms.length > 64 || terms.some(t => t.length > 80)) throw Error('Too many terms');
   const integer = (key, fallback, min, max) => {
     const n = Number(opts[key] ?? fallback);
     if (opts[key] === true || !Number.isInteger(n) || n < min || n > max) throw Error('Invalid --' + key);
@@ -27,7 +31,7 @@ export function plan(opts) {
   if (exclude.length > 20 || exclude.some(t => t.length > 80) || skip.some(id => !/^\d+$/.test(id)))
     throw Error('Invalid --exclude or --skip');
   const limit = integer('max-items', budget[0], 1, 5000);
-  return { queries, terms, exclude, skip, year: new Date().getFullYear(),
+  return { queries, terms, must, exclude, skip, year: new Date().getFullYear(),
     start: integer('start-page', 1, 1, 200),
     pages: integer('pages', Math.min(20, Math.ceil(limit / (queries.length * 10))), 1, 20),
     limit, depth: integer('max', budget[1], 1, 300),

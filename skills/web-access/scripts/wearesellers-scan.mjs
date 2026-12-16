@@ -387,10 +387,10 @@ function printHelp() {
   node wearesellers-scan.mjs search --queries "词1,词2,词3" [选项]
   node wearesellers-scan.mjs enrich --in index.json [选项]
 
-  node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--mode quick|normal|deep|large]
+  node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--mode quick|normal|deep|large]
   survey 直接读取公开索引和主帖。*-js 只生成单行 Browser MCP 命令，--cdp 输出表达式。
   comments-js --offset N 仅补读当前已加载的回答与评论。
-  --start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
+  --must 逗号分隔必含维度、| 分隔同义词（复合查询防跑偏）；--start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
 
 search 选项（L1 索引发现层）：
   --queries <列表>     必填，逗号分隔的中文关键词
