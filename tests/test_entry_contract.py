@@ -30,7 +30,10 @@ class EntryContract(unittest.TestCase):
             entry.write_text("[shared](../base.md)", encoding="utf-8")
             (root / "references").mkdir()
             (root / "references/base.md").touch()
-            self.assertEqual(auditor["extract_doc_references"](root, entry), (["references/base.md"], []))
+            for base in (root, root / "agents" / ".."):
+                with self.subTest(base=base):
+                    doc = base / entry.relative_to(root)
+                    self.assertEqual(auditor["extract_doc_references"](base, doc), (["references/base.md"], []))
 
     def test_implicit_encoding(self):
         with tempfile.TemporaryDirectory() as work:

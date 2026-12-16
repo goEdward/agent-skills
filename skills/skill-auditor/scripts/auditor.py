@@ -437,6 +437,9 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
 
     # An overlay is mounted over the shared tree at the same relative path.
     parts = doc_dir.relative_to(skill_dir).parts
+    # Targets are resolved below. Compare against the same canonical path form
+    # even when the caller supplies a Windows short path or a parent segment.
+    canonical_root = skill_dir.resolve()
     roots = [doc_dir]
     if len(parts) >= 2 and parts[0] == "agents":
         roots.append(skill_dir.joinpath(*parts[2:]))
@@ -471,7 +474,7 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
             target_dir = (doc_dir / raw).resolve() if is_md_link else (skill_dir / raw).resolve()
             if target_dir.is_dir():
                 try:
-                    resolved.add(target_dir.relative_to(skill_dir).as_posix() + "/")
+                    resolved.add(target_dir.relative_to(canonical_root).as_posix() + "/")
                 except ValueError:
                     pass
             elif is_md_link:
@@ -486,7 +489,7 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
                 break
         if target is not None:
             try:
-                resolved.add(target.relative_to(skill_dir).as_posix())
+                resolved.add(target.relative_to(canonical_root).as_posix())
             except ValueError:
                 pass
         else:
