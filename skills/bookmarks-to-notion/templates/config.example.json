@@ -2,9 +2,7 @@
   "browser": {
     "family": "chrome",
     "profile": "Profile 1",
-    "sourceFolderPath": "选品文件夹/准备上",
-    "archiveMode": "ask",
-    "archiveFolderPath": ""
+    "sourceFolderPath": "选品文件夹/准备上"
   },
   "notion": {
     "databaseName": "美国站选品",

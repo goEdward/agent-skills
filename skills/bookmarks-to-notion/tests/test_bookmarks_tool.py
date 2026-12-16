@@ -92,7 +92,7 @@ class TestBookmarksTool(unittest.TestCase):
         self.assertEqual(other["platform"], "other")
         self.assertEqual(other["clean_url"], "https://example.com/page")
 
-    def test_export_and_move_cli(self) -> None:
+    def test_export_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             bm_path = Path(tmpdir) / "Bookmarks"
             bm_path.write_text(json.dumps(sample_bookmarks(), ensure_ascii=False), encoding="utf-8")
@@ -116,38 +116,6 @@ class TestBookmarksTool(unittest.TestCase):
             self.assertEqual(exported["count"], 3)
             self.assertEqual(exported["items"][0]["clean_url"], "https://www.amazon.com/dp/B0EXAMPLE1?th=1")
             self.assertEqual(exported["items"][1]["clean_url"], "https://detail.1688.com/offer/123456789012.html")
-
-            move_proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT_PATH),
-                    "move",
-                    "--bookmarks-file",
-                    str(bm_path),
-                    "--from-folder",
-                    "选品合集/准备上",
-                    "--to-folder",
-                    "选品合集/已同步到 notion",
-                    "--ids",
-                    "101,102",
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=True,
-            )
-            moved = json.loads(move_proc.stdout)
-            self.assertEqual(moved["status"], "moved")
-            self.assertEqual(moved["moved_count"], 2)
-            self.assertEqual(moved["remaining_in_source"], 1)
-            self.assertTrue(Path(moved["backup_file"]).is_file())
-
-            updated = json.loads(bm_path.read_text(encoding="utf-8"))
-            self.assertTrue(updated["checksum"])
-            src = bookmarks_tool.find_folder(updated, "选品合集/准备上")
-            dst = bookmarks_tool.find_folder(updated, "选品合集/已同步到 notion")
-            self.assertEqual([c["id"] for c in src["node"]["children"]], ["103"])
-            self.assertEqual([c["id"] for c in dst["node"]["children"]], ["101", "102"])
 
     def test_parse_urls_and_tab_filter(self) -> None:
         proc = subprocess.run(

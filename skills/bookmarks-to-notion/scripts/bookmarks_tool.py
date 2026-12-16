@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
-"""Cross-platform Chromium bookmarks helper for bookmarks-to-notion.
+"""Cross-platform read-only Chromium bookmarks/tabs/URL helper for bookmarks-to-notion.
 
-Reads only Chromium-family Bookmarks JSON files (never cookies, passwords, or
-session files), extracts clean Amazon / 1688 URLs, and safely moves bookmarks
-when the target browser process is not running.
+Reads only Chromium-family Bookmarks JSON files or open tab metadata (never cookies,
+passwords, or session files, and never modifies browser bookmarks), and extracts
+clean Amazon / 1688 URLs.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -200,31 +197,6 @@ def clean_product_url(raw_url: str) -> dict[str, Any]:
     }
 
 
-def compute_chromium_checksum(data: dict[str, Any]) -> str:
-    """Compute Chromium's bookmark MD5 checksum across roots."""
-    md5 = hashlib.md5()
-
-    def update_node(node: dict[str, Any]) -> None:
-        md5.update(str(node.get("id", "")).encode("utf-8"))
-        md5.update(str(node.get("name", "")).encode("utf-16-le"))
-        node_type = node.get("type")
-        if node_type == "url":
-            md5.update(b"url")
-            md5.update(str(node.get("url", "")).encode("utf-8"))
-        elif node_type == "folder":
-            md5.update(b"folder")
-            for child in node.get("children") or []:
-                if isinstance(child, dict):
-                    update_node(child)
-
-    roots = data.get("roots", {})
-    for key in ("bookmark_bar", "other", "synced"):
-        node = roots.get(key)
-        if isinstance(node, dict):
-            update_node(node)
-    return md5.hexdigest()
-
-
 def is_browser_running(browser_family: str) -> bool:
     plat = "darwin" if sys.platform == "darwin" else ("win32" if sys.platform == "win32" else "linux")
     names = BROWSER_PROCESS_NAMES.get(plat, {}).get(browser_family, [])
@@ -339,87 +311,6 @@ def cmd_export(args: argparse.Namespace) -> int:
         "items": items,
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0
-
-
-def cmd_move(args: argparse.Namespace) -> int:
-    family, profile, path = resolve_single_bookmarks_file(
-        args.browser, args.profile, args.bookmarks_file
-    )
-    if not args.bookmarks_file and not args.force and is_browser_running(family):
-        shortcut = "Cmd+Option+B" if sys.platform == "darwin" else "Ctrl+Shift+O"
-        msg = {
-            "status": "blocked_browser_running",
-            "browser": family,
-            "profile": profile,
-            "message": (
-                f"Target browser ({family}) is currently running; refusing to overwrite Bookmarks file "
-                f"while live in memory. Either drag bookmarks in Bookmark Manager ({shortcut}) "
-                f"or quit {family} completely and re-run move."
-            ),
-        }
-        print(json.dumps(msg, ensure_ascii=False, indent=2))
-        return 2
-
-    data = load_bookmarks_json(path)
-    src = find_folder(data, args.from_folder)
-    dst = find_folder(data, args.to_folder)
-    if src["id"] == dst["id"]:
-        raise ValueError("Source and destination folders must be different")
-
-    target_ids: set[str] | None = None
-    if args.ids:
-        target_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
-    elif not args.all:
-        raise ValueError("Specify --ids <id1,id2,...> or --all")
-
-    src_children: list[dict[str, Any]] = src["node"].get("children") or []
-    dst_children: list[dict[str, Any]] = dst["node"].setdefault("children", [])
-
-    moved: list[dict[str, Any]] = []
-    remaining: list[dict[str, Any]] = []
-    for child in src_children:
-        cid = str(child.get("id") or "")
-        is_match = child.get("type") == "url" and (target_ids is None or cid in target_ids)
-        if is_match:
-            moved.append(child)
-        else:
-            remaining.append(child)
-
-    if not moved:
-        print(json.dumps({"status": "noop", "moved_count": 0}, ensure_ascii=False, indent=2))
-        return 0
-
-    backup_path = path.with_name(f"{path.name}.bak.{int(time.time())}")
-    shutil.copy2(path, backup_path)
-
-    src["node"]["children"] = remaining
-    dst_children.extend(moved)
-    data["checksum"] = compute_chromium_checksum(data)
-
-    tmp_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    with tmp_path.open("w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=3)
-        fh.write("\n")
-    os.replace(tmp_path, path)
-
-    print(
-        json.dumps(
-            {
-                "status": "moved",
-                "browser": family,
-                "profile": profile,
-                "from_folder": src["path"],
-                "to_folder": dst["path"],
-                "moved_count": len(moved),
-                "moved_ids": [str(item.get("id") or "") for item in moved],
-                "remaining_in_source": len(remaining),
-                "backup_file": str(backup_path),
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
     return 0
 
 
@@ -608,17 +499,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--folder", required=True, help="Folder path (A/B), unique leaf name, or folder ID.")
     p_export.add_argument("--bookmarks-file", help="Explicit Bookmarks JSON path (optional).")
     p_export.set_defaults(func=cmd_export)
-
-    p_move = sub.add_parser("move", help="Move bookmarks between folders when browser is closed.")
-    p_move.add_argument("--browser", choices=["chrome", "chrome-canary", "edge", "chromium"])
-    p_move.add_argument("--profile")
-    p_move.add_argument("--from-folder", required=True)
-    p_move.add_argument("--to-folder", required=True)
-    p_move.add_argument("--ids", help="Comma-separated bookmark IDs to move.")
-    p_move.add_argument("--all", action="store_true", help="Move all URL bookmarks in source folder.")
-    p_move.add_argument("--bookmarks-file", help="Explicit Bookmarks JSON path (optional).")
-    p_move.add_argument("--force", action="store_true", help="Bypass running browser safety check.")
-    p_move.set_defaults(func=cmd_move)
 
     p_tabs = sub.add_parser("list-tabs", help="Read-only list of open browser tabs (macOS native).")
     p_tabs.add_argument("--browser", choices=["chrome", "chrome-canary", "edge", "chromium"], default="chrome")
