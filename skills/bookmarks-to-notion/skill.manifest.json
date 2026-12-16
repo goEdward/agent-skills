@@ -1,0 +1,20 @@
+{
+  "name": "bookmarks-to-notion",
+  "version": "1.0.0",
+  "description": "整理浏览器选品书签并同步到 Notion 数据库（支持按同款归并、主图作封面、中英文简短标题、亚马逊与 1688 链接分栏、前置 Notion 安装/登录检测及自定义来源与存放位置）。",
+  "agents": [
+    "antigravity",
+    "codex",
+    "claude"
+  ],
+  "platforms": [
+    "mac",
+    "win",
+    "linux"
+  ],
+  "entry": "SKILL.md",
+  "localSecretsTemplate": "templates/config.example.json",
+  "localSecretsTarget": "~/.config/agent-secrets/bookmarks-to-notion/config.json",
+  "repository": "https://github.com/goEdward/agent-skills",
+  "sourcePath": "skills/bookmarks-to-notion"
+}

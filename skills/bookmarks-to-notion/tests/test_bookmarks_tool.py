@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Unit tests for bookmarks_tool.py (uses synthetic placeholder URLs only)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "bookmarks_tool.py"
+sys.path.insert(0, str(SCRIPT_PATH.parent))
+
+import bookmarks_tool  # noqa: E402
+
+
+def sample_bookmarks() -> dict:
+    return {
+        "checksum": "",
+        "roots": {
+            "bookmark_bar": {
+                "id": "1",
+                "name": "Bookmarks Bar",
+                "type": "folder",
+                "children": [
+                    {
+                        "id": "10",
+                        "name": "选品合集",
+                        "type": "folder",
+                        "children": [
+                            {
+                                "id": "11",
+                                "name": "准备上",
+                                "type": "folder",
+                                "children": [
+                                    {
+                                        "id": "101",
+                                        "name": "桌旗竞品",
+                                        "type": "url",
+                                        "url": "https://www.amazon.com/Sample-Item/dp/B0EXAMPLE1/ref=sr_1_1?dib=abc&keywords=test&th=1",
+                                    },
+                                    {
+                                        "id": "102",
+                                        "name": "1688桌旗",
+                                        "type": "url",
+                                        "url": "https://detail.1688.com/offer/123456789012.html?spm=a2615.test",
+                                    },
+                                    {
+                                        "id": "103",
+                                        "name": "普通参考页",
+                                        "type": "url",
+                                        "url": "https://example.com/item?id=42",
+                                    },
+                                ],
+                            },
+                            {
+                                "id": "12",
+                                "name": "已同步到 notion",
+                                "type": "folder",
+                                "children": [],
+                            },
+                        ],
+                    }
+                ],
+            },
+            "other": {"id": "2", "name": "Other Bookmarks", "type": "folder", "children": []},
+            "synced": {"id": "3", "name": "Mobile Bookmarks", "type": "folder", "children": []},
+        },
+        "version": 1,
+    }
+
+
+class TestBookmarksTool(unittest.TestCase):
+    def test_clean_product_url(self) -> None:
+        amz = bookmarks_tool.clean_product_url(
+            "https://www.amazon.com/Some-Title/dp/B0EXAMPLE1/ref=sr_1_2?qid=123&th=1&psc=1"
+        )
+        self.assertEqual(amz["platform"], "amazon")
+        self.assertEqual(amz["asin"], "B0EXAMPLE1")
+        self.assertEqual(amz["clean_url"], "https://www.amazon.com/dp/B0EXAMPLE1?th=1&psc=1")
+
+        c1688 = bookmarks_tool.clean_product_url(
+            "https://detail.1688.com/offer/987654321098.html?spm=abc"
+        )
+        self.assertEqual(c1688["platform"], "1688")
+        self.assertEqual(c1688["offer_id"], "987654321098")
+        self.assertEqual(c1688["clean_url"], "https://detail.1688.com/offer/987654321098.html")
+
+        other = bookmarks_tool.clean_product_url("https://example.com/page")
+        self.assertEqual(other["platform"], "other")
+        self.assertEqual(other["clean_url"], "https://example.com/page")
+
+    def test_export_and_move_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bm_path = Path(tmpdir) / "Bookmarks"
+            bm_path.write_text(json.dumps(sample_bookmarks(), ensure_ascii=False), encoding="utf-8")
+
+            export_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "export",
+                    "--bookmarks-file",
+                    str(bm_path),
+                    "--folder",
+                    "选品合集/准备上",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            exported = json.loads(export_proc.stdout)
+            self.assertEqual(exported["count"], 3)
+            self.assertEqual(exported["items"][0]["clean_url"], "https://www.amazon.com/dp/B0EXAMPLE1?th=1")
+            self.assertEqual(exported["items"][1]["clean_url"], "https://detail.1688.com/offer/123456789012.html")
+
+            move_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "move",
+                    "--bookmarks-file",
+                    str(bm_path),
+                    "--from-folder",
+                    "选品合集/准备上",
+                    "--to-folder",
+                    "选品合集/已同步到 notion",
+                    "--ids",
+                    "101,102",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            moved = json.loads(move_proc.stdout)
+            self.assertEqual(moved["status"], "moved")
+            self.assertEqual(moved["moved_count"], 2)
+            self.assertEqual(moved["remaining_in_source"], 1)
+            self.assertTrue(Path(moved["backup_file"]).is_file())
+
+            updated = json.loads(bm_path.read_text(encoding="utf-8"))
+            self.assertTrue(updated["checksum"])
+            src = bookmarks_tool.find_folder(updated, "选品合集/准备上")
+            dst = bookmarks_tool.find_folder(updated, "选品合集/已同步到 notion")
+            self.assertEqual([c["id"] for c in src["node"]["children"]], ["103"])
+            self.assertEqual([c["id"] for c in dst["node"]["children"]], ["101", "102"])
+
+
+if __name__ == "__main__":
+    unittest.main()
