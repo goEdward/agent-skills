@@ -1,6 +1,8 @@
 # sync-skills
 
 <a id="update"></a>
+**首次安装前置检查**：先用实际版本输出确认 Python 3 可运行。Windows 依次试 `py -3`、`python3`、`python`，macOS 先试 `python3`。再查客户端自带解释器、Homebrew 或 `uv python find --offline --no-python-downloads`。没有可用解释器时，先按用户授权协助从 [Python 官方下载页](https://www.python.org/downloads/) 安装并验证，再运行根目录安装协议。按实际选择检查 Node.js 22+ 和 Excel 处理所需的 openpyxl，使用同一解释器复核依赖。涉及配对或登录时由用户操作。
+
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
 
 > **源仓库**：https://github.com/goEdward/agent-skills（路径 `skills/sync-skills`）  

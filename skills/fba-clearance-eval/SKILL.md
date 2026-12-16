@@ -8,6 +8,8 @@ metadata:
 
 # FBA Clearance vs. Removal Evaluator
 
+运行 Python 脚本前先实测解释器版本。PATH 启动器不可用时，依次检查客户端随附的 Python、macOS Homebrew 和 `uv python find --offline --no-python-downloads`。用验证过的可执行文件绝对路径替代下文启动器，参数单独传递，脚本路径加引号。按实际任务检查所需模块。
+
 更新本技能先读 [README](README.md#update)。
 
 ## Core Rule: Zero AI Mental Math (严禁 AI 直接算数字)

@@ -18,7 +18,8 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 
 - 全部内置脚本（`scripts/*.py`）仅依赖 Python 3 标准库（零第三方包），支持 macOS/Linux（`python3`）和 Windows（`py -3 -X utf8`）。
 - 隐私状态：**无本地私有配置或业务数据依赖**。
-- 自检测试：
+- Windows PowerShell 自检：`py -3 -X utf8 "<SKILL_DIR>\scripts\selftest.py"`。启动器缺失时按 [运行时说明](references/script_runtime.md) 探测。将占位符替换为实际挂载目录的绝对路径。
+- macOS/Linux 自检：
   ```bash
-  python3 scripts/selftest.py
+  python3 -X utf8 "<SKILL_DIR>/scripts/selftest.py"
   ```

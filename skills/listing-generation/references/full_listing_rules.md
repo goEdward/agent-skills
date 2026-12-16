@@ -58,7 +58,7 @@ Before drafting, calculate the benchmark once with `scripts/kwfreq.py` when
 eligible competitor Bullets and candidates exist. Write UTF-8 JSON (with or
 without BOM) to a temporary file with
 `{"mode":"bullet","keywords":["term"],"competitors":[["original Bullet"]]}`
-and invoke `scripts/kwfreq.py --file "<TEMP_KW.json>"` (without the `bullet`
+and invoke `<python-launcher> -X utf8 "<SKILL_DIR>/scripts/kwfreq.py" --file "<TEMP_KW.json>"` (without the `bullet`
 subcommand; add `-X utf8` on Windows, and stdin remains supported where shell
 redirection is available). Store the original Bullet records once in temporary
 data and reuse them mechanically as `competitor_bullets` in the final payload,

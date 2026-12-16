@@ -18,7 +18,7 @@
 
 在 Windows 上，`check-deps.mjs` 会优先通过 WMI (`Win32_Process.Create`) 脱离父进程 Job Object 启动常驻 Proxy，防止命令执行器退出时强杀后台进程导致反复弹窗；若受沙箱限制回退到普通子进程并仍反复弹窗，可在普通 PowerShell 运行一次 `platforms/win/start-cdp-proxy.ps1` 独立常驻。
 
-配置优先使用 `~/.web-access/config.env`，旧 skill 根目录配置仅在新文件尚不存在时兼容读取。首次检查会复制旧数据，保留原件、不覆盖新位置。现有 Chrome / Chrome Canary / Chromium / Edge 选择规则及 Windows 自动选择规则保持兼容，不要求改浏览器。
+配置优先使用 `~/.web-access/config.env`，旧 skill 根目录配置仅在新文件尚不存在时兼容读取。只查代理状态用 `proxy-maintenance.mjs status`。`--quick` 可连接或启动代理，但跳过配置初始化和迁移。仅需迁移旧配置时，获得授权后运行不带 `--quick` 的检查，保留旧文件。现有 Chrome / Chrome Canary / Chromium / Edge 选择规则及 Windows 自动选择规则保持兼容，不要求改浏览器。
 
 ## Profile 与后台页面
 

@@ -766,12 +766,14 @@ def validate_package_components(
         if source_component_locations != set(normalized_source_map):
             add(
                 results, "FAIL", "PACKAGE_LOCATION",
-                f"{component}: every source field containing the component needs a listing match",
+                f"{component}: every source field containing the component needs a listing match; "
+                f"check {sorted(source_component_locations.symmetric_difference(normalized_source_map))}",
             )
         if translation_component_locations != set(normalized_translation_map):
             add(
                 results, "FAIL", "PACKAGE_TRANSLATION",
-                f"{component}: every translated field containing the component needs a translation match",
+                f"{component}: every translated field containing the component needs a translation match; "
+                f"check {sorted(translation_component_locations.symmetric_difference(normalized_translation_map))}",
             )
 
         mapped_source_text = "\n".join(

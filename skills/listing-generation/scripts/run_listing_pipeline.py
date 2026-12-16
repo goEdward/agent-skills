@@ -849,6 +849,14 @@ def compact_parts(data: dict[str, object]) -> tuple[
     if "package_components" in final and final["package_components"] != data["package_components"]:
         raise ValueError("draft.package_components conflicts with top-level package_components")
     final["package_components"] = copy.deepcopy(data["package_components"])
+    # A single literal alias has the same meaning as a singleton list.
+    # Preserve invalid values for the strict validator, including empty strings.
+    for component in final["package_components"]:
+        if isinstance(component, dict):
+            for key in ("source_singular", "source_plural", "translation_terms"):
+                alias = component.get(key)
+                if isinstance(alias, str) and alias.strip():
+                    component[key] = [alias]
     final["marketplace"] = marketplace
     final["scope"] = scope
     competitor_bullets = normalize_competitor_bullets(
@@ -1438,6 +1446,10 @@ def render_repair_markdown(result: dict[str, object]) -> str:
             extra = cascades.get((location, str(item.get("claim_id", ""))), []) if item["code"] == "CLAIM_LOCATION" else []
             codes = " / ".join(dict.fromkeys([str(item["code"]), *extra]))
             lines.append(f"- {item['level']} {codes}: {item['message']}")
+            if item["code"] == "LOCALIZED_HEADING":
+                lines.append("  将德语提示标题写成独立一行 Hinweise，再检查中文对应段落。")
+        if location == "Description" and r"\n" in str(final.get("description", "")):
+            lines.append("  检查 JSON 换行是否重复转义，使用实际换行后重新核对双语片段。")
 
         fields = ["Bullet 1", "Bullet 2"] if location == "Bullet 1 + 2" else [location]
         related = [

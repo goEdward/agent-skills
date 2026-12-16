@@ -94,6 +94,7 @@ source-language plural when quantity is unknown. Always supply top-level
 component in final copy needs exact `listing_matches` and
 `translation_matches` for all fields where it appears; keep presence separate
 from exact count.
+Use arrays even for one alias, e.g. `"source_singular":["desk organizer"], "source_plural":["desk organizers"], "translation_terms":["桌面收纳盒"]`. A nonblank scalar string is treated as one literal alias, never split. Map Title and each repeated mention by field, including Description. Copy phrases from the finished fields, not the input evidence. Encode line breaks once in JSON. For DE full listings include a standalone `Hinweise` line before the localized notes.
 For a supported absence, use `present: false`, `count: null`, and map the
 complete direct `not included` (US), `nicht enthalten` (DE), and `不含`/`不包含`
 Chinese clauses, rather than the component name alone.

@@ -8,6 +8,8 @@ metadata:
 
 # ip-infringement-check（零成本·零接入产品侵权快速排查）
 
+运行 Python 脚本前先实测解释器版本。PATH 启动器不可用时，依次检查客户端随附的 Python、macOS Homebrew 和 `uv python find --offline --no-python-downloads`。用验证过的可执行文件绝对路径替代下文启动器，参数单独传递，脚本路径加引号。按实际任务检查所需模块。
+
 更新本技能先读 [README](README.md#update)。
 
 本 Skill 不依赖任何付费 SaaS、商业 API Key 或额外 MCP Server，仅使用 **Python 3 标准库脚本 + 公开免 Key 官方接口 + 公开网页检索**，在几分钟内完成一款跨境/亚马逊产品的专利、商标、版权与 TRO 预警初筛。

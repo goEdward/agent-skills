@@ -217,6 +217,7 @@ test('quick check reuses healthy service without another discovery or Profile pr
   await f.request('/connect', 'POST');
   const checked = await f.cli('check-deps.mjs', '--quick');
   assert.match(checked.stdout, /proxy: ready/);
+  assert.ok(!fs.existsSync(path.join(f.root, '.web-access', '.migrated')));
   assert.equal(fs.readFileSync(path.join(f.root, 'discoveries'), 'utf8'), '1');
   assert.ok(!f.commands().some(c => c.method === 'Target.createTarget'));
   assert.equal(fs.readFileSync(path.join(f.root, '.web-access', 'config.env'), 'utf8').includes('Profile 8'), true);
@@ -272,6 +273,7 @@ test('a failed user-data migration neither overwrites old preferences nor connec
   const config = 'WEB_ACCESS_BROWSER=chrome\nWEB_ACCESS_CHROME_PROFILE=Profile 8\n';
   fs.writeFileSync(path.join(f.root, 'config.env'), config);
   await assert.rejects(f.cli('check-deps.mjs', '--quick'));
+  await assert.rejects(f.cli('check-deps.mjs'));
   assert.equal(fs.readFileSync(path.join(f.root, 'config.env'), 'utf8'), config);
   assert.equal(fs.readFileSync(path.join(f.root, '.web-access'), 'utf8'), 'blocked target');
   assert.equal((await f.request('/health')).data.connectionAttempts, 0);

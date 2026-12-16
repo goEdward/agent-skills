@@ -154,14 +154,18 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('需要 Node.js 22+');
   if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('无效的 Proxy 端口');
-  // Migration copies only; a failed migration must not create a default config over old preferences.
-  const migrated = migrateLegacyData();
-  if (migrated?.sources.length) console.log(`user-data: 已复制配置和站点经验到 ${migrated.dir}，旧文件保留`);
   const data = userDataPaths();
-  if (!fs.existsSync(data.config)) {
-    fs.mkdirSync(data.dir, { recursive: true, mode: 0o700 });
-    fs.copyFileSync(path.join(ROOT, 'templates', 'config.env.template'), data.config, fs.constants.COPYFILE_EXCL);
-    if (process.platform !== 'win32') fs.chmodSync(data.config, 0o600);
+  const directory = fs.statSync(data.dir, { throwIfNoEntry: false });
+  if (directory && !directory.isDirectory()) throw new Error('浏览器配置目录被同名文件占用');
+  if (!opts.quick) {
+    // Migration copies only; a failed migration must not create a default config over old preferences.
+    const migrated = migrateLegacyData();
+    if (migrated?.sources.length) console.log(`user-data: 已复制配置和站点经验到 ${migrated.dir}，旧文件保留`);
+    if (!fs.existsSync(data.config)) {
+      fs.mkdirSync(data.dir, { recursive: true, mode: 0o700 });
+      fs.copyFileSync(path.join(ROOT, 'templates', 'config.env.template'), data.config, fs.constants.COPYFILE_EXCL);
+      if (process.platform !== 'win32') fs.chmodSync(data.config, 0o600);
+    }
   }
   let health = await request('/health');
   let launchMode = null;

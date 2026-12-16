@@ -84,7 +84,7 @@ Read each applicable reference completely once while it remains available in con
 
 Resolve `SKILL_DIR` as the absolute directory containing this `SKILL.md`, never from the current workspace directory, `$CODEX_HOME`, or a hard-coded user path. Substitute the resolved absolute path when invoking bundled scripts; do not pass the literal text `SKILL_DIR`.
 
-Select a Python 3 launcher by platform: on macOS/Linux try `python3`, then `python`; on Windows try `py -3`, then `python3`, then `python`. Production commands:
+Select a Python 3 launcher by platform: on macOS/Linux try `python3`, then `python`; on Windows try `py -3`, then `python3`, then `python`. Verify candidates by executing Python and checking the version, skipping Windows Store placeholders. If PATH fails, always run the bundled [interpreter probe](references/script_runtime.md) before falling back to a draft. Reuse the verified absolute executable for kwfreq, validation and selftest. Before each run check package aliases and all bilingual locations, actual description newlines and the German Hinweise heading. Read the child exit code immediately and inspect the pipeline verdict even when shell cleanup succeeds. Production commands:
 
 - macOS/Linux: `<python-launcher> "<SKILL_DIR>/scripts/run_listing_pipeline.py" --format listing-markdown < "<TEMP_PAYLOAD.json>"`
 - Windows PowerShell: `<python-launcher> -X utf8 "<SKILL_DIR>\scripts\run_listing_pipeline.py" --format listing-markdown --file "<TEMP_PAYLOAD.json>"`

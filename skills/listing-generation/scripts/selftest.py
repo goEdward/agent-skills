@@ -2463,6 +2463,30 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(result["hard_pass"])
         self.assertEqual(result["claim_review"]["b_claims"][0]["status"], "confirmed_use")
 
+    def test_compact_single_alias_preserves_package_validation(self):
+        data = self.compact_input()
+        component = {"component": "extra", "source_singular": "extra",
+                     "source_plural": "extras", "translation_terms": "附件",
+                     "present": True, "count": 1}
+        data["package_components"] = [component]
+        result = pipeline.run(data)
+        self.assertEqual(component["source_singular"], "extra")
+        report = pipeline.render_listing_markdown(result)
+        self.assertNotIn("PACKAGE_SCHEMA", report)
+        self.assertFalse(result["hard_pass"])  # Missing field mappings still block.
+        component["source_singular"] = ""
+        self.assertIn("PACKAGE_SCHEMA", pipeline.render_listing_markdown(pipeline.run(data)))
+
+    def test_package_repair_names_missing_fields(self):
+        data = self.compact_input()
+        data["package_components"] = [{
+            "component": "whole item", "source_singular": data["draft"]["title"],
+            "source_plural": [], "translation_terms": data["draft"]["translations"]["title"],
+            "count": 1, "present": True, "listing_matches": {}, "translation_matches": {},
+        }]
+        report = pipeline.render_listing_markdown(pipeline.run(data))
+        self.assertIn("check ['Title']", report)
+
     def test_compact_requires_explicit_package_components(self):
         data = self.compact_input()
         data.pop("package_components")

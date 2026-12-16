@@ -13,6 +13,8 @@ metadata:
 
 # Skill Auditor（省额度 · 切片式 Skill 巡检与定向修复）
 
+运行 Python 脚本前先实测解释器版本。PATH 启动器不可用时，依次检查客户端随附的 Python、macOS Homebrew 和 `uv python find --offline --no-python-downloads`。用验证过的可执行文件绝对路径替代下文启动器，参数单独传递，脚本路径加引号。按实际任务检查所需模块。
+
 更新本技能先读 [README](README.md#update)。
 
 面向仓库维护者的手动质量审查工具。通过 **「0 Token 脚本摸底 → 用户点单（切片 × 预算）→ 只读证据表 → 点名最小修复 → 哈希账本存档」** 严格防止 AI 发散、控制额度消耗，并支持跨 macOS / Windows 续修。

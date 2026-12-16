@@ -18,6 +18,8 @@ metadata:
 
 ## 访问例外优先
 
+离线询问小红书访问限制时零请求，答复也要说明公开搜索只能引用并标注“仅搜索摘要”，正文和评论由用户提供。
+
 1. **小红书**（xiaohongshu.com、xhslink.com 及子域）严禁任何浏览器访问或抓取（含 curl、Jina、指定浏览器、登录）。仅用公开搜索并标“仅搜索摘要”，正文/评论请用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
 2. [知无不言](references/site-patterns/wearesellers.com.md)按站点流程区分主帖与登录后讨论。
 3. 指定浏览器按指定执行，受阻不换。内置站点：[Linux.do](references/site-patterns/linux.do.md)（跳搜索走已登录浏览器+JSON）、[V2EX](references/site-patterns/v2ex.com.md)（`fetch-clean.mjs v2ex`）、[Reddit](references/site-patterns/reddit.com.md)（禁裸拉 `.json`）、[1688](references/site-patterns/1688.com.md)；命中上述或个人经验才查，个人优先。
