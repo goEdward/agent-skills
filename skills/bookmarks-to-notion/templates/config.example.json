@@ -1,0 +1,12 @@
+{
+  "browser": {
+    "family": "chrome",
+    "profile": "Profile 1",
+    "sourceFolderPath": "选品文件夹/准备上"
+  },
+  "notion": {
+    "databaseName": "美国站选品",
+    "defaultStatus": "新品-待确认",
+    "seasonalStatus": "新品-季节性"
+  }
+}

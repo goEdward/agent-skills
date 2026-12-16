@@ -74,7 +74,7 @@ class InstallModes(unittest.TestCase):
                                                         "python3 setup.py --browser-mcp-guide"})
         status = self.install("--status")
         for client in clients:
-            self.assertEqual(status[client]["mountedCount"], 7)
+            self.assertEqual(status[client]["mountedCount"], 8)
         self.assertTrue(status["codex"]["webRouting"])
         self.assertIn("web-access-routing.md", status["antigravity"]["managedRules"])
         self.assertFalse(self.config.exists())

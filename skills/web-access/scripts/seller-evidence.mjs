@@ -1,11 +1,36 @@
 // Pure functions below are shared by Node and the generated same-origin page function.
 // Keep them self-contained, with explicit semicolons for the single-line browser transport.
-export function evaluatePost(row, terms, year) {
+export function evaluatePost(row, terms, year, must = []) {
   const title = (row.title || '').toLowerCase();
   const body = (row.opBody || '').toLowerCase();
-  const hits = terms.filter(t => title.includes(t) || body.includes(t));
-  const titleHits = hits.filter(t => title.includes(t)).length;
-  const relevance = Math.min(1, (titleHits ? .7 : hits.length ? .5 : 0) + .15 * hits.length);
+  const text = body ? title + '\n' + body : title;
+  const has = (s, w) => {
+    if (!w) return false;
+    if (!/^\d|\d$/.test(w)) return s.includes(w);
+    let i = -1;
+    while ((i = s.indexOf(w, i + 1)) >= 0) {
+      const pre = i > 0 ? s[i - 1] : '';
+      const post = i + w.length < s.length ? s[i + w.length] : '';
+      if ((!/^\d/.test(w) || !/\d/.test(pre)) && (!/\d$/.test(w) || !/\d/.test(post))) return true;
+    }
+    return false;
+  };
+  const hits = terms.filter(t => has(title, t) || has(body, t));
+  const titleHits = hits.filter(t => has(title, t)).length;
+  const mustAll = must.filter(g => g.some(w => has(text, w))).length;
+  const mustPass = !must.length || mustAll === must.length;
+  const denom = Math.min(4, Math.max(1, terms.length));
+  const bodyCov = Math.min(1, hits.length / denom);
+  const titleCov = Math.min(1, titleHits / Math.min(2, denom));
+  let relevance = 0;
+  if (must.length) {
+    if (mustAll) {
+      const mustCov = mustAll / must.length;
+      relevance = mustPass ? Math.min(1, .65 * mustCov + .2 * titleCov + .15 * bodyCov) : Math.min(.55, .45 * mustCov + .1 * titleCov);
+    }
+  } else if (hits.length) {
+    relevance = Math.min(1, .45 * titleCov + .55 * bodyCov);
+  }
   const experience = /我们|我司|亲测|实测|用过|实操|复盘|踩坑|换成|用了|实际/.test(body);
   const dissent = /但是|不过|不推荐|缺点|放弃|改用|踩坑|反而|失败|后来/.test(body);
   const density = Math.min(1, (body.match(/\d+(?:\.\d+)?(?:%|天|个月|次|元|人|单|年|美元)/g) || []).length / 3);
@@ -13,9 +38,9 @@ export function evaluatePost(row, terms, year) {
   const recent = age >= 0 ? Math.max(0, 1 - age / 6) : 0;
   const activity = Math.min(1, Math.log10(1 + Number(row.replies || 0) + Number(row.followers || 0)) / 2);
   const promo = /加我微信|私聊报价|扫码进群|招商代理/.test(title + body);
-  const score = Math.round(35 * relevance + 20 * experience + 15 * recent + 10 * density +
-    10 * activity + 10 * dissent - 25 * promo);
-  return { score, hits, dissent };
+  const score = relevance ? Math.round(50 * relevance + 16 * experience + 10 * recent + 8 * density +
+    8 * activity + 8 * dissent - 25 * promo) : 0;
+  return { score, hits, dissent, mustAll, mustPass };
 }
 
 export function balanced(rows, count) {
@@ -65,6 +90,7 @@ export function boundedReport(stats, items, offset = 0, bytes = 7500) {
 
 export async function survey(options, get, parseIndex, parseBody) {
   const { queries, terms, pages, limit, depth, top, concurrency, delay, year } = options;
+  const must = options.must || [];
   const seen = new Map();
   const skip = new Set(options.skip);
   const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, stopped: null };
@@ -118,7 +144,7 @@ export async function survey(options, get, parseIndex, parseBody) {
         for (const row of list) {
           if (seen.size >= limit) break;
           if (skip.has(row.id) || options.exclude.some(term => row.title.toLowerCase().includes(term))) continue;
-          if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year) });
+          if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year, must) });
         }
       }
     }
@@ -129,7 +155,16 @@ export async function survey(options, get, parseIndex, parseBody) {
     }
   }
   stats.indexed = seen.size;
-  const candidates = balanced([...seen.values()], depth);
+  const allRows = [...seen.values()];
+  let candidates;
+  if (must.length) {
+    const full = allRows.filter(r => r.mustPass);
+    const partial = allRows.filter(r => !r.mustPass && r.mustAll > 0);
+    const picked = full.length >= depth ? balanced(full, depth) : [...balanced(full, full.length), ...balanced(partial, depth - full.length)];
+    candidates = picked.length ? picked : balanced(allRows, Math.min(depth, 10));
+  } else {
+    candidates = balanced(allRows, depth);
+  }
   const screened = [];
   for (let i = 0; i < candidates.length && !stats.stopped; i += concurrency) {
     if (timedOut()) break;
@@ -142,11 +177,18 @@ export async function survey(options, get, parseIndex, parseBody) {
       if (!parsed.opBody) continue;
       stats.screened++;
       const opBody = parsed.opBody;
-      screened.push({ ...row, ...evaluatePost({ ...row, opBody }, terms, year), excerpt: clipEvidence(opBody, terms) });
+      screened.push({ ...row, ...evaluatePost({ ...row, opBody }, terms, year, must), excerpt: clipEvidence(opBody, terms) });
     }
   }
   stats.unreadBodies = candidates.length - screened.length;
-  const selected = balanced(screened.length ? screened : candidates, top);
+  const source = screened.length ? screened : candidates;
+  let finalPool = source;
+  if (must.length) {
+    const matched = source.filter(r => r.mustPass);
+    stats.mustMatched = matched.length;
+    finalPool = matched;
+  }
+  const selected = balanced(finalPool, top);
   const width = Math.max(32, Math.min(220, Math.floor(1550 / Math.max(1, selected.length))));
   const coverage = '去重候选 ' + stats.indexed + ' 篇 → 预筛正文 ' + stats.screened + ' 篇 → 脚本推荐 ' + selected.length + ' 篇';
   const result = boundedReport({ ...stats, coverage, layer: screened.length ? 'op' : 'index' },

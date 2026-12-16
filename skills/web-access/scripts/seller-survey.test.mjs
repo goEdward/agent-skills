@@ -140,3 +140,35 @@ test('continuation starts after first page and login wall stops remaining reques
   assert.equal(paths.length, 2);
   assert.ok(paths[0].endsWith('page=4'));
 });
+
+test('faceted --must filtering, digit boundaries, and relevance outranking generic posts', async () => {
+  const opts = { ...plan({ queries: '1月 上架慢', must: '1月|节后,上架|爆仓', max: 3, top: 3 }), delay: 0 };
+  assert.deepEqual(opts.must, [['1月', '节后'], ['上架', '爆仓']]);
+  assert.ok(opts.terms.includes('1月') && opts.terms.includes('上架慢'));
+  assert.throws(() => plan({ queries: 'A', must: true }));
+
+  const rows = [
+    { id: 1, title: '2026新品上架节奏复盘', date: '2026-08-01', replies: 80, body: '我们实操3个月，但是11月销量涨了50%，单量200单。' },
+    { id: 2, title: '1月份FBA上架慢怎么处理', date: '2024-01-10', replies: 5, body: '1月退货太多导致美西仓上架慢。' },
+    { id: 3, title: '旺季货件11月入仓问题', date: '2026-02-01', replies: 40, body: '25.11月发了2箱货，上架很慢。' },
+    { id: 4, title: '节后仓库情况交流', date: '2025-01-15', replies: 12, body: '节后美西爆仓严重，一直不接收。' }
+  ];
+  const indexHtml = rows.map(r => `<div class="aw-item"><a href="/question/${r.id}">${r.title}</a> ${r.replies} 个回复 • 10 人关注 • 200 次浏览 • 发布于 ${r.date}</div>`).join('');
+  const byId = new Map(rows.map(r => [String(r.id), `<div class="content markitup-box">${r.body}</div>`]));
+  const result = await survey(opts, async path => {
+    if (path.startsWith('/question/')) return reply(byId.get(path.slice('/question/'.length)) || '');
+    return reply(path.endsWith('page=1') ? indexHtml : '');
+  }, parseSearchResultHtml, parseQuestionStaticHtml);
+
+  assert.equal(result.mustMatched, 2);
+  assert.deepEqual(result.items.map(x => x.id).sort(), ['2', '4']);
+  // Verify digit boundary directly: "1月" must not match "11月"
+  const nov = evaluatePost({ title: '11月爆仓', opBody: '25.11月发货上架慢', date: '2026-01-01', replies: 30 }, opts.terms, 2026, opts.must);
+  assert.equal(nov.mustPass, false);
+  const jan = evaluatePost({ title: '2025年1月爆仓', opBody: '1月份上架慢', date: '2025-01-10', replies: 3 }, opts.terms, 2026, opts.must);
+  assert.equal(jan.mustPass, true);
+  assert.ok(jan.score > nov.score);
+  // Zero term hits must score 0 even with strong generic signals
+  const offTopic = evaluatePost({ title: '无关标题', opBody: '我们实测了3天，但是失败了，花了500元', date: '2026-06-01', replies: 90 }, ['季节性', '情人节'], 2026);
+  assert.equal(offTopic.score, 0);
+});

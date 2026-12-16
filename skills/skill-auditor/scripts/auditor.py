@@ -454,9 +454,11 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
     clean_text = "\n".join(clean_lines)
 
     candidates: list[tuple[str, bool]] = []
-    for m in MD_LINK_RE.finditer(clean_text):
+    # Inline examples of rendered links are not repository references.
+    prose = re.sub(r"`[^`\n]*`", "", clean_text)
+    for m in MD_LINK_RE.finditer(prose):
         raw = m.group(1).split("#", 1)[0].split("?", 1)[0].strip()
-        if raw and raw not in {"url", "thumbnail_url"} and not raw.startswith(("http://", "https://", "mailto:", "customization://")):
+        if raw and not raw.startswith(("http://", "https://", "mailto:", "customization://")):
             candidates.append((raw, True))
     for m in BACKTICK_PATH_RE.finditer(clean_text):
         raw = m.group(1).rstrip(".,:;")
