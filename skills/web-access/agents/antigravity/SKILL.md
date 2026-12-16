@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "2.17.0"
+  version: "2.17.1"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -25,7 +25,7 @@ metadata:
 ## 先选来源，再检索
 
 - 优先一手证据：规则查官方，体验/对比查实测与社区原帖，降权 SEO/转载，同源只算一次；争议或高风险须独立交叉核验并找反例。
-- **按领域触发**，即使问题简短或限定单站：AI/软件、数码、服装、电商、金融、法律税务、医疗、交通、新闻，及比较、真实体验、实操踩坑与核查，检索前读[来源指南](references/search-source-routing.md)；缩写认出领域后须回查补一手社区。截图先提主张再核；亚马逊卖家实操/申诉/讨论加读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
+- **按领域触发**，即使问题简短或限定单站：AI/软件、数码、服装、电商、金融、法律税务、医疗、交通、新闻，及比较、真实体验、实操踩坑与核查，检索前读[来源指南](references/search-source-routing.md)；识别缩写后按查询意图选源。截图先提主张再核；亚马逊卖家实操/申诉/讨论加读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
 - 普通公开查询用原生搜索（`search_web`，首轮限 2–3 条，无原帖或需登录立刻换路）。给定链接直读，不先搜或猜 URL。领域外简单事实或指定页纯提取无需加载来源清单。静态页与 V2EX/HN 先用 `scripts/fetch-clean.mjs`（不先跑 curl），追问复用正文或 `--match` 查缓存，时效加 `--no-cache`，用 Jina 前读[隐私检查](references/access-details.md#jina)。
 - 登录评论用浏览器，回复数不能代替正文。
 - 交互、动态或登录读[浏览器操作](references/access-details.md)。默认优先 Browser MCP（`browsermcp`，`eval` 单行 <8KB），不可用回退本地 CDP，除非指定不用内置浏览器（进 CDP 读[CDP 操作](references/cdp-api.md)）。禁绕反爬启浏览器；只用新页，结束/异常清理，等登录除外。

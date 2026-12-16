@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 2.17.0）
+# web-access（跨平台 · Antigravity & Codex 适配版 2.17.1）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
