@@ -1,6 +1,6 @@
 {
   "name": "bookmarks-to-notion",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "将电商选品链接整理同步到 Notion，支持同款归并、主图封面、前台指标采集，以及给选品卡测算 FBA 定价、反推采购上限并保存海运和空运截图。",
   "agents": [
     "antigravity",
