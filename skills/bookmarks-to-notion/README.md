@@ -24,7 +24,7 @@
 ~/.config/agent-secrets/bookmarks-to-notion/config.json
 ```
 
-在已有配置中追加或合并 `pricing`。各站点的两条线路分别填 `cnyPerKg` 和 `label`，用 `targetNetMarginPercent` 设置缺采购成本时的目标净利率百分数。将 `enabled` 设为 `true` 可在链接入库时默认测算，也可以在单次请求中指定。真实费率只存本机。
+在已有配置中追加或合并 `pricing`。各站点的两条线路分别填 `cnyPerKg` 和 `label`，用 `targetNetMarginPercent` 设置缺采购成本时的目标净利率百分数。将 `enabled` 设为 `true` 后，链接入库默认启动测算。单次明确要求「这次不算利润」可跳过，也可在关闭默认测算时单次指定测算。真实费率只存本机。
 
 ## 脚本命令行用法
 
@@ -48,7 +48,8 @@ python3 scripts/bookmarks_tool.py parse-urls "https://www.amazon.com/dp/B0EXAMPL
 | --- | --- |
 | 把工作浏览器里「准备上」的书签整理同步到 Notion | 触发 `bookmarks-to-notion`，检 Notion 登录态，确认来源与 Notion 目标位置 |
 | 把我浏览器现在打开的几个亚马逊选品标签页整理放到 Notion | 触发 `bookmarks-to-notion`（标签页模式） |
-| 帮我把这 3 个亚马逊和 1688 链接建一张 Notion 选品卡 | 触发 `bookmarks-to-notion`（直发链接模式） |
+| 这几个亚马逊链接放到 Notion，放一起就行 | 触发 `bookmarks-to-notion`，合为一张卡。默认定价已开启时按代表规格测算，缺资料时列明缺项和截图状态 |
+| 这几个亚马逊链接放到 Notion，这次只存链接 | 触发 `bookmarks-to-notion`，本次跳过定价 |
 | 从 Notion 新品找一款，按海运和空运算利润，把截图放进定价栏。缺采购价时按目标净利率反推 | 触发 `bookmarks-to-notion`（已有卡片定价），预览两条线路的采购上限与目标栏 |
 | 给这批 Notion 新品算 FBA，尺寸去原链接的商品规格里查 | 核对变体与销售包装件数。存在包装字段时用包装数据。只找到产品展开尺寸时保留它并具体标明缺少的包装数据，继续处理其他可算的卡片 |
 | 帮我查一下我上周在浏览器里看过的一篇技术文章 | 不触发 `bookmarks-to-notion`（应交由 `web-access` 查历史） |
