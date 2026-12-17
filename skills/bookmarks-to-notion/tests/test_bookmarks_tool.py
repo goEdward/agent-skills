@@ -161,6 +161,50 @@ class TestBookmarksTool(unittest.TestCase):
         self.assertEqual(tabs[0]["asin"], "B0EXAMPLE2")
         self.assertEqual(tabs[0]["clean_url"], "https://www.amazon.com/dp/B0EXAMPLE2?th=1")
 
+    def test_check_links_cli_keeps_all_notes_and_matches_existing_card_links(self) -> None:
+        incoming = [
+            {"raw_url": "https://www.amazon.com/dp/B0EXAMPLE1?th=1", "name": "重点"},
+            {"clean_url": "https://m.amazon.com/gp/product/B0EXAMPLE1?psc=1", "title": "候选"},
+            {"url": "https://amazon.com/dp/B0EXAMPLE1", "note": "核对规格"},
+            {"url": "https://www.amazon.ca/dp/B0EXAMPLE1"},
+            {"url": "https://www.amazon.com/dp/B0EXAMPLE2"},
+            {"url": "https://detail.1688.com/offer/123456789012.html?spm=test"},
+            {"url": "https://detail.1688.com/offer/123456789012"},
+        ]
+        older_card = "https://example.com/cards/older"
+        moved_card = "https://example.com/cards/other-status"
+        existing = [
+            {"url": "https://amazon.com/dp/B0EXAMPLE1", "page_url": older_card},
+            {"url": "https://www.amazon.com/dp/B0EXAMPLE1?ref_=example", "page_url": older_card},
+            {"url": "https://www.amazon.com/dp/B0EXAMPLE1?psc=1", "page_url": moved_card},
+            {"url": "https://detail.1688.com/offer/123456789012.html", "page_url": moved_card},
+        ]
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "check-links"],
+            input=json.dumps({"incoming": incoming, "existing": existing}, ensure_ascii=False).encode("utf-8"),
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(
+            json.loads(proc.stdout)["groups"],
+            [
+                {"inputs": incoming[:3], "matched_pages": [older_card, moved_card]},
+                {"inputs": [incoming[3]], "matched_pages": []},
+                {"inputs": [incoming[4]], "matched_pages": []},
+                {"inputs": incoming[5:], "matched_pages": [moved_card]},
+            ],
+        )
+
+    def test_reference_urls_are_exact_and_do_not_match_products_in_their_text(self) -> None:
+        product = "https://detail.1688.com/offer/123456789012.html"
+        reference = f"https://example.com/?source={product}"
+        incoming = [{"url": reference}, {"url": f"{reference}&tab=2"}, {"url": reference}]
+        groups = bookmarks_tool.check_links(
+            incoming, [{"url": product, "page_url": "https://example.com/cards/1"}]
+        )
+        self.assertEqual(groups[0], {"inputs": [incoming[0], incoming[2]], "matched_pages": []})
+        self.assertEqual(groups[1], {"inputs": [incoming[1]], "matched_pages": []})
+
 
 if __name__ == "__main__":
     unittest.main()

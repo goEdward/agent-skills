@@ -19,7 +19,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 AMAZON_ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.IGNORECASE)
-OFFER_1688_RE = re.compile(r"detail\.1688\.com/offer/(\d+)\.html", re.IGNORECASE)
+AMAZON_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*(amazon\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2}))")
+OFFER_1688_RE = re.compile(r"/offer/(\d+)(?:\.html)?/?", re.IGNORECASE)
 URL_EXTRACT_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+", re.IGNORECASE)
 
 MACOS_APP_NAMES: dict[str, str] = {
@@ -162,8 +163,8 @@ def find_folder(data: dict[str, Any], query: str) -> dict[str, Any]:
 
 def clean_product_url(raw_url: str) -> dict[str, Any]:
     parsed = urlparse(raw_url)
-    host = (parsed.netloc or "").lower()
-    if "amazon." in host:
+    host = parsed.hostname or ""
+    if AMAZON_HOST_RE.fullmatch(host):
         match = AMAZON_ASIN_RE.search(parsed.path or "")
         if match:
             asin = match.group(1).upper()
@@ -180,7 +181,7 @@ def clean_product_url(raw_url: str) -> dict[str, Any]:
                 "offer_id": None,
                 "clean_url": f"https://{host}/dp/{asin}{suffix}",
             }
-    match_1688 = OFFER_1688_RE.search(raw_url)
+    match_1688 = OFFER_1688_RE.fullmatch(parsed.path) if host == "detail.1688.com" else None
     if match_1688:
         offer_id = match_1688.group(1)
         return {
@@ -195,6 +196,40 @@ def clean_product_url(raw_url: str) -> dict[str, Any]:
         "offer_id": None,
         "clean_url": raw_url,
     }
+
+
+def link_identity(raw_url: str) -> tuple[str, ...]:
+    url = raw_url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Expected an absolute HTTP(S) link")
+
+    product = clean_product_url(url)
+    marketplace = AMAZON_HOST_RE.fullmatch(parsed.hostname)
+    if marketplace and product["asin"]:
+        return ("amazon", marketplace.group(1), product["asin"])
+    if product["offer_id"]:
+        return ("1688", product["offer_id"])
+    return ("url", url)
+
+
+def check_links(
+    incoming: list[dict[str, Any]], existing: list[dict[str, str]]
+) -> list[dict[str, Any]]:
+    pages_by_link: dict[tuple[str, ...], dict[str, None]] = {}
+    for record in existing:
+        key = link_identity(record["url"])
+        pages_by_link.setdefault(key, {})[record["page_url"]] = None
+
+    inputs_by_link: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for item in incoming:
+        url = item.get("clean_url") or item.get("raw_url") or item["url"]
+        inputs_by_link.setdefault(link_identity(url), []).append(item)
+
+    return [
+        {"inputs": inputs, "matched_pages": list(pages_by_link.get(key, {}))}
+        for key, inputs in inputs_by_link.items()
+    ]
 
 
 def is_browser_running(browser_family: str) -> bool:
@@ -483,6 +518,14 @@ def cmd_parse_urls(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check_links(args: argparse.Namespace) -> int:
+    # Escaped JSON also works when a Windows terminal uses a non-UTF-8 code page.
+    data = json.loads(sys.stdin.buffer.read())
+    groups = check_links(data["incoming"], data["existing"])
+    print(json.dumps({"groups": groups}))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cross-platform Chromium bookmarks helper.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -512,6 +555,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_parse.add_argument("--only-products", action="store_true", help="Keep only Amazon and 1688 URLs.")
     p_parse.add_argument("--dedupe", action="store_true", help="Deduplicate by cleaned URL.")
     p_parse.set_defaults(func=cmd_parse_urls)
+
+    p_check = sub.add_parser("check-links", help="Group incoming links and match supplied Notion links from JSON stdin.")
+    p_check.set_defaults(func=cmd_check_links)
 
     return parser
 
