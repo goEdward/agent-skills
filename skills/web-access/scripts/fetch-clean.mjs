@@ -12,104 +12,10 @@ import { DEFAULT_TIMEOUT_MS, safeFetch } from './lib/http-client.mjs';
 export { safeFetch };
 import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, DEFAULT_CACHE_TTL_MS } from './lib/cache.mjs';
 const DEFAULT_MAX_CHARS = 8000;
-const NAMED_ENTITIES = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  ndash: '–',
-  mdash: '—',
-  hellip: '…',
-  copy: '©',
-  reg: '®',
-  trade: '™',
-  middot: '·',
-  bull: '•',
-  lsquo: '‘',
-  rsquo: '’',
-  ldquo: '“',
-  rdquo: '”',
-};
-
-export function decodeHtmlEntities(text) {
-  return String(text || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, token) => {
-    if (token[0] === '#') {
-      const code =
-        token[1] === 'x' || token[1] === 'X'
-          ? parseInt(token.slice(2), 16)
-          : parseInt(token.slice(1), 10);
-      if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
-        try {
-          return String.fromCodePoint(code);
-        } catch {
-          return match;
-        }
-      }
-      return match;
-    }
-    const lower = token.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, lower)
-      ? NAMED_ENTITIES[lower]
-      : match;
-  });
-}
-
-export function extractCleanText(rawHtml, contentType = 'text/html') {
-  const source = String(rawHtml || '');
-  if (!/html|xml/i.test(contentType)) {
-    const plainLines = source
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .map((l) => l.trimEnd());
-    return { title: '', lines: plainLines.filter((l, i, a) => l.trim() || (i > 0 && a[i - 1].trim())) };
-  }
-
-  const titleMatch = source.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch
-    ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
-    : '';
-
-  const stripped = source
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(head|title|script|style|noscript|svg|template|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n')
-    .replace(/<\/?(?:p|div|section|article|main|aside|header|footer|nav|h[1-6]|li|tr|td|th|dt|dd|br|hr|blockquote|pre|figcaption)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
-
-  const decoded = decodeHtmlEntities(stripped);
-  const lines = [];
-  let prev = '';
-  for (const rawLine of decoded.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+/g, ' ').trim();
-    if (!line || line === prev) continue;
-    lines.push(line);
-    prev = line;
-  }
-  return { title, lines };
-}
-
-export function filterLinesWithContext(lines, pattern, context = 1) {
-  const regex = pattern instanceof RegExp ? pattern : new RegExp(pattern, 'i');
-  const keep = new Set();
-  for (let i = 0; i < lines.length; i++) {
-    if (regex.test(lines[i])) {
-      for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) {
-        keep.add(j);
-      }
-    }
-  }
-  const indices = [...keep].sort((a, b) => a - b);
-  const out = [];
-  let last = -2;
-  for (const idx of indices) {
-    if (last >= 0 && idx > last + 1) out.push('---');
-    out.push(`[${idx + 1}] ${lines[idx]}`);
-    last = idx;
-  }
-  return out;
-}
-
+import { decodeHtmlEntities, extractDocument, pageIssue } from './lib/extract.mjs';
+export { decodeHtmlEntities, extractCleanText, extractDocument } from './lib/extract.mjs';
+import { selectPage } from './lib/select.mjs';
+export { filterLinesWithContext } from './lib/select.mjs';
 export async function fetchCleanPage(rawUrl, options = {}) {
   const {
     maxChars = DEFAULT_MAX_CHARS,
@@ -123,7 +29,7 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   } = options;
 
   const validated = validateFetchUrl(rawUrl, { allowPrivate }).href;
-  const cacheFile = cachePathFor(validated, cacheDir);
+  const cacheFile = cachePathFor((options.whole ? 'whole:' : '') + validated, cacheDir);
   const eligible = useCache && prepareCache(cacheDir) && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
   let record = eligible ? readCache(cacheFile, cacheTtlMs, options.refresh) : null;
   const fromCache = Boolean(record);
@@ -131,36 +37,19 @@ export async function fetchCleanPage(rawUrl, options = {}) {
 
   if (!record) {
     const res = await safeFetch(validated, { timeoutMs, allowPrivate, maxBytes: options.maxBytes, retries: options.retries });
-    const extracted = extractCleanText(res.body, res.contentType);
+    const extracted = extractDocument(res.body, res.contentType || 'text/html',res.url,options);
     record = {
       url: res.url,
       status: res.status,
       contentType: res.contentType,
-      title: extracted.title,
-      lines: extracted.lines,
+      ...extracted, issue: pageIssue(res.status,extracted),
       fetchedAt: new Date().toISOString(),
     };
-    if (eligible && res.ok && res.cacheable) cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
+    if (eligible && !record.issue && res.ok && res.cacheable) cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
   }
 
-  const lines = match
-    ? filterLinesWithContext(record.lines, match, context)
-    : record.lines;
-  const joined = lines.join('\n');
-  const truncated = joined.length > maxChars;
-  const text = truncated ? joined.slice(0, maxChars) : joined;
-
-  return {
-    url: redactUrl(record.url),
-    status: record.status,
-    title: record.title,
-    fromCache,
-    cacheFile: cached ? cacheFile : null,
-    totalLines: record.lines.length,
-    matchedLines: lines.length,
-    truncated,
-    text,
-  };
+  const result = selectPage(record,options);
+  return { ...result, fromCache, cacheFile: cached ? cacheFile : null };
 }
 
 function cleanSnippet(raw, maxLen = 240) {
@@ -353,7 +242,7 @@ function parseCliArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--') && !['refresh', 'no-cache', 'allow-private', 'json', 'help'].includes(key)) {
+        if (next !== undefined && !next.startsWith('--') && !['whole','tables','outline','full','refresh', 'no-cache', 'allow-private', 'json', 'help'].includes(key)) {
           flags[key] = next;
           i++;
         } else {
@@ -476,14 +365,26 @@ async function main() {
       return;
     }
 
-    const result = await fetchCleanPage(cmd, {
+    const selection = {
+      whole: Boolean(flags.whole), tables: Boolean(flags.tables), outline: Boolean(flags.outline),
+      section: flags.section, offset: Number(flags.offset || 0),
       maxChars: flags['max-chars'] ? Number(flags['max-chars']) : DEFAULT_MAX_CHARS,
       match: typeof flags.match === 'string' ? flags.match : null,
       context: flags.context ? Number(flags.context) : 1,
       ...cacheOptions,
       timeoutMs,
       allowPrivate,
-    });
+    };
+    let result;
+    if (cmd==='file') {
+      const filename=positional[1];
+      if (!filename || !fs.statSync(filename).isFile() || fs.statSync(filename).size>selection.maxBytes)
+        throw Error('Expected a local HTML file within byte budget');
+      const {decodeBytes}=await import('./lib/http-client.mjs');
+      const doc=extractDocument(decodeBytes(fs.readFileSync(filename)), 'text/html',flags.base,selection);
+      result=selectPage({...doc,url:'',status:200,issue:pageIssue(200,doc)},selection);
+    } else result = await fetchCleanPage(cmd,selection);
+    if (result.issue) process.exitCode=1;
     if (flags.json) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } else {
@@ -491,6 +392,10 @@ async function main() {
         `URL: ${result.url}`,
         `Status: ${result.status} | Cache: ${result.fromCache ? 'HIT' : 'MISS'} | Lines: ${result.matchedLines}/${result.totalLines}${result.truncated ? ' (truncated)' : ''}`,
       ];
+      meta.push('Sections: '+result.sectionCount+' | Tables: '+result.tableCount+' | Selected chars: '+result.selectedChars);
+      if (result.nextOffset) meta.push('Continue: --offset '+result.nextOffset);
+      if (result.issue) meta.push('Issue: '+result.issue);
+      if (result.warnings.length) meta.push('Warnings: '+result.warnings.join(', '));
       if (result.title) meta.push(`Title: ${result.title}`);
       process.stdout.write(meta.join('\n') + '\n---\n' + result.text + '\n');
     }
