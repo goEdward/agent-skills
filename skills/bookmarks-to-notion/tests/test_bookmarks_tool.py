@@ -205,6 +205,111 @@ class TestBookmarksTool(unittest.TestCase):
         self.assertEqual(groups[0], {"inputs": [incoming[0], incoming[2]], "matched_pages": []})
         self.assertEqual(groups[1], {"inputs": [incoming[1]], "matched_pages": []})
 
+    def test_sync_cache_diff_update_and_prune_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_file = Path(tmpdir) / "sync-cache.json"
+            db_id = "collection://example-db-1"
+            card_a = "https://example.com/cards/a"
+            card_b = "https://example.com/cards/b"
+            card_c = "https://example.com/cards/c"
+
+            # 1. Cold cache: all rows are stale.
+            cold_req = {
+                "database_id": db_id,
+                "rows": [
+                    {"page_url": card_a, "title": "Card A", "last_edited": "2026-12-01T00:00:00Z"},
+                    {"page_url": card_b, "title": "Card B", "last_edited": "2026-12-02T00:00:00Z"},
+                ],
+            }
+            cold_proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "cache-diff", "--cache-file", str(cache_file)],
+                input=json.dumps(cold_req, ensure_ascii=False).encode("utf-8"),
+                capture_output=True,
+                check=True,
+            )
+            cold = json.loads(cold_proc.stdout)
+            self.assertFalse(cold["cache_exists"])
+            self.assertEqual(cold["unchanged_count"], 0)
+            self.assertEqual(cold["stale_count"], 2)
+            self.assertEqual(cold["cached_existing"], [])
+
+            # 2. Populate cache with normalized/deduped links.
+            upd_req = {
+                "database_id": db_id,
+                "cards": [
+                    {
+                        "page_url": card_a,
+                        "title": "Card A",
+                        "last_edited": "2026-12-01T00:00:00Z",
+                        "links": [
+                            "https://www.amazon.com/Item/dp/B0EXAMPLE1/ref=sr_1_1?th=1",
+                            "https://amazon.com/dp/B0EXAMPLE1?psc=1",
+                            "not-a-url",
+                        ],
+                    },
+                    {
+                        "page_url": card_b,
+                        "title": "Card B",
+                        "last_edited": "2026-12-02T00:00:00Z",
+                        "links": ["https://detail.1688.com/offer/123456789012.html?spm=test"],
+                    },
+                ],
+            }
+            upd_proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "cache-update", "--cache-file", str(cache_file)],
+                input=json.dumps(upd_req, ensure_ascii=False).encode("utf-8"),
+                capture_output=True,
+                check=True,
+            )
+            upd = json.loads(upd_proc.stdout)
+            self.assertEqual(upd["updated_cards"], 2)
+            self.assertEqual(upd["total_cached_cards"], 2)
+
+            # 3. Warm cache: A unchanged, B removed, C added.
+            warm_req = {
+                "database_id": db_id,
+                "rows": [
+                    {"page_url": card_a, "title": "Card A", "last_edited": "2026-12-01T00:00:00Z"},
+                    {"page_url": card_c, "title": "Card C", "last_edited": "2026-12-03T00:00:00Z"},
+                ],
+            }
+            warm_proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "cache-diff", "--cache-file", str(cache_file)],
+                input=json.dumps(warm_req, ensure_ascii=False).encode("utf-8"),
+                capture_output=True,
+                check=True,
+            )
+            warm = json.loads(warm_proc.stdout)
+            self.assertTrue(warm["cache_exists"])
+            self.assertEqual(warm["unchanged_count"], 1)
+            self.assertEqual(warm["stale_count"], 1)
+            self.assertEqual(warm["stale_pages"][0]["page_url"], card_c)
+            self.assertEqual(warm["removed_pages"], [card_b])
+            self.assertEqual(
+                warm["cached_existing"],
+                [{"url": "https://www.amazon.com/dp/B0EXAMPLE1?th=1", "page_url": card_a}],
+            )
+
+            # 4. Prune removed card B and verify cached_existing feeds directly into check_links.
+            prune_proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "cache-update", "--cache-file", str(cache_file)],
+                input=json.dumps(
+                    {"database_id": db_id, "cards": [], "prune_pages": [card_b]},
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                capture_output=True,
+                check=True,
+            )
+            prune = json.loads(prune_proc.stdout)
+            self.assertEqual(prune["pruned_cards"], 1)
+            self.assertEqual(prune["total_cached_cards"], 1)
+
+            groups = bookmarks_tool.check_links(
+                [{"url": "https://www.amazon.com/dp/B0EXAMPLE1"}],
+                warm["cached_existing"],
+            )
+            self.assertEqual(groups[0]["matched_pages"], [card_a])
+
 
 if __name__ == "__main__":
     unittest.main()

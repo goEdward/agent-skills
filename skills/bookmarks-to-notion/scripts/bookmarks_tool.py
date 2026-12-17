@@ -14,9 +14,14 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+DEFAULT_CACHE_PATH = (
+    Path.home() / ".config" / "agent-secrets" / "bookmarks-to-notion" / "sync-cache.json"
+)
 
 AMAZON_ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.IGNORECASE)
 AMAZON_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*(amazon\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2}))")
@@ -526,6 +531,163 @@ def cmd_check_links(args: argparse.Namespace) -> int:
     return 0
 
 
+def resolve_cache_path(cache_file: str | None) -> Path:
+    if cache_file:
+        return Path(cache_file).expanduser().resolve()
+    return DEFAULT_CACHE_PATH
+
+
+def load_sync_cache(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"version": 1, "databases": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("databases"), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"version": 1, "databases": {}}
+
+
+def save_sync_cache(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+    os.replace(tmp_path, path)
+
+
+def normalize_cached_links(raw_links: list[str]) -> list[str]:
+    seen: dict[tuple[str, ...], str] = {}
+    for raw in raw_links:
+        url = str(raw or "").strip()
+        if not url:
+            continue
+        try:
+            key = link_identity(url)
+        except ValueError:
+            continue
+        cleaned = clean_product_url(url)["clean_url"]
+        seen.setdefault(key, cleaned)
+    return list(seen.values())
+
+
+def cache_diff(
+    cache_data: dict[str, Any],
+    database_id: str,
+    rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    db_entry = cache_data.get("databases", {}).get(database_id, {})
+    cached_cards: dict[str, dict[str, Any]] = db_entry.get("cards") or {}
+
+    stale_pages: list[dict[str, Any]] = []
+    cached_existing: list[dict[str, str]] = []
+    unchanged_count = 0
+    seen_page_urls: set[str] = set()
+
+    for row in rows:
+        page_url = str(row.get("page_url") or row.get("url") or "").strip()
+        if not page_url:
+            continue
+        seen_page_urls.add(page_url)
+        last_edited = str(row.get("last_edited") or "").strip()
+        cached = cached_cards.get(page_url)
+        if (
+            isinstance(cached, dict)
+            and last_edited
+            and str(cached.get("last_edited") or "").strip() == last_edited
+            and isinstance(cached.get("links"), list)
+        ):
+            unchanged_count += 1
+            for link in cached["links"]:
+                cached_existing.append({"url": link, "page_url": page_url})
+        else:
+            stale_pages.append(
+                {
+                    "page_url": page_url,
+                    "title": str(row.get("title") or ""),
+                    "last_edited": last_edited,
+                }
+            )
+
+    removed_pages = [url for url in cached_cards if url not in seen_page_urls]
+    return {
+        "database_id": database_id,
+        "total_rows": len(seen_page_urls),
+        "unchanged_count": unchanged_count,
+        "stale_count": len(stale_pages),
+        "stale_pages": stale_pages,
+        "removed_pages": removed_pages,
+        "cached_existing": cached_existing,
+    }
+
+
+def cache_update(
+    cache_data: dict[str, Any],
+    database_id: str,
+    cards: list[dict[str, Any]],
+    prune_pages: list[str] | None = None,
+) -> dict[str, Any]:
+    databases = cache_data.setdefault("databases", {})
+    db_entry = databases.setdefault(database_id, {"updated_at": "", "cards": {}})
+    stored_cards = db_entry.setdefault("cards", {})
+
+    updated = 0
+    for card in cards:
+        page_url = str(card.get("page_url") or card.get("url") or "").strip()
+        if not page_url:
+            continue
+        stored_cards[page_url] = {
+            "title": str(card.get("title") or ""),
+            "last_edited": str(card.get("last_edited") or ""),
+            "links": normalize_cached_links(list(card.get("links") or [])),
+        }
+        updated += 1
+
+    pruned = 0
+    for page_url in prune_pages or []:
+        if page_url in stored_cards:
+            del stored_cards[page_url]
+            pruned += 1
+
+    db_entry["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "database_id": database_id,
+        "updated_cards": updated,
+        "pruned_cards": pruned,
+        "total_cached_cards": len(stored_cards),
+    }
+
+
+def cmd_cache_diff(args: argparse.Namespace) -> int:
+    data = json.loads(sys.stdin.buffer.read())
+    path = resolve_cache_path(args.cache_file)
+    cache_data = load_sync_cache(path)
+    result = cache_diff(cache_data, str(data["database_id"]), list(data.get("rows") or []))
+    result["cache_exists"] = path.is_file()
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_cache_update(args: argparse.Namespace) -> int:
+    data = json.loads(sys.stdin.buffer.read())
+    path = resolve_cache_path(args.cache_file)
+    cache_data = load_sync_cache(path)
+    summary = cache_update(
+        cache_data,
+        str(data["database_id"]),
+        list(data.get("cards") or []),
+        list(data.get("prune_pages") or []),
+    )
+    save_sync_cache(path, cache_data)
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cross-platform Chromium bookmarks helper.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -558,6 +720,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_check = sub.add_parser("check-links", help="Group incoming links and match supplied Notion links from JSON stdin.")
     p_check.set_defaults(func=cmd_check_links)
+
+    p_cdiff = sub.add_parser(
+        "cache-diff",
+        help="Compare Notion database rows against local sync cache to return stale pages and cached links.",
+    )
+    p_cdiff.add_argument("--cache-file", help="Explicit cache JSON path (defaults to local secrets directory).")
+    p_cdiff.set_defaults(func=cmd_cache_diff)
+
+    p_cupdate = sub.add_parser(
+        "cache-update",
+        help="Upsert verified Notion card links into local sync cache and prune deleted pages.",
+    )
+    p_cupdate.add_argument("--cache-file", help="Explicit cache JSON path (defaults to local secrets directory).")
+    p_cupdate.set_defaults(func=cmd_cache_update)
 
     return parser
 
