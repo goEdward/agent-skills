@@ -1,4 +1,4 @@
-"""Bounded local GitHub Actions observer for one pushed SHA. No write access to GitHub."""
+"""Bounded local GitHub Actions observer for one pushed SHA. Retry a confirmed hosted runner failure once."""
 import json
 import os
 import platform
@@ -38,7 +38,7 @@ $icon.Dispose()
 def query(gh: str, slug: str, sha: str) -> dict:
     response = subprocess.run(
         [gh, "run", "list", "--repo", slug, "--commit", sha, "--event", "push",
-         "--workflow", "ci.yml", "--limit", "1", "--json", "status,conclusion,url,headSha"],
+         "--workflow", "ci.yml", "--limit", "1", "--json", "status,conclusion,url,headSha,databaseId,attempt"],
         check=True, capture_output=True, timeout=25,
     )
     runs = json.loads(response.stdout)
@@ -50,6 +50,48 @@ def query(gh: str, slug: str, sha: str) -> dict:
     return run
 
 
+def github_json(gh: str, endpoint: str) -> dict | list:
+    response = subprocess.run([gh, "api", endpoint], check=True, capture_output=True, timeout=25)
+    return json.loads(response.stdout)
+
+
+def retry_runner_failure(gh: str, slug: str, run: dict, path: Path) -> str | None:
+    """Requeue one macOS job using GitHub's own failure annotation."""
+    run_id = run.get("databaseId")
+    if run.get("attempt") != 1 or not isinstance(run_id, int):
+        return None
+    reservation = path.with_name(f"{path.stem}-{run_id}.retry")
+    if reservation.exists():
+        return None
+    jobs = github_json(gh, f"repos/{slug}/actions/runs/{run_id}/attempts/1/jobs")["jobs"]
+    for job in jobs:
+        if (job.get("name") != "Verify on macos-latest" or job.get("steps")
+                or job.get("conclusion") not in {"failure", "cancelled"}):
+            continue
+        job_id = job["id"]
+        if not isinstance(job_id, int):
+            continue
+        annotations = github_json(gh, f"repos/{slug}/check-runs/{job_id}/annotations")
+        if not any(a.get("annotation_level") == "failure" and
+                   "job was not acquired by Runner of type hosted" in a.get("message", "")
+                   for a in annotations):
+            continue
+        # Reserve before writing to GitHub, including when two monitors see the same failure.
+        try:
+            reservation.touch(exist_ok=False)
+        except FileExistsError:
+            return None
+        try:
+            subprocess.run([gh, "api", "--method", "POST",
+                            f"repos/{slug}/actions/jobs/{job_id}/rerun"],
+                           check=True, capture_output=True, timeout=25)
+        except (OSError, subprocess.SubprocessError):
+            # A timeout may hide an accepted rerun. Keep the reservation.
+            return "request_unconfirmed"
+        return "requested"
+    return None
+
+
 def save(path: Path, state: dict) -> None:
     temp = path.with_suffix(f".{os.getpid()}.tmp")
     temp.write_text(json.dumps({**state, "updated": time.time()}), encoding="utf-8")
@@ -59,23 +101,45 @@ def save(path: Path, state: dict) -> None:
 def monitor(gh: str, slug: str, sha: str, path: Path) -> None:
     if not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Invalid SHA")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
+        raise ValueError("Invalid GitHub repository")
     deadline = time.monotonic() + 7200
     errors = 0
     state = {"headSha": sha}
+    previous_attempt_until = 0.0
     while time.monotonic() < deadline:
         try:
-            state.update(query(gh, slug, sha))
+            current = query(gh, slug, sha)
+            if (previous_attempt_until > time.monotonic() and
+                    current.get("attempt") == 1 and current.get("status") == "completed"):
+                time.sleep(30)
+                continue
+            state.update(current)
             errors = 0
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             errors += 1
             if errors >= 4:
                 state["status"] = "query_error"
                 break
-        save(path, state)
         if state.get("status") == "completed":
             if state.get("conclusion") == "success":
+                save(path, state)
                 return
+            try:
+                retry = retry_runner_failure(gh, slug, state, path)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                retry = "diagnosis_unavailable"
+            if retry:
+                state["retry"] = retry
+            if retry == "requested":
+                previous_attempt_until = time.monotonic() + 120
+                state["status"] = "retry_requested"
+                state["conclusion"] = ""
+                save(path, state)
+                time.sleep(30)
+                continue
             break
+        save(path, state)
         time.sleep(30)
     else:
         state["status"] = "monitor_timeout"

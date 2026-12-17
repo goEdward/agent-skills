@@ -423,6 +423,48 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
                     self.assertEqual(notify.call_count, int(result == "failure"))
                     self.assertEqual(json.loads(path.read_text())["conclusion"], result)
 
+    def test_ci_retries_only_confirmed_runner_failure_once(self):
+        worker = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("ci_monitor.py")))
+        retry = worker["retry_runner_failure"]
+        job = {"id": 42, "name": "Verify on macos-latest", "conclusion": "cancelled", "steps": []}
+        infra = {"annotation_level": "failure",
+                 "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+        run = {"attempt": 1, "databaseId": 27}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as post:
+            path = Path(tmp) / "state.json"
+            with mock.patch.dict(retry.__globals__, {"github_json": mock.Mock(side_effect=[
+                {"jobs": [job]}, [{"annotation_level": "failure", "message": "Unknown reason"}],
+                {"jobs": [{**job, "steps": [{"name": "Run tests"}]}]},
+                {"jobs": [job]}, [infra],
+            ])}):
+                self.assertIsNone(retry("gh", "a/b", run, path))
+                self.assertIsNone(retry("gh", "a/b", run, path))
+                post.assert_not_called()
+                self.assertEqual(retry("gh", "a/b", run, path), "requested")
+                self.assertIsNone(retry("gh", "a/b", run, path))
+                self.assertIsNone(retry("gh", "a/b", {**run, "attempt": 2}, path))
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[0][-1], "repos/a/b/actions/jobs/42/rerun")
+
+    def test_ci_monitor_waits_for_retried_attempt_without_reporting_stale_failure(self):
+        worker = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("ci_monitor.py")))
+        monitor = worker["monitor"]
+        failed = {"attempt": 1, "status": "completed", "conclusion": "failure"}
+        retry = mock.Mock(return_value="requested")
+        notify = mock.Mock()
+        states = [failed, failed, {"attempt": 2, "status": "in_progress", "conclusion": ""},
+                  {"attempt": 2, "status": "completed", "conclusion": "success"}]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("time.sleep"), \
+                mock.patch.dict(monitor.__globals__, {"query": mock.Mock(side_effect=states),
+                                                       "retry_runner_failure": retry, "notify": notify}):
+            path = Path(tmp) / "state.json"
+            monitor("gh", "a/b", "a" * 40, path)
+            state = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(state["conclusion"], "success")
+            self.assertEqual(state["attempt"], 2)
+            retry.assert_called_once()
+            notify.assert_not_called()
+
     def test_plan_and_preflight(self):
         with tempfile.TemporaryDirectory() as tmp:
             bare, repo, branch = self._init_git_repo_with_origin(Path(tmp).resolve())
