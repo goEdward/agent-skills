@@ -189,3 +189,27 @@ export function redactUrl(raw) {
 }
 
 export { hostnameIsPrivate };
+
+export function isBlockedXiaohongshuHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/\.+$/, '');
+  return (
+    host === 'xiaohongshu.com' ||
+    host.endsWith('.xiaohongshu.com') ||
+    host === 'xhslink.com' ||
+    host.endsWith('.xhslink.com')
+  );
+}
+
+// Shared by explicit CDP navigation and URL-policy checks. Never fetch to classify.
+export function blockedNavigation(raw) {
+  const url = URL.parse(raw);
+  if (!url) return true;
+  if (isBlockedXiaohongshuHost(url.hostname)) return true;
+  if (url.hostname.toLowerCase().replace(/\.+$/, '') === 'r.jina.ai') {
+    try {
+      const target = URL.parse(decodeURIComponent(url.pathname.slice(1)));
+      return !target || isBlockedXiaohongshuHost(target.hostname);
+    } catch { return true; }
+  }
+  return false;
+}

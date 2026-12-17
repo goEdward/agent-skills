@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 2.17.1）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.0.0）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -19,6 +19,14 @@
 | `agents/antigravity/` | **Antigravity 专属层**：优先 `search_web` + `browsermcp` → 本地外部 CDP（默认不自动调用内置 `browser` subagent），含自动挂载的 `rules/web-access-routing.md` |
 | `agents/codex/` | **Codex 专属层**：知无不言全程只用本地浏览器（Browser MCP 优先，不可用时本地 CDP）。其他网站优先 Codex 原生搜索与内置浏览器 → 回退本地外部 CDP，含 `openai.yaml`。普通和维护者模式均将 `rules/web-access-routing.md` 写入全局 AGENTS.md 受管区，联网前加载，纯离线任务跳过 |
 | `SKILL.md` | 通用基线入口（供其他兼容 Agent 使用） |
+
+## 3.0 网页整理
+
+见[提取速查](references/reading.md)。旧命令保留。普通网页改为结构化 Markdown，支持离线 HTML、目录、章节、表格、续读。论坛预览可按 ID 回读。多 URL 用 collect-pages.mjs。浏览器指令以用户指定、个人规则和站点例外为先。
+
+流程为站点检查 → 有界下载与解码 → HTML 树解析 → 结构化缓存 → 选区和输出。Node.js 22+ 可直接运行，无需 npm 安装。随包提供 [parse5 和 entities 许可](scripts/lib/vendor/LICENSE.txt)。在空的临时目录用 npm 安装 parse5@7.3.0、entities@6.0.1、esbuild@0.25.12，创建 parser.mjs，内容为 `export {parse} from 'parse5'; export {decodeHTML} from 'entities';`。运行 `node_modules/.bin/esbuild parser.mjs --bundle --minify --format=esm --platform=node --outfile=html.mjs`，产物对应 scripts/lib/vendor/html.mjs。更新时复查依赖和许可。离线基准运行 `node scripts/benchmark-reading.mjs`。
+
+触发回归用“帮我查一下这篇官方文档中的费率表”验证联网选源，用“把下面这段文字改得简短些”验证离线跳过，用“只整理给定 HTML，不要联网”验证离线处理。
 
 ## 联网检索覆盖
 

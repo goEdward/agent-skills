@@ -1,6 +1,7 @@
 ---
 domain: wearesellers.com
 bundled: true
+browser_only: true
 aliases: [知无不言, WeAreSellers]
 updated: 2026-12-16
 ---

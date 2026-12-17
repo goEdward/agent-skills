@@ -24,7 +24,7 @@ import {
   writeRuntimeState,
 } from './cdp-runtime.mjs';
 import { createProfileRouter } from './profile-selection.mjs';
-import { redactUrl } from './url-safety.mjs';
+import { redactUrl, blockedNavigation } from './url-safety.mjs';
 
 // --- 解析命令行参数（--browser / --port / --log-file）---
 function parseCliArgs() {
@@ -772,6 +772,9 @@ const server = http.createServer(async (req, res) => {
     // POST /new?url=xxx&owner=xxx - 创建新后台 tab
     else if (pathname === '/new') {
       const targetUrl = q.url || 'about:blank';
+      if (blockedNavigation(targetUrl)) {
+        sendJson(res, 403, { error: 'Blocked navigation URL' }); return;
+      }
       let targetId;
 
       // background:true 不会像 window.open 那样抢占用户前台，也不会因识别超时遗留无主空白页。
@@ -822,6 +825,9 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: '缺少 url 参数' });
         return;
       }
+      if (blockedNavigation(q.url)) {
+        sendJson(res, 403, { error: 'Blocked navigation URL' }); return;
+      }
       const sid = await ensureSession(q.target);
       const result = await navigateAndWait(sid, q.url);
       sendJson(res, 200, redactNavigationResult(result));
@@ -839,6 +845,9 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const startedAt = Date.now();
+      if (blockedNavigation(entries[currentIndex - 1].url)) {
+        sendJson(res, 403, { error: 'Blocked navigation URL' }); return;
+      }
       const navResp = await sendCDP('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id }, sid);
       if (navResp.error) throw new Error(navResp.error.message || '后退失败');
       const load = await waitForLoad(sid, { beforeState, startedAt });

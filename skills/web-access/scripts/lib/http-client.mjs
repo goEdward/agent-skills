@@ -11,20 +11,32 @@ export async function safeFetch(rawUrl, options = {}) {
   let {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     allowPrivate = false,
-    headers = {}, maxBytes = 8 * 1024 * 1024, retries = 1,
+    headers = {},
+    maxBytes = 8 * 1024 * 1024,
+    retries = 1,
     maxRedirects = MAX_REDIRECTS,
   } = options;
 
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000 ||
-      !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024 ||
-      ![0, 1, 2].includes(retries)) throw Error('Invalid request limits');
+  if (
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 300000 ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    maxBytes > 64 * 1024 * 1024 ||
+    ![0, 1, 2].includes(retries)
+  )
+    throw Error('Invalid request limits');
   const signal = AbortSignal.timeout(timeoutMs);
   let current = validateFetchUrl(rawUrl, { allowPrivate }).href;
   let cacheable = true;
   let maxAgeMs = DEFAULT_CACHE_TTL_MS;
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const request = () => fetch(current, {
-        method: 'GET', redirect: 'manual', signal,
+    const request = () =>
+      fetch(current, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
@@ -47,8 +59,11 @@ export async function safeFetch(rawUrl, options = {}) {
       const remaining = Date.parse(res.headers.get('expires')) - Date.now();
       maxAgeMs = Math.min(maxAgeMs, remaining || 0);
     }
-    cacheable &&= maxAgeMs > 0 && classifyUrlForJina(current).ok && !res.headers.has('set-cookie')
-      && !/no-store|private|no-cache/i.test(control);
+    cacheable &&=
+      maxAgeMs > 0 &&
+      classifyUrlForJina(current).ok &&
+      !res.headers.has('set-cookie') &&
+      !/no-store|private|no-cache/i.test(control);
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
       const nextUrl = new URL(res.headers.get('location'), current).href;
       await res.body?.cancel();
@@ -58,7 +73,8 @@ export async function safeFetch(rawUrl, options = {}) {
 
     const body = await readText(res, maxBytes, signal);
     return {
-      cacheable, maxAgeMs,
+      cacheable,
+      maxAgeMs,
       ok: res.ok,
       status: res.status,
       url: current,
@@ -71,27 +87,34 @@ export async function safeFetch(rawUrl, options = {}) {
 
 export function decodeBytes(bytes, type = 'text/html') {
   const charset = /charset\s*=\s*["']?([\w.-]+)/i;
-  const label = type.match(charset)?.[1] ||
-    (/html/i.test(type) && bytes.subarray(0, 4096).toString('latin1')
-      .match(/<meta\s[^>]*?charset\s*=\s*["']?([\w.-]+)/i)?.[1]);
+  const label =
+    type.match(charset)?.[1] ||
+    (/html/i.test(type) &&
+      bytes
+        .subarray(0, 4096)
+        .toString('latin1')
+        .match(/<meta\s[^>]*?charset\s*=\s*["']?([\w.-]+)/i)?.[1]);
   return new TextDecoder(label || 'utf-8').decode(bytes);
 }
 
 async function readText(res, maxBytes, signal) {
   const type = res.headers.get('content-type') || '';
-  if (Number(res.headers.get('content-length')) > maxBytes ||
-      (type && !/^(text\/|application\/(?:[\w.-]+\+)?(?:json|xml|javascript|xhtml\+xml)\b)/i.test(type))) {
+  if (
+    Number(res.headers.get('content-length')) > maxBytes ||
+    (type && !/^(text\/|application\/(?:[\w.-]+\+)?(?:json|xml|javascript|xhtml\+xml)\b)/i.test(type))
+  ) {
     await res.body?.cancel();
     throw Error('Unsupported binary response or size limit exceeded');
   }
   const chunks = [];
   let length = 0;
-  if (res.body) for await (const chunk of res.body) {
-    signal.throwIfAborted();
-    length += chunk.byteLength;
-    if (length > maxBytes) throw Error('Response exceeds byte limit');
-    chunks.push(chunk);
-  }
+  if (res.body)
+    for await (const chunk of res.body) {
+      signal.throwIfAborted();
+      length += chunk.byteLength;
+      if (length > maxBytes) throw Error('Response exceeds byte limit');
+      chunks.push(chunk);
+    }
   const data = Buffer.concat(chunks, length);
   if (!type && data.subarray(0, 512).includes(0)) throw Error('Binary response');
   return decodeBytes(data, type || 'text/html');

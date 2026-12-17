@@ -15,6 +15,8 @@ updated: 2026-12-15
   - 已知主题 ID 读取最多前 25 条返回的回复，注明实际覆盖量，不能据此声称读完全楼：`node scripts/fetch-clean.mjs v2ex-topic <id> --replies 25`
 - 注意：`sov2ex` 索引中新帖的 `replies` 字段偶尔滞后（可能显示为 `0`），按日期筛选后可用 `--replies` 或 `v2ex-topic` 拉官方接口获取最新楼层。
 
+- 核实近期讨论时配合 `--verify-counts --replies 15 --no-cache`，跳过索引的提前过滤。跨楼层抽样用 `--mode spread`，追踪后续加 `--mode author` 单独读取。截断内容按回复 ID 补读，见[提取速查](../reading.md)。
+
 ## 回退与引用
 
 - 若 `sov2ex` 临时超时或目标节点（如部分水深火热/需登录节点）接口受限，再回退原生搜索（标注“仅搜索摘要”）或按客户端规则走已登录浏览器。

@@ -673,6 +673,13 @@ async function main() {
     printHelp();
     return;
   }
+  // Read the invoked client's overlay, not the real path behind a symlink.
+  if (['survey','search','enrich'].includes(command)) {
+    const policy = path.resolve(path.dirname(process.argv[1]), '../references/site-patterns/wearesellers.com.md');
+    if (/^browser_only: true\s*$/m.test(fs.readFileSync(policy,'utf8'))) {
+      throw Error('Browser only: use survey-js or comments-js in the local browser');
+    }
+  }
   if (['survey', 'survey-js', 'comments-js'].includes(command)) {
     const parsers = [decodeHtmlEntities, stripHtml, extractBalancedDivByMarker, parseSearchResultHtml, parseQuestionStaticHtml];
     process.stdout.write(await runSurvey(command, opts, parsers) + '\n');

@@ -1,15 +1,6 @@
-import { hostnameIsPrivate } from '../url-safety.mjs';
+import { hostnameIsPrivate, blockedNavigation } from '../url-safety.mjs';
 
-export function isBlockedXiaohongshuHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/\.+$/, '');
-  return (
-    host === 'xiaohongshu.com' ||
-    host.endsWith('.xiaohongshu.com') ||
-    host === 'xhslink.com' ||
-    host.endsWith('.xhslink.com')
-  );
-}
-
+export { isBlockedXiaohongshuHost } from '../url-safety.mjs';
 export function validateFetchUrl(raw, { allowPrivate = false } = {}) {
   let parsed;
   try {
@@ -20,20 +11,32 @@ export function validateFetchUrl(raw, { allowPrivate = false } = {}) {
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error(`Unsupported protocol: ${parsed.protocol}`);
   }
-  if (isBlockedXiaohongshuHost(parsed.hostname)) {
+  if (blockedNavigation(parsed.href)) {
     const err = new Error(
-      'Blocked by hard policy: 小红书（xiaohongshu.com / xhslink.com）禁止任何抓取或浏览器访问，仅可使用公开搜索摘要。'
+      'Blocked by hard policy: 小红书（xiaohongshu.com / xhslink.com）禁止任何抓取或浏览器访问，仅可使用公开搜索摘要。',
     );
     err.code = 'XHS_BLOCKED';
     throw err;
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-  const under = domain => host === domain || host.endsWith('.' + domain);
+  const under = (domain) => host === domain || host.endsWith('.' + domain);
   if (parsed.username || parsed.password) throw new Error('Embedded credentials rejected');
   let pathname;
-  try { pathname = decodeURIComponent(parsed.pathname); } catch { throw Error('Invalid URL encoding'); }
-  if (under('wearesellers.com') || under('linux.do') ||
-      (under('reddit.com') && /\.json(?:\/|$)/i.test(pathname))) {
+  try {
+    pathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    throw Error('Invalid URL encoding');
+  }
+  if (host === 'r.jina.ai') {
+    const target = decodeURIComponent(parsed.pathname.slice(1));
+    if (URL.parse(target)?.hostname === host) throw Error('Nested reader URL');
+    validateFetchUrl(target);
+  }
+  if (
+    under('wearesellers.com') ||
+    under('linux.do') ||
+    (under('reddit.com') && /\.json(?:\/|$)/i.test(pathname))
+  ) {
     throw Object.assign(Error('Use site-specific browser workflow for ' + host), { code: 'SITE_POLICY' });
   }
   if (!allowPrivate && hostnameIsPrivate(parsed.hostname)) {

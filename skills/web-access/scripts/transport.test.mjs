@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 
-test('policy applies before fetching and on redirects', async t => {
+test('policy applies before fetching and on redirects', async (t) => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => {
     calls++;
@@ -20,38 +20,59 @@ test('policy applies before fetching and on redirects', async t => {
   assert.equal(calls, 1);
 });
 
-test('timeout includes stalled body after headers', async t => {
-  const server = http.createServer((req,res) => res.write('start'));
+test('timeout includes stalled body after headers', async (t) => {
+  const server = http.createServer((req, res) => res.write('start'));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => {server.closeAllConnections(); server.close();});
-  await assert.rejects(safeFetch('http://127.0.0.1:' + server.address().port,
-    { timeoutMs: 100, allowPrivate: true }), /timeout|abort/i);
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  await assert.rejects(
+    safeFetch('http://127.0.0.1:' + server.address().port, { timeoutMs: 100, allowPrivate: true }),
+    /timeout|abort/i,
+  );
 });
 
-test('binary and streamed size limits, GBK, no retry on throttling', async t => {
+test('binary and streamed size limits, GBK, no retry on throttling', async (t) => {
   const url = 'https://example.org';
-  const samples = [new Response('abc'),new Response('',{headers:{'content-type':'image/jpeg'}}),
-    new Response(Uint8Array.from([0xd6,0xd0]), {headers:{'content-type':'text/html;charset=gbk'}}),
-    new Response('',{status:429})];
+  const samples = [
+    new Response('abc'),
+    new Response('', { headers: { 'content-type': 'image/jpeg' } }),
+    new Response(Uint8Array.from([0xd6, 0xd0]), { headers: { 'content-type': 'text/html;charset=gbk' } }),
+    new Response('', { status: 429 }),
+  ];
   t.mock.method(globalThis, 'fetch', async () => samples.shift());
-  await assert.rejects(safeFetch(url,{maxBytes:2}),/limit/);
-  await assert.rejects(safeFetch(url),/binary/);
-  assert.equal((await safeFetch(url)).body,'中');
-  assert.equal((await safeFetch(url)).status,429);
+  await assert.rejects(safeFetch(url, { maxBytes: 2 }), /limit/);
+  await assert.rejects(safeFetch(url), /binary/);
+  assert.equal((await safeFetch(url)).body, '中');
+  assert.equal((await safeFetch(url)).status, 429);
 });
 
-test('refresh replaces public entry and invalidates newly private entry', async t => {
-  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(),'refresh-'));
-  t.after(()=>fs.rm(cacheDir,{recursive:true,force:true}));
+test('refresh replaces public entry and invalidates newly private entry', async (t) => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'refresh-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
   let count = 0;
-  t.mock.method(globalThis,'fetch',async ()=>new Response(String(++count), {
-    headers:count===3?{'Cache-Control':'private'}:{}
-  }));
-  const read = refresh => fetchCleanPage('https://example.org',{cacheDir,refresh});
-  assert.equal((await read()).text,'1');
-  assert.equal((await read(true)).text,'2');
-  assert.equal((await read()).text,'2');
-  assert.equal((await read(true)).cacheFile,null);
-  assert.equal((await read()).text,'4');
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(String(++count), {
+        headers: count === 3 ? { 'Cache-Control': 'private' } : {},
+      }),
+  );
+  const read = (refresh) => fetchCleanPage('https://example.org', { cacheDir, refresh });
+  assert.equal((await read()).text, '1');
+  assert.equal((await read(true)).text, '2');
+  assert.equal((await read()).text, '2');
+  assert.equal((await read(true)).cacheFile, null);
+  assert.equal((await read()).text, '4');
+});
+
+test('explicit navigation guards operate without any request', async () => {
+  const { blockedNavigation } = await import('./url-safety.mjs');
+  assert.equal(blockedNavigation('about:blank'), false);
+  assert.equal(blockedNavigation('https://sub.xhslink.com./'), true);
+  assert.equal(blockedNavigation('https://r.jina.ai/https://www.xiaohongshu.com/'), true);
+  assert.throws(() => validateFetchUrl('https://r.jina.ai/https://linux.do/'), { code: 'SITE_POLICY' });
 });

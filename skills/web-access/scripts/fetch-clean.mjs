@@ -10,7 +10,14 @@ import { validateFetchUrl } from './lib/site-policy.mjs';
 export { validateFetchUrl, isBlockedXiaohongshuHost } from './lib/site-policy.mjs';
 import { DEFAULT_TIMEOUT_MS, safeFetch } from './lib/http-client.mjs';
 export { safeFetch };
-import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, DEFAULT_CACHE_TTL_MS } from './lib/cache.mjs';
+import {
+  defaultCacheDir,
+  cachePathFor,
+  prepareCache,
+  readCache,
+  writeCache,
+  DEFAULT_CACHE_TTL_MS,
+} from './lib/cache.mjs';
 const DEFAULT_MAX_CHARS = 8000;
 import { extractDocument, pageIssue } from './lib/extract.mjs';
 export { decodeHtmlEntities, extractCleanText, extractDocument } from './lib/extract.mjs';
@@ -33,29 +40,36 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   let cached = fromCache;
 
   if (!record) {
-    const res = await safeFetch(validated, { timeoutMs, allowPrivate, maxBytes: options.maxBytes, retries: options.retries });
-    const extracted = extractDocument(res.body, res.contentType || 'text/html',res.url,options);
+    const res = await safeFetch(validated, {
+      timeoutMs,
+      allowPrivate,
+      maxBytes: options.maxBytes,
+      retries: options.retries,
+    });
+    const extracted = extractDocument(res.body, res.contentType || 'text/html', res.url, options);
     record = {
       url: res.url,
       status: res.status,
       contentType: res.contentType,
-      ...extracted, issue: pageIssue(res.status,extracted),
+      ...extracted,
+      issue: pageIssue(res.status, extracted),
       fetchedAt: new Date().toISOString(),
     };
-    if (eligible && !record.issue && res.ok && res.cacheable) cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
+    if (eligible && !record.issue && res.ok && res.cacheable)
+      cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
   }
 
-  const result = selectPage(record,options);
+  const result = selectPage(record, options);
   if (options.fingerprint && !record.issue) {
-    const {fingerprint}=await import('./lib/dedupe.mjs');
-    result.fingerprint=fingerprint(record.lines);
+    const { fingerprint } = await import('./lib/dedupe.mjs');
+    result.fingerprint = fingerprint(record.lines);
   }
   return { ...result, fromCache, cacheFile: cached ? cacheFile : null };
 }
 
-import { searchV2ex,fetchV2exTopic } from './adapters/v2ex.mjs';
-import { searchHackerNews,fetchHnItem } from './adapters/hacker-news.mjs';
-export { searchV2ex,fetchV2exTopic,searchHackerNews,fetchHnItem };
+import { searchV2ex, fetchV2exTopic } from './adapters/v2ex.mjs';
+import { searchHackerNews, fetchHnItem } from './adapters/hacker-news.mjs';
+export { searchV2ex, fetchV2exTopic, searchHackerNews, fetchHnItem };
 
 function parseCliArgs(argv) {
   const positional = [];
@@ -69,7 +83,22 @@ function parseCliArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--') && !['verify-counts','whole','tables','outline','full','refresh', 'no-cache', 'allow-private', 'json', 'help'].includes(key)) {
+        if (
+          next !== undefined &&
+          !next.startsWith('--') &&
+          ![
+            'verify-counts',
+            'whole',
+            'tables',
+            'outline',
+            'full',
+            'refresh',
+            'no-cache',
+            'allow-private',
+            'json',
+            'help',
+          ].includes(key)
+        ) {
           flags[key] = next;
           i++;
         } else {
@@ -83,16 +112,19 @@ function parseCliArgs(argv) {
   return { positional, flags };
 }
 
-function marker(r) {return r.truncated ? ' [truncated, original chars='+r.originalChars+']' : '';}
-function coverage(r) {return [r.status, 'retrieved='+ (r.retrieved??0), 'returned='+ (r.returned??0),r.error].filter(Boolean).join(' | ');}
+function marker(r) {
+  return r.truncated ? ' [truncated, original chars=' + r.originalChars + ']' : '';
+}
+function coverage(r) {
+  return [r.status, 'retrieved=' + (r.retrieved ?? 0), 'returned=' + (r.returned ?? 0), r.error]
+    .filter(Boolean)
+    .join(' | ');
+}
 function formatV2exTopicText(t) {
-  const lines = [
-    `=== [${t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`,
-    `URL: ${t.url}`,
-  ];
+  const lines = [`=== [${t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`, `URL: ${t.url}`];
   if (t.content) lines.push(`OP(${t.member}): ${t.content}${marker(t)}`);
   for (const r of t.replyList || []) {
-    lines.push(`  #${r.floor} ${r.member} id=${r.id??"-"}: ${r.content}${marker(r)}`);
+    lines.push(`  #${r.floor} ${r.member} id=${r.id ?? '-'}: ${r.content}${marker(r)}`);
   }
   lines.push(coverage(t));
   return lines.join('\n');
@@ -106,8 +138,14 @@ function printUsage() {
       '  node fetch-clean.mjs v2ex <query> [--limit 8] [--since YYYY-MM-DD] [--min-replies 10] [--replies 15] [--sort sumup|created]',
       '  node fetch-clean.mjs v2ex-topic <id> [--replies 20]',
       '  node fetch-clean.mjs hn <query> [--limit 5] [--comments 6]',
-      '  All commands accept --cache-dir DIR and --no-cache. Cache limits: public pages 2 hours, public topic details 30 minutes.',
-    ].join('\n') + '\n'
+      '  node fetch-clean.mjs hn-item <id> [--comments 6]',
+      '  node fetch-clean.mjs file <local.html> [--base URL] (offline)',
+      '  Page: --outline | [--section N] [--tables] [--match REGEX] [--context 1] [--whole] [--offset N]',
+      '  Discussion: --mode first|last|spread|author|keyword|all [--keyword TEXT] [--reply-id ID] [--full]',
+      '  Sampling respects --replies or --comments. V2EX search: --verify-counts with --replies N.',
+      '  Network: --timeout 15000 --max-bytes 8388608 --retries 1 --cache-dir DIR [--no-cache | --refresh]',
+      '  Output: --json. Cache limits: public pages 2 hours, public topic details 30 minutes.',
+    ].join('\n') + '\n',
   );
 }
 
@@ -121,8 +159,11 @@ async function main() {
   const cacheOptions = {
     cacheDir: typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : defaultCacheDir(),
     refresh: Boolean(flags.refresh),
-    verifyCounts:Boolean(flags['verify-counts']), mode:flags.mode, full:Boolean(flags.full),
-    keyword:flags.keyword,replyId:flags['reply-id'],
+    verifyCounts: Boolean(flags['verify-counts']),
+    mode: flags.mode,
+    full: Boolean(flags.full),
+    keyword: flags.keyword,
+    replyId: flags['reply-id'],
     maxBytes: Number(flags['max-bytes'] || 8388608),
     retries: Number(flags.retries ?? 1),
     useCache: !flags['no-cache'],
@@ -132,9 +173,15 @@ async function main() {
   const timeoutMs = flags.timeout ? Number(flags.timeout) : DEFAULT_TIMEOUT_MS;
 
   try {
-    for (const key of ['limit','comments','replies','min-replies']) {
-      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > (key==='limit'?50:100000)))
-        throw Error('Invalid --'+key);
+    if (flags.refresh && flags['no-cache']) throw Error('Choose --refresh or --no-cache');
+    if (flags.mode && !['first', 'last', 'spread', 'author', 'keyword', 'all'].includes(flags.mode))
+      throw Error('Invalid --mode');
+    if (flags.mode === 'keyword' && typeof flags.keyword !== 'string') throw Error('Expected --keyword TEXT');
+    if (flags['reply-id'] && !/^\d+$/.test(flags['reply-id'])) throw Error('Expected --reply-id ID');
+    if (flags.limit === '0') throw Error('Expected positive limit');
+    for (const key of ['limit', 'comments', 'replies', 'min-replies']) {
+      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > (key === 'limit' ? 50 : 100000)))
+        throw Error('Invalid --' + key);
     }
     if (cmd === 'v2ex') {
       const query = positional.slice(1).join(' ').trim();
@@ -175,7 +222,7 @@ async function main() {
       return;
     }
 
-    if (cmd === 'hn' || cmd==='hn-item') {
+    if (cmd === 'hn' || cmd === 'hn-item') {
       const query = positional.slice(1).join(' ').trim();
       if (!query) throw new Error('Missing query for hn');
       const opts = {
@@ -185,16 +232,24 @@ async function main() {
         timeoutMs,
         allowPrivate,
       };
-      const items = cmd==='hn-item' ? [await fetchHnItem(query,opts)] : await searchHackerNews(query,opts);
+      const items =
+        cmd === 'hn-item' ? [await fetchHnItem(query, opts)] : await searchHackerNews(query, opts);
       if (flags.json) {
         process.stdout.write(JSON.stringify(items, null, 2) + '\n');
       } else {
         for (const it of items) {
-          process.stdout.write(`=== [${it.created}] (${it.points}pt / ${it.numComments}c) ${it.title} ===\n`);
-          process.stdout.write(`URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}\n`);
-          process.stdout.write(coverage(it)+'\n');
+          process.stdout.write(
+            `=== [${it.created}] (${it.points}pt / ${it.numComments ?? '?'}c) ${it.title} ===\n`,
+          );
+          process.stdout.write(
+            `URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}\n`,
+          );
+          if (it.content) process.stdout.write('OP: ' + it.content + marker(it) + '\n');
+          process.stdout.write(coverage(it) + '\n');
           for (const c of it.comments) {
-            process.stdout.write(`  - [${c.author}] id=${c.id??"-"} depth=${c.depth}: ${c.text}${marker(c)}\n`);
+            process.stdout.write(
+              `  - [${c.author}] id=${c.id ?? '-'} depth=${c.depth}: ${c.text}${marker(c)}\n`,
+            );
           }
           process.stdout.write('\n');
         }
@@ -203,8 +258,11 @@ async function main() {
     }
 
     const selection = {
-      whole: Boolean(flags.whole), tables: Boolean(flags.tables), outline: Boolean(flags.outline),
-      section: flags.section, offset: Number(flags.offset || 0),
+      whole: Boolean(flags.whole),
+      tables: Boolean(flags.tables),
+      outline: Boolean(flags.outline),
+      section: flags.section,
+      offset: Number(flags.offset || 0),
       maxChars: flags['max-chars'] ? Number(flags['max-chars']) : DEFAULT_MAX_CHARS,
       match: typeof flags.match === 'string' ? flags.match : null,
       context: flags.context ? Number(flags.context) : 1,
@@ -213,15 +271,15 @@ async function main() {
       allowPrivate,
     };
     let result;
-    if (cmd==='file') {
-      const filename=positional[1];
-      if (!filename || !fs.statSync(filename).isFile() || fs.statSync(filename).size>selection.maxBytes)
+    if (cmd === 'file') {
+      const filename = positional[1];
+      if (!filename || !fs.statSync(filename).isFile() || fs.statSync(filename).size > selection.maxBytes)
         throw Error('Expected a local HTML file within byte budget');
-      const {decodeBytes}=await import('./lib/http-client.mjs');
-      const doc=extractDocument(decodeBytes(fs.readFileSync(filename)), 'text/html',flags.base,selection);
-      result=selectPage({...doc,url:'',status:200,issue:pageIssue(200,doc)},selection);
-    } else result = await fetchCleanPage(cmd,selection);
-    if (result.issue) process.exitCode=1;
+      const { decodeBytes } = await import('./lib/http-client.mjs');
+      const doc = extractDocument(decodeBytes(fs.readFileSync(filename)), 'text/html', flags.base, selection);
+      result = selectPage({ ...doc, url: '', status: 200, issue: pageIssue(200, doc) }, selection);
+    } else result = await fetchCleanPage(cmd, selection);
+    if (result.issue) process.exitCode = 1;
     if (flags.json) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } else {
@@ -229,16 +287,27 @@ async function main() {
         `URL: ${result.url}`,
         `Status: ${result.status} | Cache: ${result.fromCache ? 'HIT' : 'MISS'} | Lines: ${result.matchedLines}/${result.totalLines}${result.truncated ? ' (truncated)' : ''}`,
       ];
-      meta.push('Sections: '+result.sectionCount+' | Tables: '+result.tableCount+' | Selected chars: '+result.selectedChars);
-      if (result.nextOffset) meta.push('Continue: --offset '+result.nextOffset);
-      if (result.issue) meta.push('Issue: '+result.issue);
-      if (result.warnings.length) meta.push('Warnings: '+result.warnings.join(', '));
+      meta.push(
+        'Sections: ' +
+          result.sectionCount +
+          ' | Tables: ' +
+          result.tableCount +
+          ' | Selected chars: ' +
+          result.selectedChars,
+      );
+      if (result.nextOffset) meta.push('Continue: --offset ' + result.nextOffset);
+      if (result.issue) meta.push('Issue: ' + result.issue);
+      if (result.warnings.length) meta.push('Warnings: ' + result.warnings.join(', '));
       if (result.title) meta.push(`Title: ${result.title}`);
       process.stdout.write(meta.join('\n') + '\n---\n' + result.text + '\n');
     }
   } catch (err) {
-    process.stderr.write(`fetch-clean error: ${err.message}\n`);
-    process.exit(err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1);
+    process.stderr.write(
+      `fetch-clean error: ${err instanceof SyntaxError ? 'Invalid JSON or pattern' : err.message}\n`,
+    );
+    process.exit(
+      err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1,
+    );
   }
 }
 

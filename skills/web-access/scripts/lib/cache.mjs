@@ -9,7 +9,11 @@ export function defaultCacheDir() {
 }
 
 export function cachePathFor(url, cacheDir) {
-  const hash = crypto.createHash('sha256').update('structured-v3:' + url).digest('hex').slice(0, 20);
+  const hash = crypto
+    .createHash('sha256')
+    .update('structured-v3:' + url)
+    .digest('hex')
+    .slice(0, 20);
   return path.join(cacheDir, `${hash}.v2.json`);
 }
 
@@ -29,7 +33,11 @@ export function prepareCache(dir) {
         // Only remove our records. Retire pre-privacy-format entries on first use.
         const prefix = Buffer.alloc(72);
         const fd = fs.openSync(file, 'r');
-        try { fs.readSync(fd, prefix); } finally { fs.closeSync(fd); }
+        try {
+          fs.readSync(fd, prefix);
+        } finally {
+          fs.closeSync(fd);
+        }
         if (prefix.toString().startsWith('{"webAccessCache":2,')) {
           const deadline = prefix.toString().match(/"expiresAt":(\d+)/);
           if (expired || (deadline && Date.now() >= Number(deadline[1]))) fs.unlinkSync(file);
@@ -37,10 +45,14 @@ export function prepareCache(dir) {
           const old = JSON.parse(fs.readFileSync(file, 'utf8'));
           if (old.fetchedAt && Array.isArray(old.lines) && old.status) fs.unlinkSync(file);
         }
-      } catch { /* concurrent eviction */ }
+      } catch {
+        /* concurrent eviction */
+      }
     }
     return true;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
 export function readCache(file, ttlMs, refresh = false) {
@@ -54,13 +66,21 @@ export function readCache(file, ttlMs, refresh = false) {
       return null;
     }
     return record;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export function writeCache(file, payload, ttlMs) {
   try {
-    const data = { webAccessCache: 2, expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS), ...payload };
+    const data = {
+      webAccessCache: 2,
+      expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS),
+      ...payload,
+    };
     fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     return true;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }

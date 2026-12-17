@@ -1,6 +1,6 @@
 {
   "name": "web-access",
-  "version": "2.17.1",
+  "version": "3.0.0",
   "description": "Web research, fact-checking, static fetching, and authenticated external browser CDP automation for Antigravity and Codex.",
   "agents": [
     "antigravity",
