@@ -46,6 +46,10 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   }
 
   const result = selectPage(record,options);
+  if (options.fingerprint && !record.issue) {
+    const {fingerprint}=await import('./lib/dedupe.mjs');
+    result.fingerprint=fingerprint(record.lines);
+  }
   return { ...result, fromCache, cacheFile: cached ? cacheFile : null };
 }
 

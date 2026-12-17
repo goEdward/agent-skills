@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import { parseArgs } from 'node:util';
+import { fetchCleanPage,validateFetchUrl } from './fetch-clean.mjs';
+import { classifyUrlForJina,redactUrl } from './url-safety.mjs';
+import { similar } from './lib/dedupe.mjs';
+
+export async function collectPages(urls,{concurrency=4,dedupe=true,...opts}={}) {
+  if(!Array.isArray(urls) || urls.length>100 || !urls.every(u=>typeof u==='string'))
+    throw Error('Expected a JSON array of up to 100 public URLs');
+  if(!Number.isInteger(concurrency)||concurrency<1||concurrency>8) throw Error('Concurrency must be 1–8');
+  const pages=[],seen=new Map(),groups=new Map();
+  for(const raw of urls) {
+    const row={id:pages.length+1};
+    pages.push(row);
+    try {
+      const u=validateFetchUrl(raw);
+      if(!classifyUrlForJina(raw).ok) throw Error('Requires individual private review');
+      u.hash='';
+      row.source=redactUrl(u.href);
+      if(seen.has(u.href)) {
+        row.sameUrlAs=seen.get(u.href);
+        continue;
+      }
+      seen.set(u.href,row.id);
+      if(!groups.has(u.hostname)) groups.set(u.hostname,[]);
+      groups.get(u.hostname).push({url:u.href,row});
+    } catch(e) { row.error=e.code || e.message; }
+  }
+  const pending=groups.values();
+  async function worker() {
+    for(const group of pending) {
+      let blocked=false;
+      for (const {url,row} of group) {
+        if(blocked) {row.error='Skipped after access restriction';continue;}
+        try {
+          const {cacheFile,...page}=await fetchCleanPage(url,{...opts,allowPrivate:false,fingerprint:dedupe});
+          Object.assign(row,page);
+          if(page.issue) {
+            row.error=page.issue;
+            delete row.text;
+            blocked=[401,403,429].includes(page.status)||page.issue==='possible_access_wall';
+          }
+        } catch(e) {row.error=e.code||e.message;}
+      }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(groups.size,concurrency)},worker));
+  const hashes=new Map(),samples=[];
+  const coverage={inputs:urls.length,uniqueUrls:seen.size,successful:0,cacheHits:0,
+    failedOrSkipped:0,duplicates:0,similar:0,returned:0,truncated:0};
+  for(const page of pages) {
+    const sig=page.fingerprint;
+    delete page.fingerprint;
+    if(page.sameUrlAs) continue;
+    if(page.error) {coverage.failedOrSkipped++;continue;}
+    coverage.successful++;
+    if(page.fromCache) coverage.cacheHits++;
+    if(sig) {
+      if(hashes.has(sig.digest)) {
+        page.sameContentAs=hashes.get(sig.digest);
+        delete page.text;
+        coverage.duplicates++;
+        continue;
+      }
+      hashes.set(sig.digest,page.id);
+      const candidate=samples.find(s=>similar(s.sample,sig.sample));
+      if(candidate) {page.similarTo=candidate.id;coverage.similar++;}
+      samples.push({id:page.id,sample:sig.sample});
+    }
+    if(page.text) coverage.returned++;
+    if(page.truncated) coverage.truncated++;
+  }
+  return {pages,coverage};
+}
+
+async function main() {
+  const {values:v}=parseArgs({options:{
+    input:{type:'string'},format:{type:'string',default:'json'},concurrency:{type:'string',default:'4'},
+    dedupe:{type:'boolean',default:true},'no-dedupe':{type:'boolean'},'no-cache':{type:'boolean'},
+    refresh:{type:'boolean'},'max-chars':{type:'string',default:'8000'},'cache-dir':{type:'string'},
+    outline:{type:'boolean'},tables:{type:'boolean'},match:{type:'string'},help:{type:'boolean'},
+  }});
+  if(v.help) return console.log('node scripts/collect-pages.mjs --input urls.json [--concurrency 4] [--format json|jsonl] [--dedupe|--no-dedupe] [--outline|--tables|--match REGEX] [--max-chars N] [--refresh|--no-cache]');
+  if (!v.input || !['json','jsonl'].includes(v.format)) throw Error('Expected --input and valid format');
+  const urls=JSON.parse(fs.readFileSync(v.input,'utf8').replace(/^\uFEFF/,''));
+  const result=await collectPages(urls,{concurrency:Number(v.concurrency),dedupe:!v['no-dedupe'],
+    useCache:!v['no-cache'],refresh:v.refresh,maxChars:Number(v['max-chars']),cacheDir:v['cache-dir'],
+    outline:v.outline,tables:v.tables,match:v.match});
+  if(v.format==='json') console.log(JSON.stringify(result));
+  else {
+    for(const page of result.pages) console.log(JSON.stringify(page));
+    console.log(JSON.stringify({coverage:result.coverage}));
+  }
+  if(result.coverage.failedOrSkipped) process.exitCode=1;
+}
+if(process.argv[1] && fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))
+  main().catch(e=>{console.error(e instanceof SyntaxError?'Invalid JSON input':e.message);process.exitCode=1;});
