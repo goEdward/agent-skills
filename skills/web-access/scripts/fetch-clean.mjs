@@ -2,20 +2,16 @@
 // 跨平台轻量静态网页抓取（带正文清洗、会话缓存、关键词过滤）及 V2EX / HN 公开 API 直取
 // 依赖：Node.js 22+ 标准库，零外部依赖；自动阻断小红书与私有/内网地址。
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classifyUrlForJina, hostnameIsPrivate, redactUrl } from './url-safety.mjs';
-
-const DEFAULT_TIMEOUT_MS = 15000;
+import { classifyUrlForJina, redactUrl } from './url-safety.mjs';
+import { validateFetchUrl } from './lib/site-policy.mjs';
+export { validateFetchUrl, isBlockedXiaohongshuHost } from './lib/site-policy.mjs';
+import { DEFAULT_TIMEOUT_MS, safeFetch } from './lib/http-client.mjs';
+export { safeFetch };
+import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, DEFAULT_CACHE_TTL_MS } from './lib/cache.mjs';
 const DEFAULT_MAX_CHARS = 8000;
-const DEFAULT_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
-const MAX_REDIRECTS = 5;
-const USER_AGENT =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
 const NAMED_ENTITIES = {
   amp: '&',
   lt: '<',
@@ -36,41 +32,6 @@ const NAMED_ENTITIES = {
   ldquo: '“',
   rdquo: '”',
 };
-
-export function isBlockedXiaohongshuHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
-  return (
-    host === 'xiaohongshu.com' ||
-    host.endsWith('.xiaohongshu.com') ||
-    host === 'xhslink.com' ||
-    host.endsWith('.xhslink.com')
-  );
-}
-
-export function validateFetchUrl(raw, { allowPrivate = false } = {}) {
-  let parsed;
-  try {
-    parsed = new URL(String(raw));
-  } catch {
-    throw new Error(`Invalid URL: ${raw}`);
-  }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error(`Unsupported protocol: ${parsed.protocol}`);
-  }
-  if (isBlockedXiaohongshuHost(parsed.hostname)) {
-    const err = new Error(
-      'Blocked by hard policy: 小红书（xiaohongshu.com / xhslink.com）禁止任何抓取或浏览器访问，仅可使用公开搜索摘要。'
-    );
-    err.code = 'XHS_BLOCKED';
-    throw err;
-  }
-  if (!allowPrivate && hostnameIsPrivate(parsed.hostname)) {
-    const err = new Error(`Blocked private or local host: ${parsed.hostname}`);
-    err.code = 'PRIVATE_HOST_BLOCKED';
-    throw err;
-  }
-  return parsed;
-}
 
 export function decodeHtmlEntities(text) {
   return String(text || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, token) => {
@@ -149,127 +110,6 @@ export function filterLinesWithContext(lines, pattern, context = 1) {
   return out;
 }
 
-function defaultCacheDir() {
-  return path.join(os.tmpdir(), 'web-access-cache');
-}
-
-function cachePathFor(url, cacheDir) {
-  const hash = crypto.createHash('sha256').update(url).digest('hex').slice(0, 20);
-  return path.join(cacheDir, `${hash}.v2.json`);
-}
-
-function prepareCache(dir) {
-  try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) return false;
-    for (const name of fs.readdirSync(dir)) {
-      if (!/^[a-f0-9]{20}(?:\.v2)?\.json$/.test(name)) continue;
-      const file = path.join(dir, name);
-      try {
-        const info = fs.lstatSync(file);
-        if (!info.isFile()) continue;
-        const expired = Date.now() - info.mtimeMs >= DEFAULT_CACHE_TTL_MS;
-
-        // Only remove our records. Retire pre-privacy-format entries on first use.
-        const prefix = Buffer.alloc(72);
-        const fd = fs.openSync(file, 'r');
-        try { fs.readSync(fd, prefix); } finally { fs.closeSync(fd); }
-        if (prefix.toString().startsWith('{"webAccessCache":2,')) {
-          const deadline = prefix.toString().match(/"expiresAt":(\d+)/);
-          if (expired || (deadline && Date.now() >= Number(deadline[1]))) fs.unlinkSync(file);
-        } else if (prefix.toString().startsWith('{"url":')) {
-          const old = JSON.parse(fs.readFileSync(file, 'utf8'));
-          if (old.fetchedAt && Array.isArray(old.lines) && old.status) fs.unlinkSync(file);
-        }
-      } catch { /* concurrent eviction */ }
-    }
-    return true;
-  } catch { return false; }
-}
-
-function readCache(file, ttlMs) {
-  try {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile()) return null;
-    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (record.webAccessCache !== 2 || !classifyUrlForJina(record.url).ok) return null;
-    if (Date.now() - stat.mtimeMs >= ttlMs || Date.now() >= record.expiresAt) {
-      fs.unlinkSync(file);
-      return null;
-    }
-    return record;
-  } catch { return null; }
-}
-
-function writeCache(file, payload, ttlMs) {
-  try {
-    const data = { webAccessCache: 2, expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS), ...payload };
-    fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    return true;
-  } catch { return false; }
-}
-
-export async function safeFetch(rawUrl, options = {}) {
-  const {
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    allowPrivate = false,
-    headers = {},
-    maxRedirects = MAX_REDIRECTS,
-  } = options;
-
-  let current = validateFetchUrl(rawUrl, { allowPrivate }).href;
-  let cacheable = true;
-  let maxAgeMs = DEFAULT_CACHE_TTL_MS;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let res;
-    try {
-      res = await fetch(current, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          ...headers,
-        },
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const control = res.headers.get('cache-control') || '';
-    const age = control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)/i);
-    if (age) maxAgeMs = Math.min(maxAgeMs, (Number(age[1]) - Number(res.headers.get('age') || 0)) * 1000);
-    else if (res.headers.has('expires')) {
-      const remaining = Date.parse(res.headers.get('expires')) - Date.now();
-      maxAgeMs = Math.min(maxAgeMs, remaining || 0);
-    }
-    cacheable &&= maxAgeMs > 0 && classifyUrlForJina(current).ok && !res.headers.has('set-cookie')
-      && !/no-store|private|no-cache/i.test(control);
-    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-      const nextUrl = new URL(res.headers.get('location'), current).href;
-      current = validateFetchUrl(nextUrl, { allowPrivate }).href;
-      try { await res.body?.cancel(); } catch {}
-      continue;
-    }
-
-    const body = await res.text();
-    return {
-      cacheable, maxAgeMs,
-      ok: res.ok,
-      status: res.status,
-      url: current,
-      contentType: res.headers.get('content-type') || '',
-      body,
-    };
-  }
-  throw new Error(`Too many redirects (>${maxRedirects}) for ${redactUrl(rawUrl)}`);
-}
-
 export async function fetchCleanPage(rawUrl, options = {}) {
   const {
     maxChars = DEFAULT_MAX_CHARS,
@@ -285,12 +125,12 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   const validated = validateFetchUrl(rawUrl, { allowPrivate }).href;
   const cacheFile = cachePathFor(validated, cacheDir);
   const eligible = useCache && prepareCache(cacheDir) && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
-  let record = eligible ? readCache(cacheFile, cacheTtlMs) : null;
+  let record = eligible ? readCache(cacheFile, cacheTtlMs, options.refresh) : null;
   const fromCache = Boolean(record);
   let cached = fromCache;
 
   if (!record) {
-    const res = await safeFetch(validated, { timeoutMs, allowPrivate });
+    const res = await safeFetch(validated, { timeoutMs, allowPrivate, maxBytes: options.maxBytes, retries: options.retries });
     const extracted = extractCleanText(res.body, res.contentType);
     record = {
       url: res.url,
@@ -340,7 +180,7 @@ function discussionCache(options) {
     const publicDetail = /^https:\/\/(?:www\.v2ex\.com\/api\/(?:topics\/show\.json\?id=|replies\/show\.json\?topic_id=)|hn\.algolia\.com\/api\/v1\/items\/)\d+$/.test(url);
     const enabled = publicDetail && options.useCache !== false && ttl > 0 && (ready ??= prepareCache(dir));
     const file = enabled && cachePathFor('discussion:' + url, dir);
-    const cached = file && readCache(file, ttl);
+    const cached = file && readCache(file, ttl, options.refresh);
     if (cached && cached.url === url && cached.detail != null) return cached.detail;
     const res = await safeFetch(url, { timeoutMs: options.timeoutMs, allowPrivate: options.allowPrivate });
     if (!res.ok) throw new Error(label + ' HTTP ' + res.status);
@@ -513,7 +353,7 @@ function parseCliArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--') && !['no-cache', 'allow-private', 'json', 'help'].includes(key)) {
+        if (next !== undefined && !next.startsWith('--') && !['refresh', 'no-cache', 'allow-private', 'json', 'help'].includes(key)) {
           flags[key] = next;
           i++;
         } else {
@@ -562,6 +402,9 @@ async function main() {
 
   const cacheOptions = {
     cacheDir: typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : defaultCacheDir(),
+    refresh: Boolean(flags.refresh),
+    maxBytes: Number(flags['max-bytes'] || 8388608),
+    retries: Number(flags.retries ?? 1),
     useCache: !flags['no-cache'],
   };
   const cmd = positional[0];
@@ -653,7 +496,7 @@ async function main() {
     }
   } catch (err) {
     process.stderr.write(`fetch-clean error: ${err.message}\n`);
-    process.exit(err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1);
+    process.exit(err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1);
   }
 }
 

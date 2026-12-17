@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { validateFetchUrl, safeFetch, fetchCleanPage } from './fetch-clean.mjs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+
+test('policy applies before fetching and on redirects', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.redirect('https://linux.do/t/1');
+  });
+  for (const host of ['wearesellers.com', 'a.wearesellers.com.', 'linux.do', 'www.reddit.com/a%2Ejson/']) {
+    assert.throws(() => validateFetchUrl('https://' + host), { code: 'SITE_POLICY' });
+  }
+  await assert.rejects(safeFetch('https://example.org'), { code: 'SITE_POLICY' });
+  assert.equal(calls, 1);
+});
+
+test('timeout includes stalled body after headers', async t => {
+  const server = http.createServer((req,res) => res.write('start'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {server.closeAllConnections(); server.close();});
+  await assert.rejects(safeFetch('http://127.0.0.1:' + server.address().port,
+    { timeoutMs: 100, allowPrivate: true }), /timeout|abort/i);
+});
+
+test('binary and streamed size limits, GBK, no retry on throttling', async t => {
+  const url = 'https://example.org';
+  const samples = [new Response('abc'),new Response('',{headers:{'content-type':'image/jpeg'}}),
+    new Response(Uint8Array.from([0xd6,0xd0]), {headers:{'content-type':'text/html;charset=gbk'}}),
+    new Response('',{status:429})];
+  t.mock.method(globalThis, 'fetch', async () => samples.shift());
+  await assert.rejects(safeFetch(url,{maxBytes:2}),/limit/);
+  await assert.rejects(safeFetch(url),/binary/);
+  assert.equal((await safeFetch(url)).body,'中');
+  assert.equal((await safeFetch(url)).status,429);
+});
+
+test('refresh replaces public entry and invalidates newly private entry', async t => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(),'refresh-'));
+  t.after(()=>fs.rm(cacheDir,{recursive:true,force:true}));
+  let count = 0;
+  t.mock.method(globalThis,'fetch',async ()=>new Response(String(++count), {
+    headers:count===3?{'Cache-Control':'private'}:{}
+  }));
+  const read = refresh => fetchCleanPage('https://example.org',{cacheDir,refresh});
+  assert.equal((await read()).text,'1');
+  assert.equal((await read(true)).text,'2');
+  assert.equal((await read()).text,'2');
+  assert.equal((await read(true)).cacheFile,null);
+  assert.equal((await read()).text,'4');
+});
