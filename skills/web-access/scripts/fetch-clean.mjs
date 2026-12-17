@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 跨平台轻量静态网页抓取（带正文清洗、会话缓存、关键词过滤）及 V2EX / HN 公开 API 直取
-// 依赖：Node.js 22+ 标准库，零外部依赖；自动阻断小红书与私有/内网地址。
+// 依赖：Node.js 22+ 内置 HTML 解析器，无需另装依赖；自动阻断小红书与私有/内网地址。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,15 +12,12 @@ import { DEFAULT_TIMEOUT_MS, safeFetch } from './lib/http-client.mjs';
 export { safeFetch };
 import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, DEFAULT_CACHE_TTL_MS } from './lib/cache.mjs';
 const DEFAULT_MAX_CHARS = 8000;
-import { decodeHtmlEntities, extractDocument, pageIssue } from './lib/extract.mjs';
+import { extractDocument, pageIssue } from './lib/extract.mjs';
 export { decodeHtmlEntities, extractCleanText, extractDocument } from './lib/extract.mjs';
 import { selectPage } from './lib/select.mjs';
 export { filterLinesWithContext } from './lib/select.mjs';
 export async function fetchCleanPage(rawUrl, options = {}) {
   const {
-    maxChars = DEFAULT_MAX_CHARS,
-    match = null,
-    context = 1,
     cacheDir = defaultCacheDir(),
     useCache = true,
     cacheTtlMs = DEFAULT_CACHE_TTL_MS,
@@ -52,183 +49,9 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   return { ...result, fromCache, cacheFile: cached ? cacheFile : null };
 }
 
-function cleanSnippet(raw, maxLen = 240) {
-  return decodeHtmlEntities(String(raw || '').replace(/<[^>]+>/g, ' '))
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
-}
-
-// Cache normalized public detail fields only. Search terms and result lists stay in memory.
-const DISCUSSION_TTL_MS = 30 * 60 * 1000;
-function discussionCache(options) {
-  const dir = options.cacheDir ?? defaultCacheDir();
-  const ttl = Math.min(options.cacheTtlMs ?? DISCUSSION_TTL_MS, DISCUSSION_TTL_MS);
-  let ready;
-  return async (url, label, project) => {
-    const publicDetail = /^https:\/\/(?:www\.v2ex\.com\/api\/(?:topics\/show\.json\?id=|replies\/show\.json\?topic_id=)|hn\.algolia\.com\/api\/v1\/items\/)\d+$/.test(url);
-    const enabled = publicDetail && options.useCache !== false && ttl > 0 && (ready ??= prepareCache(dir));
-    const file = enabled && cachePathFor('discussion:' + url, dir);
-    const cached = file && readCache(file, ttl, options.refresh);
-    if (cached && cached.url === url && cached.detail != null) return cached.detail;
-    const res = await safeFetch(url, { timeoutMs: options.timeoutMs, allowPrivate: options.allowPrivate });
-    if (!res.ok) throw new Error(label + ' HTTP ' + res.status);
-    const detail = project(JSON.parse(res.body));
-    if (file && res.cacheable && res.url === url && detail != null) {
-      writeCache(file, { url, detail }, Math.min(ttl, res.maxAgeMs));
-    }
-    return detail;
-  };
-}
-
-export async function searchV2ex(query, options = {}) {
-  const {
-    limit = 10,
-    since = '',
-    minReplies = 0,
-    repliesPerTopic = 0,
-    sort = 'sumup',
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    allowPrivate = false,
-    sov2exBase = 'https://www.sov2ex.com',
-    v2exBase = 'https://www.v2ex.com',
-  } = options;
-
-  const size = Math.min(50, Math.max(limit * 3, 20));
-  const params = new URLSearchParams({ q: query, size: String(size), sort, order: '0' });
-  if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) {
-    const ts = Math.floor(Date.parse(`${since}T00:00:00Z`) / 1000);
-    if (Number.isFinite(ts)) params.set('gte', String(ts));
-  }
-  const searchRes = await safeFetch(`${sov2exBase}/api/search?${params.toString()}`, {
-    timeoutMs,
-    allowPrivate,
-  });
-  if (!searchRes.ok) throw new Error(`sov2ex HTTP ${searchRes.status}`);
-  const data = JSON.parse(searchRes.body);
-  const seen = new Set();
-  const topics = [];
-  for (const hit of data.hits || []) {
-    const s = hit._source || {};
-    if (!s.id || seen.has(s.id)) continue;
-    if ((s.replies || 0) < minReplies) continue;
-    seen.add(s.id);
-    topics.push({
-      id: s.id,
-      title: s.title || '',
-      created: (s.created || '').slice(0, 10),
-      replies: s.replies || 0,
-      member: s.member || '',
-      url: `https://www.v2ex.com/t/${s.id}`,
-      content: cleanSnippet(s.content, 240),
-      replyList: [],
-    });
-    if (topics.length >= limit) break;
-  }
-
-  if (repliesPerTopic > 0) {
-    const readDetail = discussionCache(options);
-    for (const topic of topics) {
-      try {
-        const detail = await fetchV2exTopic(topic.id, {
-          readDetail,
-          replies: repliesPerTopic,
-          timeoutMs,
-          allowPrivate,
-          v2exBase,
-        });
-        topic.replies = detail.replies;
-        topic.content = detail.content || topic.content;
-        topic.replyList = detail.replyList;
-      } catch (err) {
-        topic.error = err.message;
-      }
-    }
-  }
-  return { total: data.total || topics.length, topics };
-}
-
-export async function fetchV2exTopic(topicId, options = {}) {
-  const {
-    replies = 20,
-    readDetail = discussionCache(options),
-    v2exBase = 'https://www.v2ex.com',
-  } = options;
-
-  const id = String(topicId).replace(/\D+/g, '');
-  if (!id) throw new Error(`Invalid V2EX topic id: ${topicId}`);
-
-  const [t, allReplies] = await Promise.all([
-    readDetail(`${v2exBase}/api/topics/show.json?id=${id}`, 'V2EX topic', data => {
-      const topic = Array.isArray(data) ? data[0] : data;
-      if (!topic?.title) throw new Error('Missing V2EX topic');
-      return { title: topic.title, created: topic.created, replies: topic.replies,
-        member: topic.member?.username || '', content: cleanSnippet(topic.content, 300) };
-    }),
-    readDetail(`${v2exBase}/api/replies/show.json?topic_id=${id}`, 'V2EX replies', data => {
-      if (!Array.isArray(data)) throw new Error('Invalid V2EX replies');
-      return data.map((r, i) => ({
-        floor: i + 1, member: r.member?.username || '', content: cleanSnippet(r.content, 240),
-      }));
-    }),
-  ]);
-  const replyList = allReplies.slice(0, replies);
-  return {
-    id: Number(id),
-    title: t.title || '',
-    created: t.created ? new Date(t.created * 1000).toISOString().slice(0, 10) : '',
-    replies: t.replies ?? replyList.length,
-    member: t.member,
-    url: `https://www.v2ex.com/t/${id}`,
-    content: t.content,
-    replyList,
-  };
-}
-
-export async function searchHackerNews(query, options = {}) {
-  const {
-    limit = 6,
-    comments = 6,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    allowPrivate = false,
-    hnBase = 'https://hn.algolia.com',
-  } = options;
-
-  const params = new URLSearchParams({ query, hitsPerPage: String(limit) });
-  const res = await safeFetch(`${hnBase}/api/v1/search?${params.toString()}`, {
-    timeoutMs,
-    allowPrivate,
-  });
-  if (!res.ok) throw new Error(`HN Algolia HTTP ${res.status}`);
-  const data = JSON.parse(res.body);
-  const items = [];
-  const readDetail = discussionCache(options);
-  for (const h of (data.hits || []).slice(0, limit)) {
-    const oid = h.objectID;
-    const item = {
-      id: oid,
-      title: h.title || h.story_title || '(untitled)',
-      points: h.points ?? 0,
-      numComments: h.num_comments ?? 0,
-      created: (h.created_at || '').slice(0, 10),
-      url: `https://news.ycombinator.com/item?id=${oid}`,
-      externalUrl: h.url || '',
-      comments: [],
-    };
-    if (comments > 0 && oid && item.numComments > 0) {
-      try {
-        const rows = await readDetail(`${hnBase}/api/v1/items/${oid}`, 'HN item', detail =>
-          (detail.children || []).filter(c => c && c.text)
-            .map(c => ({ author: c.author || '', text: cleanSnippet(c.text, 260) })));
-        item.comments = rows.slice(0, comments);
-      } catch {
-        // 评论拉取失败保留主帖信息
-      }
-    }
-    items.push(item);
-  }
-  return items;
-}
+import { searchV2ex,fetchV2exTopic } from './adapters/v2ex.mjs';
+import { searchHackerNews,fetchHnItem } from './adapters/hacker-news.mjs';
+export { searchV2ex,fetchV2exTopic,searchHackerNews,fetchHnItem };
 
 function parseCliArgs(argv) {
   const positional = [];
@@ -242,7 +65,7 @@ function parseCliArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--') && !['whole','tables','outline','full','refresh', 'no-cache', 'allow-private', 'json', 'help'].includes(key)) {
+        if (next !== undefined && !next.startsWith('--') && !['verify-counts','whole','tables','outline','full','refresh', 'no-cache', 'allow-private', 'json', 'help'].includes(key)) {
           flags[key] = next;
           i++;
         } else {
@@ -256,16 +79,18 @@ function parseCliArgs(argv) {
   return { positional, flags };
 }
 
+function marker(r) {return r.truncated ? ' [truncated, original chars='+r.originalChars+']' : '';}
+function coverage(r) {return [r.status, 'retrieved='+ (r.retrieved??0), 'returned='+ (r.returned??0),r.error].filter(Boolean).join(' | ');}
 function formatV2exTopicText(t) {
   const lines = [
     `=== [${t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`,
     `URL: ${t.url}`,
   ];
-  if (t.content) lines.push(`OP(${t.member}): ${t.content}`);
+  if (t.content) lines.push(`OP(${t.member}): ${t.content}${marker(t)}`);
   for (const r of t.replyList || []) {
-    lines.push(`  #${r.floor} ${r.member}: ${r.content}`);
+    lines.push(`  #${r.floor} ${r.member} id=${r.id??"-"}: ${r.content}${marker(r)}`);
   }
-  if (t.error) lines.push(`  [replies error: ${t.error}]`);
+  lines.push(coverage(t));
   return lines.join('\n');
 }
 
@@ -292,6 +117,8 @@ async function main() {
   const cacheOptions = {
     cacheDir: typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : defaultCacheDir(),
     refresh: Boolean(flags.refresh),
+    verifyCounts:Boolean(flags['verify-counts']), mode:flags.mode, full:Boolean(flags.full),
+    keyword:flags.keyword,replyId:flags['reply-id'],
     maxBytes: Number(flags['max-bytes'] || 8388608),
     retries: Number(flags.retries ?? 1),
     useCache: !flags['no-cache'],
@@ -301,6 +128,10 @@ async function main() {
   const timeoutMs = flags.timeout ? Number(flags.timeout) : DEFAULT_TIMEOUT_MS;
 
   try {
+    for (const key of ['limit','comments','replies','min-replies']) {
+      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > (key==='limit'?50:100000)))
+        throw Error('Invalid --'+key);
+    }
     if (cmd === 'v2ex') {
       const query = positional.slice(1).join(' ').trim();
       if (!query) throw new Error('Missing query for v2ex');
@@ -340,24 +171,26 @@ async function main() {
       return;
     }
 
-    if (cmd === 'hn') {
+    if (cmd === 'hn' || cmd==='hn-item') {
       const query = positional.slice(1).join(' ').trim();
       if (!query) throw new Error('Missing query for hn');
-      const items = await searchHackerNews(query, {
+      const opts = {
         limit: flags.limit ? Number(flags.limit) : 5,
         comments: flags.comments ? Number(flags.comments) : 6,
         ...cacheOptions,
         timeoutMs,
         allowPrivate,
-      });
+      };
+      const items = cmd==='hn-item' ? [await fetchHnItem(query,opts)] : await searchHackerNews(query,opts);
       if (flags.json) {
         process.stdout.write(JSON.stringify(items, null, 2) + '\n');
       } else {
         for (const it of items) {
           process.stdout.write(`=== [${it.created}] (${it.points}pt / ${it.numComments}c) ${it.title} ===\n`);
           process.stdout.write(`URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}\n`);
+          process.stdout.write(coverage(it)+'\n');
           for (const c of it.comments) {
-            process.stdout.write(`  - [${c.author}]: ${c.text}\n`);
+            process.stdout.write(`  - [${c.author}] id=${c.id??"-"} depth=${c.depth}: ${c.text}${marker(c)}\n`);
           }
           process.stdout.write('\n');
         }
