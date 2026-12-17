@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import ip_check  # noqa: E402
@@ -259,6 +260,42 @@ class TestIpCheck(unittest.TestCase):
                 )
         finally:
             ip_check.fetch_patent_media = orig_fetch
+
+    def test_reverse_lookup_preserves_design_images_and_trademark_status(self):
+        owner = "Example Industrial Design Company Limited"
+        design = {
+            "publication_number": "USD1019011S1",
+            "patent_url": "https://patents.google.com/patent/USD1019011S1/en",
+            "assignee": owner,
+        }
+        utility = {"publication_number": "US12345678B2", "patent_url": design["patent_url"]}
+        patents = {"ok": True, "items": [utility, design], "total": 2}
+        media = {"thumbnail_url": "https://example.org/s.png", "image_url": "https://example.org/l.png"}
+        with patch.object(ip_check, "fetch_patent_media", return_value=media) as fetch:
+            ip_check.enrich_mixed_patent_images(patents, -1)
+            fetch.assert_called_once()
+        self.assertNotIn("thumbnail_url", utility)
+        report = {
+            "assignee_patents": patents,
+            "trademarks": [{"ok": True, "term": "Example", "total": 1,
+                            "items": [{"status": "NOTICE OF ALLOWANCE - ISSUED"}]}],
+        }
+        markdown = ip_check.format_markdown_report(report)
+        self.assertIn("| `USD1019011S1` | [![USD1019011S1](https://example.org/s.png)](https://example.org/l.png)", markdown)
+        self.assertIn(owner, markdown)
+        self.assertIn("NOTICE OF ALLOWANCE - ISSUED", markdown)
+        report["meta"] = {"preview_images": 0}
+        self.assertNotIn("[![", ip_check.format_markdown_report(report))
+
+    def test_design_table_without_any_images_keeps_pdf_and_missing_notice(self):
+        results = {"ok": True, "items": [
+            {"publication_number": "USD1019011S1"},
+            {"publication_number": "CN123456789S"},
+        ]}
+        markdown = ip_check.format_markdown_report({"design_patents": results})
+        self.assertIn("| `USD1019011S1` | [官方PDF看图](" + ip_check.uspto_public_pdf_url("USD1019011S1") + ")", markdown)
+        self.assertIn("| `CN123456789S` | 待核图 |", markdown)
+        self.assertIn("国知局", markdown)
 
     def test_format_markdown_report_handles_empty_gracefully(self):
         sample = {

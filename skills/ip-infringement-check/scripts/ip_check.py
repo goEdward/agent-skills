@@ -1740,6 +1740,19 @@ def compute_overall_risk(scan_result: Dict[str, Any]) -> Tuple[str, int, str]:
     return tier, score, "；".join(reasons) if reasons else "未检出明显公开冲突（仍须人工图搜）"
 
 
+def is_design_patent(item: Dict[str, Any]) -> bool:
+    number = normalize_patent_number(item.get("publication_number") or "")
+    return bool(re.fullmatch(r"USD\d+S1?|CN\d+S", number))
+
+
+def enrich_mixed_patent_images(result: Dict[str, Any], preview_images: int) -> None:
+    """Keep utility grants out of the image budget for mixed searches."""
+    if preview_images and result and result.get("ok"):
+        designs = [item for item in result.get("items") or [] if is_design_patent(item)]
+        if designs:
+            enrich_patent_images({"ok": True, "items": designs}, max_previews=preview_images)
+
+
 def format_patents_markdown(
     pat_res: Dict[str, Any],
     heading: str,
@@ -1760,13 +1773,14 @@ def format_patents_markdown(
         )
     elif as_table:
         show_img_col = preview_images != 0 and any(
-            (it.get("thumbnail_url") or it.get("image_url")) for it in pat_res["items"]
+            is_design_patent(it) or it.get("thumbnail_url") or it.get("image_url")
+            for it in pat_res["items"]
         )
         if show_img_col:
-            lines.append("| 专利号 | 外观图（点图放大） | 标题 | 持有人 | 申请/授权日 | 链接 |")
+            lines.append("| 专利号 | 外观图（点图放大） | 标题 | 持有人 | 申请日 / 授权或公开日 | 链接 |")
             lines.append("| :--- | :---: | :--- | :--- | :--- | :--- |")
         else:
-            lines.append("| 专利号 | 标题 | 持有人 | 申请/授权日 | 链接 |")
+            lines.append("| 专利号 | 标题 | 持有人 | 申请日 / 授权或公开日 | 链接 |")
             lines.append("| :--- | :--- | :--- | :--- | :--- |")
         shown_previews = 0
         for it in pat_res["items"]:
@@ -1780,17 +1794,20 @@ def format_patents_markdown(
             if it.get("pdf_url"):
                 link_parts.append(f"[PDF]({it['pdf_url']})")
             pub = it.get("publication_number", "")
-            title = str(it.get("title") or "")[:50]
-            asg = str(it.get("assignee") or "-")[:32]
+            title = str(it.get("title") or "")[:50].replace("|", r"\|")
+            asg = str(it.get("assignee") or "待核实").replace("|", r"\|")
             if show_img_col:
                 thumb_u = it.get("thumbnail_url") or it.get("image_url") or ""
-                zoom_u = it.get("image_url") or it.get("patent_url") or thumb_u
+                pdf = uspto_public_pdf_url(pub) or it.get("pdf_url")
+                zoom_u = it.get("image_url") or pdf or it.get("patent_url") or thumb_u
                 allow_more = preview_images < 0 or shown_previews < preview_images
                 if thumb_u and allow_more:
                     img_cell = f"[![{pub}]({thumb_u})]({zoom_u})"
                     shown_previews += 1
+                elif is_design_patent(it) or thumb_u:
+                    img_cell = f"[官方PDF看图]({pdf})" if pdf else "待核图"
                 elif it.get("pdf_url"):
-                    img_cell = f"[官方PDF看图]({it['pdf_url']})"
+                    img_cell = f"[PDF]({it['pdf_url']})"
                 else:
                     img_cell = "-"
                 lines.append(
@@ -1822,7 +1839,7 @@ def format_patents_markdown(
                 shown_previews += 1
     has_cn_design_without_img = any(
         re.match(r"^CN\d+S$", str(it.get("publication_number") or "").upper())
-        and not it.get("thumbnail_url")
+        and not (it.get("thumbnail_url") or it.get("image_url"))
         for it in (pat_res.get("items") or [])
     )
     if has_cn_design_without_img:
@@ -1875,12 +1892,13 @@ def format_trademarks_markdown(
             else:
                 top = items[0]
                 cls = ",".join(top.get("classes") or []) or "-"
-                own = ", ".join(top.get("owners") or [])[:36] or "-"
+                own = ", ".join(top.get("owners") or []) or "待核实"
+                status = top.get("status") or "状态待核实"
                 sn = top.get("serial_number", "")
                 tsdr = f"[TSDR]({top['tsdr_url']})" if top.get("tsdr_url") else ""
                 exact_label = f"**{total}**（精确 {exact_cnt}）" if exact_cnt else f"{total}（多为复合词）"
                 lines.append(
-                    f"| `{term}` | {exact_label} | `{top.get('wordmark') or term}`（Class {cls} · {own} · SN {sn} {tsdr}） |"
+                    f"| `{term}` | {exact_label} | `{top.get('wordmark') or term}`（Class {cls} · {own} · {status} · SN {sn} {tsdr}） |"
                 )
     if owner_tms and owner_tms.get("ok") and owner_tms.get("items"):
         lines.append("")
@@ -1948,6 +1966,7 @@ def format_markdown_report(result: Dict[str, Any]) -> str:
             lines.append(f"- **风险提示**：{n}")
         lines.append("")
 
+    preview_images = int(meta.get("preview_images", -1) if meta.get("preview_images") is not None else -1)
     # 1. Design Patents
     dp = result.get("design_patents")
     if dp:
@@ -1957,7 +1976,7 @@ def format_markdown_report(result: Dict[str, Any]) -> str:
                 heading="1. 外观设计专利",
                 as_table=True,
                 empty_note="未检出直接匹配的公开外观专利（注意：动物/玩偶/摆件等造型类外观专利标题常仅写 Coaster/Toy 等抽象词，文本 0 命中绝不等于无专利，请务必结合图搜与审查盲区复核）。",
-                preview_images=int(meta.get("preview_images", -1) if meta.get("preview_images") is not None else -1),
+                preview_images=preview_images,
             )
         )
 
@@ -1968,7 +1987,8 @@ def format_markdown_report(result: Dict[str, Any]) -> str:
             format_patents_markdown(
                 ap,
                 heading="2. 竞品/持有人名下专利反查",
-                as_table=False,
+                as_table=True,
+                preview_images=preview_images,
                 empty_note="该持有人名下未检出匹配专利（建议换公司主体名/法定代表人拼音复查）。",
             )
         )
@@ -2216,6 +2236,8 @@ def run_single_scan(
         design_patents = fut_design.result()
         utility_patents = fut_utility.result() if fut_utility else None
         assignee_patents = fut_assignee.result() if fut_assignee else None
+        if assignee_patents:
+            enrich_mixed_patent_images(assignee_patents, preview_images)
         owner_trademarks = fut_owner_tm.result() if fut_owner_tm else None
         copyrights = fut_cr.result()
         suspected_ip_copyrights = fut_ip_cr.result() if fut_ip_cr else None
@@ -2572,6 +2594,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         preview_n = getattr(args, "preview_images", -1)
         if args.patent_type == "DESIGN" and preview_n != 0:
             enrich_patent_images(out, max_previews=preview_n)
+        elif args.patent_type == "ALL":
+            enrich_mixed_patent_images(out, preview_n)
         if args.format == "markdown":
             title_lbl = f"专利检索：`{args.query or args.assignee}`（{args.country} · {args.patent_type}）"
             print(
@@ -2580,7 +2604,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         out,
                         heading=title_lbl,
                         as_table=True,
-                        preview_images=preview_n if args.patent_type == "DESIGN" else 0,
+                        preview_images=preview_n if args.patent_type != "PATENT" else 0,
                     )
                 )
             )
