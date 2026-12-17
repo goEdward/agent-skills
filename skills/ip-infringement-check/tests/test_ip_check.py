@@ -282,6 +282,10 @@ class TestIpCheck(unittest.TestCase):
         }
         markdown = ip_check.format_markdown_report(report)
         self.assertIn("| `USD1019011S1` | [![USD1019011S1](https://example.org/s.png)](https://example.org/l.png)", markdown)
+        pdf = ip_check.uspto_public_pdf_url("USD1019011S1")
+        self.assertEqual(markdown.count(pdf), 1)
+        design.pop("pdf_url", None)
+        self.assertIn(f"[官方PDF看图]({pdf})", ip_check.format_markdown_report(report))
         self.assertIn(owner, markdown)
         self.assertIn("NOTICE OF ALLOWANCE - ISSUED", markdown)
         report["meta"] = {"preview_images": 0}

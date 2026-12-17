@@ -1803,6 +1803,8 @@ def format_patents_markdown(
                 allow_more = preview_images < 0 or shown_previews < preview_images
                 if thumb_u and allow_more:
                     img_cell = f"[![{pub}]({thumb_u})]({zoom_u})"
+                    if pdf and pdf != it.get("pdf_url"):
+                        link_parts.append(f"[官方PDF看图]({pdf})")
                     shown_previews += 1
                 elif is_design_patent(it) or thumb_u:
                     img_cell = f"[官方PDF看图]({pdf})" if pdf else "待核图"
