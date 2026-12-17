@@ -25,7 +25,11 @@
 ~/.config/agent-secrets/bookmarks-to-notion/config.json
 ```
 
-在已有配置中追加或合并 `pricing`。各站点的两条线路分别填 `cnyPerKg` 和 `label`，用 `targetNetMarginPercent` 设置缺采购成本时的目标净利率百分数。将 `enabled` 设为 `true` 后，链接入库默认启动测算。单次明确要求「这次不算利润」可跳过，也可在关闭默认测算时单次指定测算。真实费率只存本机。
+在已有配置中追加或合并 `pricing` 与 `workflow`。各站点的两条线路分别填 `cnyPerKg` 和 `label`，用 `targetNetMarginPercent` 设置缺采购成本时的目标净利率百分数。将 `enabled` 设为 `true` 后，链接入库默认启动测算。单次明确要求「这次不算利润」可跳过，也可在关闭默认测算时单次指定测算。真实费率只存本机。
+
+可选免打扰策略（默认保守，按需在本地 `config.json` 开启）：
+- `workflow.autoConfirm`: 默认 `"always_ask"`（每次写入前展示确认表）；设为 `"safe"` 时，在查重无缺口、明确新建无歧义、不改写旧卡且无极端价差的高置信度场景下自动直写，仅遇异常红线暂停确认。
+- `pricing.fallbackToItemSpecs`: 默认 `"ask"`；设为 `"conservative"` 时，竞品页均缺 `Package` 字段但有 `Item` 尺寸/重量时，自动选同组偏重/完整的一组做保守试算并醒目标注假设，拿样实测后再复核。
 
 ## 脚本命令行用法
 

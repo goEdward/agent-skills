@@ -9,8 +9,12 @@
     "defaultStatus": "新品-待确认",
     "seasonalStatus": "新品-季节性"
   },
+  "workflow": {
+    "autoConfirm": "always_ask"
+  },
   "pricing": {
     "enabled": false,
+    "fallbackToItemSpecs": "ask",
     "targetNetMarginPercent": null,
     "markets": {
       "US": {
