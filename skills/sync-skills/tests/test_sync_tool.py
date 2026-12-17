@@ -364,6 +364,65 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         )
         return bare, repo, branch
 
+    def test_version_only_manifest_uses_targeted_plan_local_and_ci(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            manifest = repo / "skills/web-access/skill.manifest.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"version":"1","agents":["codex"]}', encoding="utf-8")
+            self.assertTrue(SYNC.test_plan(repo)[0])
+            SYNC.run_git(repo, ["add", "-A"], check=True)
+            SYNC.run_git(repo, ["commit", "-m", "base"], check=True)
+            SYNC.run_git(repo, ["push"], check=True)
+            base = SYNC.run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+            manifest.write_text('{"agents":["codex"], "version":"2"}', encoding="utf-8")
+            plan = SYNC.test_plan(repo)
+            self.assertEqual(plan[:2], (False, ["web-access"]))
+            SYNC.run_git(repo, ["commit", "-am", "version"], check=True)
+            self.assertEqual(plan, SYNC.test_plan(repo, base))
+            manifest.write_text('{"version":"3","agents":[]}', encoding="utf-8")
+            self.assertTrue(SYNC.test_plan(repo)[0])
+
+    def test_local_gate_rechecks_privacy_and_invalidates_on_change(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"CI": ""}):
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            doc = repo / "README.md"
+            doc.write_text("update", encoding="utf-8")
+            with mock.patch.object(SYNC, "run_skill_tests", wraps=SYNC.run_skill_tests) as tests, \
+                    mock.patch.object(SYNC, "run_audit", wraps=SYNC.run_audit) as audits:
+                (repo / "skills").mkdir()
+                self.assertEqual(SYNC.cmd_audit(repo, {}, False, True, False), 0)
+                self.assertEqual(SYNC.cmd_commit_push(repo, {}, "update", False, False), 0)
+                self.assertEqual(tests.call_count, 1)
+                self.assertEqual(audits.call_count, 2)
+                self.assertEqual(SYNC.cmd_audit(repo, {}, False, True, False), 0)
+                doc.write_text("changed again", encoding="utf-8")
+                self.assertEqual(SYNC.cmd_commit_push(repo, {}, "update", True, False), 0)
+                self.assertEqual(tests.call_count, 3)
+            snapshot = SYNC.gate_snapshot(repo)
+            self.assertTrue(snapshot)
+            SYNC.record_gate(repo, snapshot)
+            with mock.patch.object(SYNC.time, "time", return_value=SYNC.time.time()+601):
+                self.assertFalse(SYNC.consume_gate(repo, snapshot))
+            SYNC.record_gate(repo, snapshot)
+            (repo / "new-file").touch()
+            self.assertFalse(SYNC.consume_gate(repo, SYNC.gate_snapshot(repo)))
+
+    def test_ci_observer_preserves_failure_and_notifies_only_on_problem(self):
+        spec = importlib.util.spec_from_file_location("ci_monitor", SCRIPT_PATH.with_name("ci_monitor.py"))
+        monitor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(monitor)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            for result in ("failure", "success"):
+                states = [{"status":"queued"}, {"status":"completed", "conclusion":result}]
+                with mock.patch.object(monitor, "query", side_effect=states), \
+                        mock.patch.object(monitor.time, "sleep"), \
+                        mock.patch.object(monitor, "notify", return_value=True) as notify:
+                    monitor.monitor("gh", "a/b", "a"*40, path)
+                    self.assertEqual(notify.call_count, int(result == "failure"))
+                    self.assertEqual(json.loads(path.read_text())["conclusion"], result)
+
     def test_plan_and_preflight(self):
         with tempfile.TemporaryDirectory() as tmp:
             bare, repo, branch = self._init_git_repo_with_origin(Path(tmp).resolve())

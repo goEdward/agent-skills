@@ -55,3 +55,13 @@ python3 skills/sync-skills/scripts/sync_tool.py audit --all
 # 拉取远端更新并刷新本机挂载与全局规则
 python3 skills/sync-skills/scripts/sync_tool.py pull --refresh-setup
 ```
+
+<a id="ci-monitor"></a>
+## 推送与 CI 监控
+
+“推送技能更新”默认在确认上游提交后返回。“推送并等双端通过”使用 `commit-push --wait-ci`。“把普通应用上传 GitHub”不触发本技能。
+
+- `audit --with-tests` 对本地工作区、暂存区、HEAD、上游及运行环境生成摘要。通过后在当前 Git 元数据目录写入一次性测试记录，10 分钟有效。CI、独立工作树、指纹不可用或代码变更时重新测试。隐私检查每次执行。测试组最多四组并发，同一技能内按原顺序运行。JSON 的 groupSeconds 在每组最后一项。
+- 普通技能的清单仅改版本号时运行相关测试。新增、删除、无法解析或其他字段变化时全量测试。共享安装器、规则和同步工具变更仍触发全量测试。
+- 默认对 GitHub 的 ci.yml 推送事件启动独立 Python 进程，使用 gh 每 30 秒按完整提交号查看一次，最多两小时。完成、连续四次查询错误或超时即退出。失败或无法确认时尝试本机桌面通知，不发送外部消息。通知需要系统允许，关闭设备或客户端清理子进程可能中断监控。
+- 监控状态写入当前 Git 元数据目录的 `sync-ci-<完整SHA>.json`，包含更新时间、状态及可用的运行链接。长时间未更新可用 `gh run list --commit <完整SHA>` 复核。GitHub 排队和执行时间独立于本地推送耗时。

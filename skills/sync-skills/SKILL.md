@@ -61,7 +61,7 @@ python3 <skill-dir>/scripts/sync_tool.py audit --with-tests
 - 所有 `SKILL.md` frontmatter（`name` 匹配目录名、`description` 非空）及 `skill.manifest.json` 完整性（含 `repository` URL、模板存在性、`localSecretsTarget` 必须位于仓库外）；
 - 禁止提交的文件模式（`.env`、私钥、本地临时文件等）；
 - 高危密钥/Token、本机绝对路径、个人邮箱、非占位真实 Amazon ASIN、本地自定义敏感词及换行符；
-- 本地与 Actions 按 Git 差异选测。根 README 仅审计，入口检查元数据、引用与挂载，脚本触发所属技能测试。Listing 追加合成案例，共享安装、规则、清单、同步工具和未知基线走全量。可手动触发 Actions 全测。
+- 本地与 Actions 按 Git 差异选测。根 README 仅审计，入口检查元数据、引用与挂载，脚本触发所属技能测试。Listing 追加合成案例，普通技能清单仅改版本时选测对应技能和入口。共享安装、规则、清单结构、同步工具和未知基线走全量。可手动触发 Actions 全测。
 
 **若任一项阻断失败（exit code != 0）**：立即停止，列出具体文件与行号协助修复并重跑，直到全部通过。
 
@@ -74,7 +74,7 @@ python3 <skill-dir>/scripts/sync_tool.py audit --with-tests
    - 若 `audit` 输出了 `[cross-agent-sync]`、`[cross-agent-leak]` 或 `[cross-os]` 告警，必须逐条核实并补齐另一端修复后再进入下一步。
 
 ### Step 4：向用户汇报并请求推送确认
-清晰列出：目标 GitHub 仓库与分支、变更文件清单、建议的 Commit Message、以及规则体检 + 隐私安检 + 测试门禁结果，**等待用户明确同意**。
+汇报目标仓库、分支、变更范围和审计结果。用户已明确授权本次推送且范围一致时直接继续。尚未授权或范围扩大时先确认。
 
 ### Step 5：先拉取合并，再提交推送
 获得确认后执行：
@@ -82,20 +82,16 @@ python3 <skill-dir>/scripts/sync_tool.py audit --with-tests
 ```bash
 python3 <skill-dir>/scripts/sync_tool.py commit-push -m "<commit-message>"
 ```
-- 脚本内置安检 + 测试门禁 + `preflight` + `push`，遇 TLS/HTTP2 抖动会自动回退 `HTTP/1.1` 重试；
+- 脚本重新执行隐私检查，核对测试指纹，然后执行 preflight 和推送。相同快照 10 分钟内可复用一次本地通过记录，缺失或变化自动重测。禁止为了提速传 --skip-tests。
 - 若上游有新提交或出现分叉，严禁 `--force`，停止并协助合并；
 - 如涉及新增/删除 Skill、规则变更或 `agents/<agent>/SKILL.md` 变更，运行 `python3 <repo>/setup.py --maintainer` 刷新本机挂载。
 
-### Step 6：云端双系统 CI 验绿闭环（含技能入口改动）
-推送成功后运行：
+### Step 6 云端双系统检查
 
-```bash
-python3 <skill-dir>/scripts/sync_tool.py watch-ci
-```
-- **仅改根 README**：脚本自动跳过等待（无需浪费 40 秒），可直接汇报完成。
-- **未安装 `gh` CLI**：脚本自动降级输出 GitHub Actions 网页链接，提示用户自行查看。
-- **macOS 与 Windows 双绿**：直接向用户汇报双系统 CI 全部通过并收工。
-- **任一系统红灯**：脚本会自动拉取 `--log-failed` 报错堆栈。请分析根因、按四端一致原则（macOS + Windows × Antigravity + Codex）修复并通过本地测试，**向用户说明修复内容并征得同意后再推**；最多连续闭环修复 **2 轮**，若 2 轮后仍未通过则停止并向用户汇报未解阻塞，严禁死循环。
+- 默认推送成功并确认上游提交后立即汇报 SHA、链接和监控启动状态。commit-push 已自动在后台跟踪本次提交，避免再启动前台等待。只改根 README 自动跳过。监控启动不代表测试通过。
+- 用户明确要求“推送并等双端通过”时在 commit-push 加 `--wait-ci`。稍后单独查进度用 `gh run list --commit <完整SHA>`，需要等待用 `watch-ci --commit <完整SHA> --force`。前台超时后先检查排队状态，按用户要求继续监控。
+- 本机缺少 gh 或后台启动失败时提供 Actions 链接并说明缺口。失败、监控超时或连续查询错误会尝试本机通知，受设备在线状态、后台进程和系统通知权限影响。详情见 [README](README.md#ci-monitor)。
+- 确认失败后读取失败日志，修复并本地复测。向用户说明修复内容并征得同意后再推，最多连续闭环修复 2 轮。
 
 ## 安装与更新模式
 

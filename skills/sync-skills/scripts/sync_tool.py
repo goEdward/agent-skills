@@ -7,6 +7,8 @@ Pure Python 3 standard library implementation for macOS, Windows, and Linux.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import tempfile
 import hashlib
 import json
 import os
@@ -491,6 +493,24 @@ def _combine_process_output(proc: subprocess.CompletedProcess[str]) -> list[str]
     return "\n".join(parts).splitlines()
 
 
+def version_only(repo: Path, rel: str, base: str | None) -> bool:
+    """Compare complete manifests. Additions, deletions and unknown bases stay conservative."""
+    previous = run_git(repo, ["show", f"{base or '@{u}'}:{rel}"])
+    if previous.returncode:
+        return False
+    try:
+        old = json.loads(previous.stdout)
+        new = json.loads(run_git(repo, ["show", f"HEAD:{rel}"]).stdout if base else
+                         (repo / rel).read_text(encoding="utf-8"))
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return False
+        versions = [obj.pop("version", None) for obj in (old, new)]
+        return (all(isinstance(v, str) and v for v in versions) and versions[0] != versions[1]
+                and json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True))
+    except (OSError, ValueError):
+        return False
+
+
 def test_plan(repo: Path, base: str | None = None) -> tuple[bool, list[str], list[str]]:
     """Return full-suite flag, skill targets and root unittest filters."""
     if base is not None:
@@ -519,7 +539,9 @@ def test_plan(repo: Path, base: str | None = None) -> tuple[bool, list[str], lis
         if len(parts) < 3 or parts[0] != "skills":
             return True, [], []
         name = parts[1]
-        if name in {"sync-skills", "skill-auditor"} or path.name == "skill.manifest.json" or "rules" in parts:
+        if name in {"sync-skills", "skill-auditor"} or "rules" in parts:
+            return True, [], []
+        if path.name == "skill.manifest.json" and not version_only(repo, rel, base):
             return True, [], []
         suites.add("test_entry_contract")
         if path.name == "SKILL.md" or name == "web-access":
@@ -568,43 +590,44 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
     node_bin = find_node_for_tests()
     py_env = {**os.environ, "PYTHONUTF8": "1"}
     results: list[dict[str, Any]] = []
-    all_ok = True
 
-    root_tests_dir = repo / "tests"
-    if (
-        skill_names is None
-        and root_tests_dir.is_dir()
-        and list(root_tests_dir.glob("test_*.py"))
-        and (run_all or suites)
-    ):
-        proc = subprocess.run(
-            [py_bin, "-m", "unittest", "discover", "-s", "tests",
-             *(f"-k{suite}" for suite in suites)],
-            cwd=str(repo),
-            env=py_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        ok = proc.returncode == 0
-        all_ok = all_ok and ok
-        tail = _combine_process_output(proc)
-        results.append(
-            {
-                "skill": "repo-root",
-                "runner": "unittest",
-                "ok": ok,
-                "summary": tail[-1] if tail else f"exit {proc.returncode}",
-                "details": "\n".join(tail[-40:]) if not ok else "",
-            }
-        )
+    def run_group(name: str | None) -> list[dict[str, Any]]:
+        results = []
+        if name is None:
+            root_tests_dir = repo / "tests"
+            if (
+                skill_names is None
+                and root_tests_dir.is_dir()
+                and list(root_tests_dir.glob("test_*.py"))
+                and (run_all or suites)
+            ):
+                proc = subprocess.run(
+                    [py_bin, "-m", "unittest", "discover", "-s", "tests",
+                     *(f"-k{suite}" for suite in suites)],
+                    cwd=str(repo),
+                    env=py_env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                ok = proc.returncode == 0
+                tail = _combine_process_output(proc)
+                results.append(
+                    {
+                        "skill": "repo-root",
+                        "runner": "unittest",
+                        "ok": ok,
+                        "summary": tail[-1] if tail else f"exit {proc.returncode}",
+                        "details": "\n".join(tail[-40:]) if not ok else "",
+                    }
+                )
 
-    for name in targets:
+            return results
+
         sdir = skills_root / name
         if not sdir.is_dir():
             if skill_names is not None:
-                all_ok = False
                 results.append(
                     {
                         "skill": name,
@@ -614,7 +637,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                         "details": "",
                     }
                 )
-            continue
+            return results
 
         # 1. scripts/selftest.py
         selftest = sdir / "scripts" / "selftest.py"
@@ -629,7 +652,6 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                 errors="replace",
             )
             ok = proc.returncode == 0
-            all_ok = all_ok and ok
             tail_lines = _combine_process_output(proc)
             results.append(
                 {
@@ -654,7 +676,6 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                 errors="replace",
             )
             ok = proc.returncode == 0
-            all_ok = all_ok and ok
             tail = _combine_process_output(proc)
             results.append(
                 {
@@ -670,7 +691,6 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
         mjs_tests = sorted((sdir / "scripts").glob("*.test.mjs")) if (sdir / "scripts").is_dir() else []
         if mjs_tests:
             if not node_bin:
-                all_ok = False
                 results.append(
                     {
                         "skill": name,
@@ -690,7 +710,6 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                     errors="replace",
                 )
                 ok = proc.returncode == 0
-                all_ok = all_ok and ok
                 lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
                 pass_line = next((ln for ln in reversed(lines) if "pass " in ln or "fail " in ln), "")
                 fail_idx = next((i for i, ln in enumerate(lines) if "failing tests" in ln.lower()), None)
@@ -705,6 +724,20 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                     }
                 )
 
+        return results
+
+    def timed_group(name: str | None) -> list[dict[str, Any]]:
+        start = time.monotonic()
+        rows = run_group(name)
+        if rows:
+            rows[-1]["groupSeconds"] = round(time.monotonic() - start, 3)
+        return rows
+
+    # Each suite runs in its own subprocess. Keep output in deterministic plan order.
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        for rows in pool.map(timed_group, [None, *targets]):
+            results.extend(rows)
+    all_ok = all(row["ok"] for row in results)
     return {"ok": all_ok, "targets": targets, "results": results}
 
 
@@ -1554,10 +1587,70 @@ def cmd_test(repo: Path, run_all: bool, skill: str | None, as_json: bool) -> int
     return 0 if res["ok"] else 1
 
 
+def gate_snapshot(repo: Path) -> str | None:
+    """Fingerprint the actual inputs, including unstaged changes and untracked files."""
+    if os.environ.get("CI") or not (repo / ".git").is_dir():
+        return None
+    digest = hashlib.sha256()
+    try:
+        for args in (["rev-parse", "HEAD", "@{u}"], ["ls-files", "--stage", "-z"],
+                     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]):
+            response = run_git_bytes(repo, args)
+            if response.returncode:
+                return None
+            digest.update(response.stdout)
+        for name in response.stdout.split(b"\0"):
+            if not name:
+                continue
+            file = repo / os.fsdecode(name)
+            if file.is_symlink() or not file.is_file():
+                return None
+            digest.update(hashlib.sha256(file.read_bytes()).digest())
+        digest.update(Path(__file__).read_bytes())
+        digest.update(str((sys.version, sys.executable, platform.platform())).encode())
+        for executable in (find_python_for_tests(), find_node_for_tests()):
+            if executable:
+                stat = Path(executable).stat()
+                digest.update(str((executable, stat.st_size, stat.st_mtime_ns)).encode())
+        for name in ("PATH", "PYTHONPATH", "NODE_OPTIONS", "VIRTUAL_ENV"):
+            digest.update(repr((name, os.environ.get(name))).encode())
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def record_gate(repo: Path, snapshot: str) -> None:
+    # Store no file contents or environment values. Atomic replacement avoids partial receipts.
+    target = repo / ".git" / "sync-skills-test.json"
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, mode="w", delete=False) as temp:
+            json.dump({"digest": snapshot, "time": time.time()}, temp)
+        os.replace(temp.name, target)
+    except OSError:
+        return
+
+
+def consume_gate(repo: Path, snapshot: str | None) -> bool:
+    if not snapshot:
+        return False
+    receipt = repo / ".git" / "sync-skills-test.json"
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        receipt.unlink()
+        return data["digest"] == snapshot and 0 <= time.time() - data["time"] < 600
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def cmd_audit(
     repo: Path, local_env: dict[str, str], scan_all: bool, with_tests: bool, as_json: bool, test_base: str | None = None
 ) -> int:
+    start = time.monotonic()
+    snapshot = gate_snapshot(repo) if with_tests and not scan_all and test_base is None else None
+    if snapshot:
+        consume_gate(repo, snapshot)
     res = run_audit(repo, local_env, scan_all=scan_all)
+    audited = time.monotonic()
     test_res = None
     if with_tests:
         test_res = run_skill_tests(repo, run_all=scan_all and test_base is None, base=test_base)
@@ -1565,9 +1658,13 @@ def cmd_audit(
         if not test_res["ok"]:
             res["ok"] = False
 
+    if res["ok"] and snapshot and snapshot == gate_snapshot(repo):
+        record_gate(repo, snapshot)
+    res["seconds"] = {"audit": round(audited-start, 3), "tests": round(time.monotonic()-audited, 3)}
     if as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
+        print(f"Audit {audited-start:.2f}s | tests {time.monotonic()-audited:.2f}s")
         print(f"Audit scope: {res['scope']} ({res['scannedFiles']} file(s) scanned)")
         if res["warnings"]:
             print(f"Warnings ({len(res['warnings'])}):")
@@ -1669,10 +1766,45 @@ def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
     return 0
 
 
+def start_ci_monitor(repo: Path, remote: str, sha: str) -> None:
+    match = re.fullmatch(r"(?:https://github[.]com/|git@github[.]com:)([\w.-]+/[\w.-]+)", remote)
+    if not match:
+        print("CI monitor unavailable for this remote.")
+        return
+    slug = match[1].removesuffix(".git")
+    print(f"GitHub Actions: https://github.com/{slug}/actions")
+    gh = find_gh_cli()
+    if not gh:
+        print("Background CI unavailable: gh not installed.")
+        return
+    git_dir = run_git(repo, ["rev-parse", "--absolute-git-dir"])
+    if git_dir.returncode or not re.fullmatch("[a-f0-9]{40}", sha):
+        print("Background CI unavailable: missing Git metadata.")
+        return
+    path = Path(git_dir.stdout.strip()) / f"sync-ci-{sha}.json"
+    worker = Path(__file__).resolve().with_name("ci_monitor.py")
+    options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+               if os.name == "nt" else {"start_new_session": True})
+    try:
+        if not worker.is_file():
+            raise FileNotFoundError(worker.name)
+        subprocess.Popen([sys.executable, str(worker), gh, slug, sha, str(path)],
+                         cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, **options)
+        print(f"Background CI started for {sha[:8]}. Status: {path}")
+    except OSError as exc:
+        print(f"Push succeeded. Could not start CI monitor: {exc}")
+
+
 def cmd_commit_push(
-    repo: Path, local_env: dict[str, str], message: str, no_push: bool, skip_tests: bool
+    repo: Path, local_env: dict[str, str], message: str, no_push: bool, skip_tests: bool,
+    wait_ci: bool = False,
 ) -> int:
+    start = time.monotonic()
+    snapshot = gate_snapshot(repo)
     audit_res = run_audit(repo, local_env, scan_all=False)
+    audited = time.monotonic()
+    print(f"Privacy audit {audited-start:.2f}s")
     if audit_res["warnings"]:
         print(f"Pre-commit audit warnings ({len(audit_res['warnings'])}):")
         for w in audit_res["warnings"]:
@@ -1683,7 +1815,9 @@ def cmd_commit_push(
             print(f"  BLOCK {e}", file=sys.stderr)
         return 1
 
-    if not skip_tests:
+    if not skip_tests and consume_gate(repo, snapshot):
+        print("Reused successful local tests for this exact checkout.")
+    elif not skip_tests:
         test_res = run_skill_tests(repo, run_all=False)
         if test_res["results"]:
             print("Pre-commit test gate:")
@@ -1697,6 +1831,10 @@ def cmd_commit_push(
             print("ERROR: Skill unit tests failed. Aborting commit/push.", file=sys.stderr)
             return 1
 
+    print(f"Test gate {time.monotonic()-audited:.2f}s")
+    if snapshot and snapshot != gate_snapshot(repo):
+        print("Checkout changed during verification. Run the audit again.", file=sys.stderr)
+        return 1
     status = get_status_info(repo, local_env)
     if not status.get("ok"):
         print(f"ERROR: {status['error']}", file=sys.stderr)
@@ -1741,12 +1879,28 @@ def cmd_commit_push(
         branch = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() or "main"
         push_args = ["push", "-u", "origin", branch]
 
+    sha = run_git(repo, ["rev-parse", "HEAD"], check=True).stdout.strip()
+    changes = list_unpushed_changed_rels(repo)
+    uploading = time.monotonic()
     push_res = run_git_network(repo, push_args)
+    print(f"Git push {time.monotonic()-uploading:.2f}s | total {time.monotonic()-start:.2f}s")
     if push_res.stdout.strip():
         print(push_res.stdout.strip())
     if push_res.stderr.strip():
         print(push_res.stderr.strip())
-    return push_res.returncode
+    if push_res.returncode:
+        return push_res.returncode
+    upstream = run_git(repo, ["rev-parse", "@{u}"])
+    if upstream.returncode or upstream.stdout.strip() != sha:
+        print("Cannot confirm pushed SHA against tracking branch.", file=sys.stderr)
+        return 1
+    print(f"Confirmed upstream {sha}")
+    if changes and not files_need_ci_watch(changes):
+        return 0
+    if wait_ci:
+        return cmd_watch_ci(repo, sha, True, False, wait_until_complete=True)
+    start_ci_monitor(repo, remote_res.stdout.strip(), sha)
+    return 0
 
 
 def list_ci_watch_changed_files(repo: Path, sha: str, commit_ref: str | None) -> list[str]:
@@ -1772,7 +1926,8 @@ def list_ci_watch_changed_files(repo: Path, sha: str, commit_ref: str | None) ->
     return [ln.strip() for ln in changed_res.stdout.splitlines() if ln.strip()]
 
 
-def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool) -> int:
+def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
+                 wait_until_complete: bool = False) -> int:
     """Watch GitHub Actions cross-platform CI for the latest commit and return failed logs on failure."""
     sha_res = run_git(repo, ["rev-parse", commit_ref or "HEAD"])
     if sha_res.returncode != 0 or not sha_res.stdout.strip():
@@ -1913,7 +2068,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool)
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=300,
+                timeout=None if wait_until_complete else 300,
             )
             if wres.returncode == 0:
                 break
@@ -2085,6 +2240,7 @@ def main() -> int:
         "commit-push", parents=[repo_parent], help="Audit, test gate, commit, check upstream, and push"
     )
     p_push.add_argument("-m", "--message", required=True, help="Commit message")
+    p_push.add_argument("--wait-ci", action="store_true", help="Wait for Actions instead of monitoring in background")
     p_push.add_argument("--no-push", action="store_true", help="Only commit locally without pushing")
     p_push.add_argument("--skip-tests", action="store_true", help="Skip pre-commit skill unit tests")
 
@@ -2115,7 +2271,7 @@ def main() -> int:
         return cmd_pull(repo, refresh_setup=args.refresh_setup, user_mode=args.user)
     if args.command == "commit-push":
         return cmd_commit_push(
-            repo, local_env, message=args.message, no_push=args.no_push, skip_tests=args.skip_tests
+            repo, local_env, message=args.message, no_push=args.no_push, skip_tests=args.skip_tests, wait_ci=args.wait_ci
         )
     if args.command == "watch-ci":
         return cmd_watch_ci(repo, commit_ref=args.commit, force=args.force, as_json=args.json)
