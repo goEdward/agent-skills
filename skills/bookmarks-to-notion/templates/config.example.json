@@ -8,5 +8,19 @@
     "databaseName": "美国站选品",
     "defaultStatus": "新品-待确认",
     "seasonalStatus": "新品-季节性"
+  },
+  "pricing": {
+    "enabled": false,
+    "targetNetMarginPercent": null,
+    "markets": {
+      "US": {
+        "ocean": {"label": "美森海派", "cnyPerKg": null},
+        "air": {"label": "空派", "cnyPerKg": null}
+      },
+      "DE": {
+        "ocean": {"label": "卡航", "cnyPerKg": null},
+        "air": {"label": "空派", "cnyPerKg": null}
+      }
+    }
   }
 }
