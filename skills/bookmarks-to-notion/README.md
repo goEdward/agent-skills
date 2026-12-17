@@ -19,6 +19,8 @@
 
 ## 可选本地默认配置（不入库）
 
+在 `notion.marketplaceDatabases` 中按商品域名配置目标库。将示例的 `databaseId` 换成正式数据库 ID（不要填外层页面或视图 ID）。例如“把德国站和美国站链接存到 Notion”会分库查重，德国站缺配置时先询问。“只查德国站浏览历史”不触发同步。已有卡片单独定价保持原位置。
+
 如需记住常用浏览器与默认 Notion 数据库，可复制 `templates/config.example.json` 到仓库外路径：
 
 ```text

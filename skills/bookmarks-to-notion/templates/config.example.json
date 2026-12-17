@@ -7,7 +7,13 @@
   "notion": {
     "databaseName": "美国站选品",
     "defaultStatus": "新品-待确认",
-    "seasonalStatus": "新品-季节性"
+    "seasonalStatus": "新品-季节性",
+    "marketplaceDatabases": {
+      "amazon.de": {
+        "databaseName": "示例欧洲选品库",
+        "databaseId": "<database-id>"
+      }
+    }
   },
   "workflow": {
     "autoConfirm": "always_ask"

@@ -73,6 +73,13 @@ def sample_bookmarks() -> dict:
 
 
 class TestBookmarksTool(unittest.TestCase):
+    def test_marketplace_routing(self):
+        items = bookmarks_tool.parse_url_inputs([
+            f"https://{host}/dp/B0EXAMPLE1"
+            for host in ("www.amazon.de", "amazon.com", "amazon.de.example.org")
+        ], dedupe=True)
+        self.assertEqual([item["marketplace"] for item in items], ["amazon.de", "amazon.com", None])
+
     def test_clean_product_url(self) -> None:
         amz = bookmarks_tool.clean_product_url(
             "https://www.amazon.com/Some-Title/dp/B0EXAMPLE1/ref=sr_1_2?qid=123&th=1&psc=1"

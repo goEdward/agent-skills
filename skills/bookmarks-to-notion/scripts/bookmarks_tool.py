@@ -169,7 +169,7 @@ def find_folder(data: dict[str, Any], query: str) -> dict[str, Any]:
 def clean_product_url(raw_url: str) -> dict[str, Any]:
     parsed = urlparse(raw_url)
     host = parsed.hostname or ""
-    if AMAZON_HOST_RE.fullmatch(host):
+    if marketplace := AMAZON_HOST_RE.fullmatch(host):
         match = AMAZON_ASIN_RE.search(parsed.path or "")
         if match:
             asin = match.group(1).upper()
@@ -182,6 +182,7 @@ def clean_product_url(raw_url: str) -> dict[str, Any]:
             suffix = ("?" + "&".join(kept)) if kept else ""
             return {
                 "platform": "amazon",
+                "marketplace": marketplace.group(1),
                 "asin": asin,
                 "offer_id": None,
                 "clean_url": f"https://{host}/dp/{asin}{suffix}",
@@ -335,6 +336,7 @@ def cmd_export(args: argparse.Namespace) -> int:
             {
                 "id": str(child.get("id") or ""),
                 "name": str(child.get("name") or ""),
+                "marketplace": parsed.get("marketplace"),
                 "platform": parsed["platform"],
                 "asin": parsed["asin"],
                 "offer_id": parsed["offer_id"],
@@ -375,6 +377,7 @@ def parse_url_inputs(raw_inputs: list[str], only_products: bool = False, dedupe:
         seen.add(parsed["clean_url"])
         items.append(
             {
+                "marketplace": parsed.get("marketplace"),
                 "platform": parsed["platform"],
                 "asin": parsed["asin"],
                 "offer_id": parsed["offer_id"],
@@ -405,6 +408,7 @@ def filter_tab_records(
                 "window_index": rec.get("window_index"),
                 "tab_index": rec.get("tab_index"),
                 "title": str(rec.get("title") or ""),
+                "marketplace": parsed.get("marketplace"),
                 "platform": parsed["platform"],
                 "asin": parsed["asin"],
                 "offer_id": parsed["offer_id"],
