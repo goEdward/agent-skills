@@ -66,4 +66,4 @@ python3 skills/sync-skills/scripts/sync_tool.py pull --refresh-setup
 - 默认对 GitHub 的 ci.yml 推送事件启动独立 Python 进程，使用 gh 每 30 秒按完整提交号查看一次，最多两小时。GitHub 明确记录 macOS 托管运行器未分配，且该作业没有执行步骤时，首轮自动重跑该作业一次。Git 元数据目录内的记录防止重复发起。测试失败、原因不明或已重跑过的运行进入终态。连续四次查询错误或超时也会结束。失败或无法确认时尝试本机桌面通知，不发送外部消息。通知需要系统允许，关闭设备或客户端清理子进程可能中断监控。
 - 监控状态写入当前 Git 元数据目录的 `sync-ci-<完整SHA>.json`，包含更新时间、状态及可用的运行链接。长时间未更新可用 `gh run list --commit <完整SHA>` 复核。GitHub 排队和执行时间独立于本地推送耗时。
 
-Codex 可用原会话的定时跟进回报最终结果，见 [Codex 跟进说明](agents/codex/README.md#推送后会话跟进)。其他客户端继续使用同一 GitHub 检查及桌面通知。
+支持会话内定时调度的客户端（Antigravity、Codex 等）推送后默认自动在原会话跟进并回报双端终态，契约与各端原语映射见[推送后会话跟进契约](references/ci-followup.md)。不支持定时调度的客户端继续使用同一 GitHub 检查及桌面通知。

@@ -13,7 +13,18 @@
 - 目录名和 YAML `name` 一致，使用小写短横线命名。保留 `metadata.repository` 和 `metadata.source_path`。按全局规则维护 README、清单与模板。
 - `description` 先写用途与使用场景，加入用户真实会说的中文短语。英文术语按需保留。容易混淆时加一句排除条件。避免堆关键词或把整个工作流放进描述。
 - 正文按执行顺序写明输入缺失时的处理、操作、验证和输出。详细资料放在 `references/` 并从入口直接链接，重复计算交给 `scripts/`。区分自动选择与对外写入的授权。
-- 检查 macOS、Windows 上的路径、编码、依赖与命令。对照 Codex 和 Antigravity 覆盖层，通用逻辑只维护一份。客户端私有操作留在适配层。使用虚构样例，真实配置留在仓库外。
+- 检查 macOS、Windows 上的路径、编码、依赖与命令。对照 Codex 和 Antigravity 覆盖层，通用逻辑只维护一份，客户端私有操作留在适配层。**通用 `SKILL.md` 与共享 `references/` 只写抽象契约与行为要求，禁止直接链接单端目录 `agents/<client>/`**。使用虚构样例，真实配置留在仓库外。
+
+## 跨客户端原语能力映射（防漂移必查）
+
+为避免“在一个客户端加新功能、在另一个客户端遗漏或写法拧巴”，凡是确定性逻辑一律下沉到 `scripts/`；涉及以下 4 类存在客户端差异的原语时，改动前须同步核对两端映射并在各自适配层补齐（不支持时明写降级路径）：
+
+| 抽象能力 | Antigravity 原生映射 | Codex 原生映射 | 无此能力时的统一降级 |
+| --- | --- | --- | --- |
+| 会话内定时跟进 | `schedule`（`CronExpression` + `MaxIterations`）+ `manage_task(kill)` | 会话 heartbeat / 定时跟进工具 | 独立后台脚本 + 桌面通知，并在回复中说明缺口 |
+| 公开搜索与静态直读 | `search_web` + `fetch-clean.mjs` / `research-batch.mjs` | Codex 原生搜索直读 + `research-batch.mjs` | 统一回退 `fetch-clean.mjs` |
+| 登录态与动态浏览器 | `browsermcp` 优先 → 本地 CDP（默认不用内置 `browser`） | 站点例外走 `browsermcp` / CDP，其余默认内置浏览器 | 明确报告阻塞或请用户手动登录后继续 |
+| 规则挂载与触发 | `~/.gemini/config/rules/*.md` 分文件 + `/` 触发 | `~/.codex/AGENTS.md` 受管块 + `$` 触发 | 手动加载对应 `SKILL.md` |
 
 ## 触发回归
 

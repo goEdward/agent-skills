@@ -38,6 +38,19 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             w2 = SYNC.check_cross_agent_override_drift(repo, [shared_ref, agy_ref])
             self.assertEqual(w2, [])
 
+            # Editing one agent's README.md warns when sibling agent's README.md is untouched
+            codex_readme = repo / "skills" / "demo" / "agents" / "codex" / "README.md"
+            agy_readme = repo / "skills" / "demo" / "agents" / "antigravity" / "README.md"
+            codex_readme.parent.mkdir(parents=True, exist_ok=True)
+            agy_readme.parent.mkdir(parents=True, exist_ok=True)
+            codex_readme.write_text("codex", encoding="utf-8")
+            agy_readme.write_text("agy", encoding="utf-8")
+            w3 = SYNC.check_cross_agent_override_drift(repo, [codex_readme])
+            self.assertEqual(len(w3), 1)
+            self.assertIn("[cross-agent-sync]", w3[0])
+            self.assertIn("agents/antigravity/README.md", w3[0])
+            self.assertEqual(SYNC.check_cross_agent_override_drift(repo, [codex_readme, agy_readme]), [])
+
     def test_shared_skill_agent_specific_leak_detection(self) -> None:
         w = SYNC.check_portability_warnings(
             "skills/demo/SKILL.md",
@@ -45,6 +58,28 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         )
         self.assertEqual(len(w), 2)
         self.assertTrue(all("[cross-agent-leak]" in msg for msg in w))
+
+        # Shared SKILL.md (even sync-skills) must not link directly into a single-agent directory
+        w_link = SYNC.check_portability_warnings(
+            "skills/sync-skills/SKILL.md",
+            "Follow [Codex guide](agents/codex/README.md#followup).",
+        )
+        self.assertEqual(len(w_link), 1)
+        self.assertIn("[cross-agent-leak]", w_link[0])
+        self.assertIn("agents/codex/", w_link[0])
+
+        # Shared references/*.md linking only one agent triggers warning; linking both passes cleanly
+        w_ref_one = SYNC.check_portability_warnings(
+            "skills/sync-skills/references/ci-followup.md",
+            "See [Codex](../agents/codex/README.md).",
+        )
+        self.assertEqual(len(w_ref_one), 1)
+        self.assertIn("[cross-agent-leak]", w_ref_one[0])
+        w_ref_both = SYNC.check_portability_warnings(
+            "skills/sync-skills/references/ci-followup.md",
+            "See [Antigravity](../agents/antigravity/README.md) and [Codex](../agents/codex/README.md).",
+        )
+        self.assertEqual(w_ref_both, [])
 
         # Agent-specific override directory is allowed to reference agent-specific tools
         w_override = SYNC.check_portability_warnings(

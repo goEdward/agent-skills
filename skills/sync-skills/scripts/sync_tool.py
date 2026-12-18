@@ -114,6 +114,8 @@ SHARED_SKILL_AGENT_SPECIFIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Codex-only config path '~/.codex/'", re.compile(r"~/\.codex/")),
 ]
 
+SHARED_SINGLE_AGENT_LINK_RE = re.compile(r"\]\([^)]*agents/(antigravity|codex|claude)/")
+
 SINGLE_OS_SCRIPT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("macOS-only command 'open -a'", re.compile(r"\bopen\s+-a\b")),
     ("macOS-only command 'pbcopy'/'pbpaste'", re.compile(r"\bpb(?:copy|paste)\b")),
@@ -1255,18 +1257,19 @@ def check_cross_agent_override_drift(repo: Path, changed_files: list[Path]) -> l
                             f"[cross-agent-sync] {rel} changed, but counterpart override {cp_rel} was not modified — verify if both agents need this fix"
                         )
 
-        # Case 2: Edited skills/<skill>/agents/<agent>/(SKILL.md|references/...)
-        elif parts[2] == "agents" and len(parts) >= 5 and parts[4] in ("SKILL.md", "references"):
+        # Case 2: Edited skills/<skill>/agents/<agent>/(SKILL.md|references/...|README.md)
+        elif parts[2] == "agents" and len(parts) >= 5 and parts[4] in ("SKILL.md", "references", "README.md"):
             edited_agent = parts[3]
             sub_rel = Path(*parts[4:]).as_posix()
-            # Check shared base
-            shared_counterpart = skill_dir / sub_rel
-            if shared_counterpart.is_file():
-                shared_rel = shared_counterpart.relative_to(repo).as_posix()
-                if shared_rel not in changed_rels:
-                    warnings.append(
-                        f"[cross-agent-sync] {rel} changed, but shared counterpart {shared_rel} was not modified — verify if other agents need this fix"
-                    )
+            # Check shared base (skip README.md because skill root README serves a broader overview role)
+            if parts[4] != "README.md":
+                shared_counterpart = skill_dir / sub_rel
+                if shared_counterpart.is_file():
+                    shared_rel = shared_counterpart.relative_to(repo).as_posix()
+                    if shared_rel not in changed_rels:
+                        warnings.append(
+                            f"[cross-agent-sync] {rel} changed, but shared counterpart {shared_rel} was not modified — verify if other agents need this fix"
+                        )
             # Check sibling agent overrides
             for agent_sub in sorted(agents_dir.iterdir()):
                 if not agent_sub.is_dir() or agent_sub.name == edited_agent:
@@ -1289,17 +1292,40 @@ def check_portability_warnings(rel: str, text: str) -> list[str]:
         return warnings
     skill_name = parts[1]
 
-    # 1. Shared SKILL.md (not inside agents/<agent>/) should avoid single-agent-only tool/path hardcoding.
-    # Exempt sync-skills itself (which explicitly documents both Antigravity and Codex setup paths).
-    if parts[2] == "SKILL.md" and skill_name != "sync-skills":
+    # 1. Shared SKILL.md (not inside agents/<agent>/) should avoid single-agent-only tool/path hardcoding
+    # and must never directly link into a single-client agents/<agent>/ directory.
+    if parts[2] == "SKILL.md":
         for line_no, line in enumerate(text.splitlines(), start=1):
             if "audit:ignore" in line:
                 continue
-            for label, pat in SHARED_SKILL_AGENT_SPECIFIC_PATTERNS:
-                if pat.search(line):
-                    warnings.append(
-                        f"[cross-agent-leak] {rel}:{line_no}: shared SKILL.md mentions {label} (move agent-specific wording into agents/<agent>/ or generalize)"
-                    )
+            m = SHARED_SINGLE_AGENT_LINK_RE.search(line)
+            if m:
+                warnings.append(
+                    f"[cross-agent-leak] {rel}:{line_no}: shared SKILL.md links directly to single-agent dir 'agents/{m.group(1)}/' (extract shared contract to references/ instead)"
+                )
+            if skill_name != "sync-skills":
+                for label, pat in SHARED_SKILL_AGENT_SPECIFIC_PATTERNS:
+                    if pat.search(line):
+                        warnings.append(
+                            f"[cross-agent-leak] {rel}:{line_no}: shared SKILL.md mentions {label} (move agent-specific wording into agents/<agent>/ or generalize)"
+                        )
+
+    # 1b. Shared references/*.md linking into agents/<client>/ should cover both primary clients symmetrically.
+    if parts[2] == "references" and Path(rel).suffix.lower() == ".md":
+        linked_agents: set[str] = set()
+        first_link_line = 0
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if "audit:ignore" in line:
+                continue
+            for m in SHARED_SINGLE_AGENT_LINK_RE.finditer(line):
+                linked_agents.add(m.group(1))
+                if not first_link_line:
+                    first_link_line = line_no
+        if linked_agents and not {"antigravity", "codex"}.issubset(linked_agents):
+            missing = sorted({"antigravity", "codex"} - linked_agents)
+            warnings.append(
+                f"[cross-agent-leak] {rel}:{first_link_line}: shared reference links only to agents/{', '.join(sorted(linked_agents))}/ without counterpart agents/{', '.join(missing)}/"
+            )
 
     # 2. Shared production scripts (exclude tests) should guard single-OS commands with platform checks
     if (
