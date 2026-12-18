@@ -1,0 +1,15 @@
+{
+  "site":"US","product":"EXAMPLE","mode":"new","sha256":"replace",
+  "sheet":"Template","header":3,"start":4,
+  "actions":{"new":"Create"},
+  "columns":{
+    "sku":{"col":"A","id":"sku"},
+    "action":{"col":"B","id":"action","allowed":["Create"]},
+    "title":{"col":"C","id":"item_name"},
+    "weight":{"col":"D","id":"weight","kind":"number"}
+  },
+  "requested":["title"],"unresolved":[],
+  "rows":[{"role":"single","required":["weight"],
+    "values":{"sku":"SampleRack","action":"Create","title":"Sample rack","weight":"2.5"},
+    "sources":{"sku":"已确认示例","action":"示例模板","title":"示例文案","weight":"示例规格"}}]
+}

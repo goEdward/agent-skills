@@ -1,0 +1,18 @@
+{
+  "name": "amazon-listing-filler",
+  "version": "0.1.0",
+  "description": "US and DE Amazon spreadsheet planning, verified draft generation and diagnostics",
+  "agents": [
+    "antigravity",
+    "codex",
+    "claude"
+  ],
+  "platforms": [
+    "mac",
+    "win",
+    "linux"
+  ],
+  "entry": "SKILL.md",
+  "repository": "https://github.com/goEdward/agent-skills",
+  "sourcePath": "skills/amazon-listing-filler"
+}
