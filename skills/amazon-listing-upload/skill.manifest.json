@@ -1,5 +1,5 @@
 {
-  "name": "amazon-listing-filler",
+  "name": "amazon-listing-upload",
   "version": "0.1.0",
   "description": "US and DE Amazon spreadsheet planning, verified draft generation and diagnostics",
   "agents": [
@@ -14,5 +14,5 @@
   ],
   "entry": "SKILL.md",
   "repository": "https://github.com/goEdward/agent-skills",
-  "sourcePath": "skills/amazon-listing-filler"
+  "sourcePath": "skills/amazon-listing-upload"
 }

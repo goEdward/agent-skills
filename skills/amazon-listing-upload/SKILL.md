@@ -1,9 +1,9 @@
 ---
-name: amazon-listing-filler
+name: amazon-listing-upload
 description: 填写亚马逊美国站、德国站类目上架表格，处理新品、父子变体、完整或部分更新，排查上架模板错误和上传处理报告。单纯写文案、算利润、查卖家或广告批量表不触发。
 metadata:
   repository: "https://github.com/goEdward/agent-skills"
-  source_path: "skills/amazon-listing-filler"
+  source_path: "skills/amazon-listing-upload"
 ---
 
 # 亚马逊上架表格

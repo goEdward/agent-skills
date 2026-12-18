@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string as index, get_column_letter as letter
 
-HOME = Path.home() / '.amazon-listing-filler'
+HOME = Path.home() / '.amazon-listing-upload'
 REPO = Path(__file__).resolve().parents[3]
 NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
