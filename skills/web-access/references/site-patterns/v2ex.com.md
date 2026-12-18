@@ -10,8 +10,9 @@ updated: 2026-12-15
 ## 核心原则：优先公开 API 直取原帖与楼层，无需开浏览器
 
 - 原生搜索查 `site:v2ex.com` 往往只返回泛化摘要和重定向链接，缺少规范原帖地址（`https://www.v2ex.com/t/<id>`）与完整楼层回复。
-- 需检索真实讨论、核实楼层反馈或获取原帖链接时，**直接用内置脚本一步拉取**（内部调用 `sov2ex` 搜索 API + V2EX 官方公开接口）：
-  - 搜索并连带抓回复：`node scripts/fetch-clean.mjs v2ex "关键词" --since 2024-01-01 --min-replies 10 --limit 8 --replies 15`
+- 需检索真实讨论、核实楼层反馈或获取原帖链接时，**直接用内置脚本一步拉取**（内部调用 `sov2ex` 搜索 API + V2EX 官方公开接口，单帖主帖/回复并发、多帖有界并发且遇 401/403/429 自动熔断）：
+  - 搜索并连带抓回复（支持多关键词 `--q` 合并去重与 `--max-chars` 防落盘）：`node scripts/fetch-clean.mjs v2ex "关键词1" --q "关键词2" --since 2024-01-01 --min-replies 10 --limit 8 --replies 12 --concurrency 2 --max-chars 7500`
+  - 需同时查 V2EX、HN 与多篇静态文档时，直接用 `node scripts/research-batch.mjs --v2ex "关键词" --url "https://..."` 一键跨源并发抓取。
   - 已知主题 ID 读取最多前 25 条返回的回复，注明实际覆盖量，不能据此声称读完全楼：`node scripts/fetch-clean.mjs v2ex-topic <id> --replies 25`
 - 注意：`sov2ex` 索引中新帖的 `replies` 字段偶尔滞后（可能显示为 `0`），按日期筛选后可用 `--replies` 或 `v2ex-topic` 拉官方接口获取最新楼层。
 

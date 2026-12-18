@@ -1,17 +1,18 @@
-import { discussionCache, preview, selectReplies, requestOptions } from '../lib/discussion.mjs';
+import {
+  discussionCache,
+  interleaveUnique,
+  normalizeQueries,
+  preview,
+  requestOptions,
+  runBounded,
+  selectReplies,
+} from '../lib/discussion.mjs';
 import { safeFetch } from '../lib/http-client.mjs';
-export async function searchV2ex(query, options = {}) {
-  const {
-    limit = 10,
-    since = '',
-    minReplies = 0,
-    repliesPerTopic = 0,
-    sort = 'sumup',
 
-    sov2exBase = 'https://www.sov2ex.com',
-    v2exBase = 'https://www.v2ex.com',
-  } = options;
+const RATE_LIMIT_RE = /HTTP (401|403|429)/;
 
+async function querySov2ex(query, options) {
+  const { limit, since, minReplies, repliesPerTopic, sort, sov2exBase } = options;
   const size = Math.min(50, Math.max(limit * 3, 20));
   const params = new URLSearchParams({ q: query, size: String(size), sort, order: '0' });
   if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) {
@@ -24,14 +25,14 @@ export async function searchV2ex(query, options = {}) {
   if (!searchRes.ok) throw new Error(`sov2ex HTTP ${searchRes.status}`);
   const data = JSON.parse(searchRes.body);
   const seen = new Set();
-  const topics = [];
+  const hits = [];
   for (const hit of data.hits || []) {
     const s = hit._source || {};
     if (!s.id || seen.has(s.id)) continue;
     if (!/^\d+$/.test(String(s.id))) continue;
     if (!(options.verifyCounts && repliesPerTopic > 0) && (s.replies || 0) < minReplies) continue;
     seen.add(s.id);
-    topics.push({
+    hits.push({
       id: s.id,
       title: s.title || '',
       created: (s.created || '').slice(0, 10),
@@ -42,31 +43,63 @@ export async function searchV2ex(query, options = {}) {
       status: 'index_only',
       replyList: [],
     });
-    if (topics.length >= limit) break;
   }
+  return { total: data.total ?? hits.length, hits };
+}
 
-  if (repliesPerTopic > 0) {
+export async function searchV2ex(query, options = {}) {
+  const {
+    limit = 10,
+    since = '',
+    minReplies = 0,
+    repliesPerTopic = 0,
+    sort = 'sumup',
+    concurrency = 2,
+    sov2exBase = 'https://www.sov2ex.com',
+    v2exBase = 'https://www.v2ex.com',
+  } = options;
+  const queries = normalizeQueries(query);
+  if (!queries.length) throw new Error('Missing query for v2ex');
+  const searchOpts = { ...options, limit, since, minReplies, repliesPerTopic, sort, sov2exBase };
+  const { results: batches } = await runBounded(
+    queries,
+    Math.min(3, concurrency),
+    async (q) => querySov2ex(q, searchOpts),
+  );
+  const { items: topics, dupes } = interleaveUnique(
+    batches.map((b) => b.hits),
+    (t) => t.id,
+    limit,
+  );
+  const total = batches.reduce((sum, b) => sum + (b?.total || 0), 0);
+
+  if (repliesPerTopic > 0 && topics.length) {
     const readDetail = discussionCache(options);
-    for (const topic of topics) {
-      try {
-        const detail = await fetchV2exTopic(topic.id, {
-          ...options,
-          readDetail,
-          replies: repliesPerTopic,
-
-          v2exBase,
-        });
-        Object.assign(topic, detail);
-        if (/HTTP (401|403|429)/.test(detail.error)) break;
-      } catch (err) {
-        topic.error = err.message;
-        topic.status = 'partial';
-        if (/HTTP (401|403|429)/.test(err.message)) break;
-      }
-    }
+    await runBounded(
+      topics,
+      Math.min(4, Math.max(1, concurrency)),
+      async (topic) => {
+        try {
+          const detail = await fetchV2exTopic(topic.id, {
+            ...options,
+            readDetail,
+            replies: repliesPerTopic,
+            v2exBase,
+          });
+          Object.assign(topic, detail);
+          return detail;
+        } catch (err) {
+          topic.error = err.message;
+          topic.status = 'partial';
+          return topic;
+        }
+      },
+      (res) => Boolean(res?.error && RATE_LIMIT_RE.test(res.error)),
+    );
   }
   return {
-    total: data.total ?? topics.length,
+    total,
+    ...(queries.length > 1 ? { queries, deduped: dupes } : {}),
     topics: topics.filter((t) => t.status === 'index_only' || t.error || t.replies >= minReplies),
   };
 }
@@ -83,7 +116,7 @@ function parseTopicId(input) {
 export async function fetchV2exTopic(topicId, options = {}) {
   const { replies = 20, readDetail = discussionCache(options), v2exBase = 'https://www.v2ex.com' } = options;
   const id = parseTopicId(topicId);
-  const topic = await readDetail(v2exBase + '/api/topics/show.json?id=' + id, 'V2EX topic', (data) => {
+  const topicPromise = readDetail(v2exBase + '/api/topics/show.json?id=' + id, 'V2EX topic', (data) => {
     const t = Array.isArray(data) ? data[0] : data;
     if (!t?.title || (t.id && String(t.id) !== id)) throw Error('Missing or mismatched V2EX topic');
     return {
@@ -94,6 +127,22 @@ export async function fetchV2exTopic(topicId, options = {}) {
       content: String(t.content ?? ''),
     };
   });
+  const repliesPromise = replies
+    ? readDetail(v2exBase + '/api/replies/show.json?topic_id=' + id, 'V2EX replies', (data) => {
+        if (!Array.isArray(data)) throw Error('Invalid V2EX replies');
+        return data.map((r, i) => ({
+          id: r.id,
+          floor: i + 1,
+          member: r.member?.username || '',
+          content: String(r.content ?? ''),
+        }));
+      })
+    : null;
+  const [topicResult, repliesResult] = repliesPromise
+    ? await Promise.allSettled([topicPromise, repliesPromise])
+    : [await Promise.allSettled([topicPromise]).then((r) => r[0]), null];
+  if (topicResult.status === 'rejected') throw topicResult.reason;
+  const topic = topicResult.value;
   const item = {
     ...topic,
     id: Number(id),
@@ -105,20 +154,10 @@ export async function fetchV2exTopic(topicId, options = {}) {
     returned: 0,
   };
   if (!replies) return { ...item, status: 'not_requested' };
-  let rows;
-  try {
-    rows = await readDetail(v2exBase + '/api/replies/show.json?topic_id=' + id, 'V2EX replies', (data) => {
-      if (!Array.isArray(data)) throw Error('Invalid V2EX replies');
-      return data.map((r, i) => ({
-        id: r.id,
-        floor: i + 1,
-        member: r.member?.username || '',
-        content: String(r.content ?? ''),
-      }));
-    });
-  } catch (err) {
-    return { ...item, status: 'partial', error: err.message };
+  if (repliesResult.status === 'rejected') {
+    return { ...item, status: 'partial', error: repliesResult.reason.message };
   }
+  const rows = repliesResult.value;
   const { selected, coverage } = selectReplies(
     rows,
     topic.replies,

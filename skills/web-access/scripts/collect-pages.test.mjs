@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectPages } from './collect-pages.mjs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectPages, parseUrlInput } from './collect-pages.mjs';
+
+const COLLECT_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'collect-pages.mjs');
 
 test('batch preserves input order, limits concurrency and compares entire pages', async (t) => {
   const main = Array.from({ length: 300 }, (_, i) => 'test' + i + '示例').join(' ');
@@ -41,4 +46,18 @@ test('batch preserves input order, limits concurrency and compares entire pages'
   assert.doesNotMatch(JSON.stringify(pages), /fake/);
   assert.equal(coverage.returned, 2);
   assert.equal(coverage.failedOrSkipped, 4);
+});
+
+test('parseUrlInput handles JSON arrays and newline lists, and CLI accepts positional URLs', () => {
+  assert.deepEqual(parseUrlInput('\uFEFF["https://a.example/","https://b.example/"]'), [
+    'https://a.example/',
+    'https://b.example/',
+  ]);
+  assert.deepEqual(parseUrlInput('# comment\nhttps://a.example/\n\nhttps://b.example/\n'), [
+    'https://a.example/',
+    'https://b.example/',
+  ]);
+  const help = execFileSync(process.execPath, [COLLECT_SCRIPT, '--help'], { encoding: 'utf8', stdio: 'pipe' });
+  assert.match(help, /\[url1 url2 \.\.\.\]/);
+  assert.match(help, /--stdin/);
 });

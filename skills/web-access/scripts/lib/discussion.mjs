@@ -3,6 +3,54 @@ import { safeFetch } from './http-client.mjs';
 export function requestOptions({ timeoutMs, allowPrivate, maxBytes, retries }) {
   return { timeoutMs, allowPrivate, maxBytes, retries };
 }
+
+export function normalizeQueries(query) {
+  const list = (Array.isArray(query) ? query : [query])
+    .map((q) => String(q ?? '').trim())
+    .filter(Boolean);
+  return [...new Set(list)];
+}
+
+export function interleaveUnique(lists, getKey, limit) {
+  const seen = new Set();
+  const merged = [];
+  const maxLen = Math.max(0, ...lists.map((l) => l.length));
+  let dupes = 0;
+  for (let i = 0; i < maxLen; i++) {
+    for (const list of lists) {
+      if (i >= list.length) continue;
+      const item = list[i];
+      const key = getKey(item);
+      if (key == null) continue;
+      if (seen.has(key)) {
+        dupes++;
+        continue;
+      }
+      seen.add(key);
+      merged.push(item);
+      if (limit > 0 && merged.length >= limit) return { items: merged, dupes };
+    }
+  }
+  return { items: merged, dupes };
+}
+
+export async function runBounded(items, concurrency, workerFn, shouldStop = () => false) {
+  const limit = Math.max(1, Math.min(8, Math.floor(concurrency || 1)));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  let stopped = false;
+  async function worker() {
+    while (!stopped) {
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      const res = await workerFn(items[idx], idx);
+      results[idx] = res;
+      if (shouldStop(res)) stopped = true;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return { results, stopped };
+}
 const DISCUSSION_TTL_MS = 30 * 60 * 1000;
 export function discussionCache(options) {
   const dir = options.cacheDir ?? defaultCacheDir();

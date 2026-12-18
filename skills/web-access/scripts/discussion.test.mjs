@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { fetchV2exTopic, searchHackerNews, fetchHnItem, searchV2ex } from './fetch-clean.mjs';
+import {
+  fetchV2exTopic,
+  formatBudgetedBlocks,
+  searchHackerNews,
+  fetchHnItem,
+  searchV2ex,
+} from './fetch-clean.mjs';
 
 test('V2EX URL, full cached replies, sampling and delayed index counts', async (t) => {
   const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'forum-'));
@@ -61,4 +67,117 @@ test('HN nested children, redaction and explicit errors', async (t) => {
   const child = await fetchHnItem(7, { useCache: false, replyId: 2 });
   assert.equal(child.comments[0].parentId, 1);
   assert.equal(child.comments[0].depth, 1);
+});
+
+test('V2EX fetches topic+replies concurrently, deduplicates multi-query hits, and stops on 429', async (t) => {
+  let inflightSingle = 0,
+    maxSingle = 0;
+  let topicDetailCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.includes('/api/search?')) {
+      const q = new URL(url).searchParams.get('q');
+      if (q === 'q1') {
+        return Response.json({
+          total: 2,
+          hits: [
+            { _source: { id: 10, title: 'T10', replies: 5 } },
+            { _source: { id: 20, title: 'T20', replies: 6 } },
+          ],
+        });
+      }
+      return Response.json({
+        total: 3,
+        hits: [
+          { _source: { id: 20, title: 'T20-dup', replies: 6 } },
+          { _source: { id: 30, title: 'T30', replies: 7 } },
+          { _source: { id: 40, title: 'T40', replies: 8 } },
+        ],
+      });
+    }
+    if (url.includes('=10') && !url.includes('40')) {
+      inflightSingle++;
+      maxSingle = Math.max(maxSingle, inflightSingle);
+      await new Promise((r) => setTimeout(r, 15));
+      inflightSingle--;
+    }
+    if (url.includes('/topics/show.json')) {
+      topicDetailCalls++;
+      const id = Number(new URL(url).searchParams.get('id'));
+      if (id === 30) return new Response('rate limited', { status: 429 });
+      return Response.json([{ id, title: `Topic ${id}`, replies: 1, member: { username: 'u' }, content: 'body' }]);
+    }
+    if (url.includes('/replies/show.json')) {
+      const id = Number(new URL(url).searchParams.get('topic_id'));
+      if (id === 30) return new Response('rate limited', { status: 429 });
+      return Response.json([{ id: id * 10, member: { username: 'r' }, content: `reply ${id}` }]);
+    }
+    return new Response('{}', { status: 404 });
+  });
+
+  const single = await fetchV2exTopic(10, { useCache: false, replies: 5 });
+  assert.equal(single.id, 10);
+  assert.equal(maxSingle, 2);
+
+  topicDetailCalls = 0;
+  const multi = await searchV2ex(['q1', 'q2'], {
+    useCache: false,
+    limit: 4,
+    repliesPerTopic: 5,
+    concurrency: 1,
+  });
+  assert.deepEqual(multi.queries, ['q1', 'q2']);
+  assert.equal(multi.deduped, 1);
+  // Order interleaved: 10 (q1[0]), 20 (q2[0]), 30 (q2[1] -> 429), 40 (skipped by circuit breaker)
+  assert.deepEqual(
+    multi.topics.map((x) => x.id),
+    [10, 20, 30, 40],
+  );
+  assert.equal(topicDetailCalls, 3);
+  assert.equal(multi.topics[3].status, 'index_only');
+});
+
+test('HN deduplicates multi-query hits, runs bounded concurrency, and formats with char budget', async (t) => {
+  let busy = 0,
+    maxBusy = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.includes('/api/v1/search?')) {
+      const q = new URL(url).searchParams.get('query');
+      if (q === 'a') {
+        return Response.json({
+          hits: [
+            { objectID: '1', title: 'One', points: 10, num_comments: 1 },
+            { objectID: '2', title: 'Two', points: 20, num_comments: 1 },
+          ],
+        });
+      }
+      return Response.json({
+        hits: [
+          { objectID: '2', title: 'Two', points: 20, num_comments: 1 },
+          { objectID: '3', title: 'Three', points: 30, num_comments: 1 },
+        ],
+      });
+    }
+    busy++;
+    maxBusy = Math.max(maxBusy, busy);
+    await new Promise((r) => setTimeout(r, 15));
+    busy--;
+    return Response.json({ children: [{ id: 1, author: 'a', text: 'x'.repeat(120) }] });
+  });
+  const items = await searchHackerNews(['a', 'b'], { useCache: false, limit: 3, concurrency: 2 });
+  assert.equal(items.length, 3);
+  assert.deepEqual(
+    items.map((x) => x.id),
+    ['1', '2', '3'],
+  );
+  assert.equal(maxBusy, 2);
+
+  const budgeted = formatBudgetedBlocks(
+    items,
+    (it) => `ITEM ${it.id}: ${'z'.repeat(80)}`,
+    (it) => `- [${it.id}] ${it.title}`,
+    120,
+  );
+  assert.match(budgeted, /ITEM 1:/);
+  assert.match(budgeted, /omitted 2 item\(s\)/);
+  assert.match(budgeted, /- \[2\] Two/);
 });

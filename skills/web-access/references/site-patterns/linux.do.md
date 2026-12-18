@@ -28,6 +28,7 @@ updated: 2026-12-16
    eval "<单行同源读取函数>"
    ```
 
+   - **推荐单次 `eval` 管道化（1 轮拿齐检索+精读）**：在已确认登录的任务页内，将「`Promise.all` 并发查 1–2 个 `/search.json` → 按主题 ID 去重并按 `posts_count`/`like_count` 选 Top 3–4 帖 → 受控并发（≤3，遇 403/429 立即停派）拉 `/t/<id>.json` 并去 HTML 标签、每条截断至 200～260 字、总输出裁剪在 8 KB 内」合并为 1 条单行异步 IIFE，将 3–4 轮 MCP 往返压缩成 1 轮。
    - 首轮用 1–3 个差异化查询，优先看最相关的 3–5 篇，仅有明确证据缺口时增加查询。复用本次建页回执，不用 `tab list`。
    - 搜索主题：`fetch('/search.json?q=' + encodeURIComponent('关键词 in:title'))`，提取 `topics` 中的 `id`、`title`、`posts_count`、`like_count`、`created_at`，按回复数或时间排序选出高价值主帖。
    - 读取主帖与楼层：`fetch('/t/' + id + '.json')`，从 `post_stream.posts` 提取前若干条高赞/高相关回复（去 HTML 标签、每条截断至 200～260 字）。

@@ -105,10 +105,22 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, ...op
   return { pages, coverage };
 }
 
+export function parseUrlInput(rawText) {
+  const trimmed = String(rawText ?? '').replace(/^\uFEFF/, '').trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) return JSON.parse(trimmed);
+  return trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+}
+
 async function main() {
-  const { values: v } = parseArgs({
+  const { values: v, positionals } = parseArgs({
+    allowPositionals: true,
     options: {
       input: { type: 'string' },
+      stdin: { type: 'boolean' },
       format: { type: 'string', default: 'json' },
       concurrency: { type: 'string', default: '4' },
       dedupe: { type: 'boolean', default: true },
@@ -125,10 +137,19 @@ async function main() {
   });
   if (v.help)
     return console.log(
-      'node scripts/collect-pages.mjs --input urls.json [--concurrency 4] [--format json|jsonl] [--dedupe|--no-dedupe] [--outline|--tables|--match REGEX] [--max-chars N] [--refresh|--no-cache]',
+      'node scripts/collect-pages.mjs [url1 url2 ...] [--input urls.json | --stdin] [--concurrency 4] [--format json|jsonl] [--dedupe|--no-dedupe] [--outline|--tables|--match REGEX] [--max-chars N] [--refresh|--no-cache]',
     );
-  if (!v.input || !['json', 'jsonl'].includes(v.format)) throw Error('Expected --input and valid format');
-  const urls = JSON.parse(fs.readFileSync(v.input, 'utf8').replace(/^\uFEFF/, ''));
+  if (!['json', 'jsonl'].includes(v.format)) throw Error('Expected valid format (json|jsonl)');
+  let urls;
+  if (v.input) {
+    urls = parseUrlInput(fs.readFileSync(v.input, 'utf8'));
+  } else if (v.stdin) {
+    urls = parseUrlInput(fs.readFileSync(0, 'utf8'));
+  } else if (positionals.length) {
+    urls = positionals;
+  } else {
+    throw Error('Expected positional URLs, --input <file>, or --stdin');
+  }
   const result = await collectPages(urls, {
     concurrency: Number(v.concurrency),
     dedupe: !v['no-dedupe'],

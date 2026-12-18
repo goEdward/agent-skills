@@ -1,7 +1,17 @@
 import { safeFetch } from '../lib/http-client.mjs';
 import { extractDocument } from '../lib/extract.mjs';
 import { redactUrl } from '../url-safety.mjs';
-import { discussionCache, requestOptions, selectReplies, preview } from '../lib/discussion.mjs';
+import {
+  discussionCache,
+  interleaveUnique,
+  normalizeQueries,
+  preview,
+  requestOptions,
+  runBounded,
+  selectReplies,
+} from '../lib/discussion.mjs';
+
+const RATE_LIMIT_RE = /HTTP (401|403|429)/;
 
 function external(raw) {
   const url = URL.parse(raw);
@@ -80,17 +90,23 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
   };
 }
 export async function searchHackerNews(query, options = {}) {
-  const { limit = 6, hnBase = 'https://hn.algolia.com' } = options;
-  const params = new URLSearchParams({ query, hitsPerPage: String(limit), tags: 'story' });
-  const res = await safeFetch(hnBase + '/api/v1/search?' + params, requestOptions(options));
-  if (!res.ok) throw Error('HN Algolia HTTP ' + res.status);
-  const data = JSON.parse(res.body);
-  const items = [],
-    readDetail = discussionCache(options);
-  for (const hit of (data.hits || []).slice(0, limit)) {
-    const item = await fetchHnItem(hit.objectID, { ...options, readDetail }, hit);
-    items.push(item);
-    if (/HTTP (401|403|429)/.test(item.error)) break;
-  }
-  return items;
+  const { limit = 6, concurrency = 4, hnBase = 'https://hn.algolia.com' } = options;
+  const queries = normalizeQueries(query);
+  if (!queries.length) throw Error('Missing query for hn');
+  const { results: batches } = await runBounded(queries, Math.min(4, concurrency), async (q) => {
+    const params = new URLSearchParams({ query: q, hitsPerPage: String(limit), tags: 'story' });
+    const res = await safeFetch(hnBase + '/api/v1/search?' + params, requestOptions(options));
+    if (!res.ok) throw Error('HN Algolia HTTP ' + res.status);
+    const data = JSON.parse(res.body);
+    return data.hits || [];
+  });
+  const { items: hits } = interleaveUnique(batches, (h) => h?.objectID, limit);
+  const readDetail = discussionCache(options);
+  const { results } = await runBounded(
+    hits,
+    Math.min(6, Math.max(1, concurrency)),
+    async (hit) => fetchHnItem(hit.objectID, { ...options, readDetail }, hit),
+    (item) => Boolean(item?.error && RATE_LIMIT_RE.test(item.error)),
+  );
+  return results.filter(Boolean);
 }

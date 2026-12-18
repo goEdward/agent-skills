@@ -74,35 +74,41 @@ export { searchV2ex, fetchV2exTopic, searchHackerNews, fetchHnItem };
 function parseCliArgs(argv) {
   const positional = [];
   const flags = {};
+  const repeatable = new Set(['q']);
+  const booleanFlags = new Set([
+    'verify-counts',
+    'whole',
+    'tables',
+    'outline',
+    'full',
+    'refresh',
+    'no-cache',
+    'allow-private',
+    'json',
+    'help',
+  ]);
+  const setFlag = (key, val) => {
+    if (repeatable.has(key)) {
+      if (!Array.isArray(flags[key])) flags[key] = [];
+      flags[key].push(val);
+    } else {
+      flags[key] = val;
+    }
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        setFlag(arg.slice(2, eq), arg.slice(eq + 1));
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (
-          next !== undefined &&
-          !next.startsWith('--') &&
-          ![
-            'verify-counts',
-            'whole',
-            'tables',
-            'outline',
-            'full',
-            'refresh',
-            'no-cache',
-            'allow-private',
-            'json',
-            'help',
-          ].includes(key)
-        ) {
-          flags[key] = next;
+        if (next !== undefined && !next.startsWith('--') && !booleanFlags.has(key)) {
+          setFlag(key, next);
           i++;
         } else {
-          flags[key] = true;
+          setFlag(key, true);
         }
       }
     } else {
@@ -120,7 +126,7 @@ function coverage(r) {
     .filter(Boolean)
     .join(' | ');
 }
-function formatV2exTopicText(t) {
+export function formatV2exTopicText(t) {
   const lines = [`=== [${t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`, `URL: ${t.url}`];
   if (t.content) lines.push(`OP(${t.member}): ${t.content}${marker(t)}`);
   for (const r of t.replyList || []) {
@@ -129,15 +135,66 @@ function formatV2exTopicText(t) {
   lines.push(coverage(t));
   return lines.join('\n');
 }
+export function formatHnItemText(it) {
+  const lines = [
+    `=== [${it.created}] (${it.points}pt / ${it.numComments ?? '?'}c) ${it.title} ===`,
+    `URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}`,
+  ];
+  if (it.content) lines.push('OP: ' + it.content + marker(it));
+  lines.push(coverage(it));
+  for (const c of it.comments || []) {
+    lines.push(`  - [${c.author}] id=${c.id ?? '-'} depth=${c.depth}: ${c.text}${marker(c)}`);
+  }
+  return lines.join('\n');
+}
+export function formatBudgetedBlocks(items, formatItem, summarizeOmitted, maxChars) {
+  const blocks = items.map(formatItem);
+  if (!maxChars || maxChars <= 0) return blocks.join('\n\n');
+  const out = [];
+  let used = 0;
+  let omittedStart = -1;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const sep = out.length ? 2 : 0;
+    if (used + sep + block.length <= maxChars || out.length === 0) {
+      if (out.length === 0 && block.length > maxChars) {
+        out.push(block.slice(0, Math.max(200, maxChars - 40)) + '\n... [truncated by --max-chars]');
+        used = out[0].length;
+        omittedStart = i + 1;
+        break;
+      }
+      out.push(block);
+      used += sep + block.length;
+    } else {
+      omittedStart = i;
+      break;
+    }
+  }
+  if (omittedStart !== -1 && omittedStart < items.length) {
+    const rest = items.slice(omittedStart).map(summarizeOmitted).join('\n');
+    out.push(`[budget ${maxChars} chars reached; omitted ${items.length - omittedStart} item(s)]:\n${rest}`);
+  }
+  return out.join('\n\n');
+}
+
+function collectQueries(positional, flags) {
+  const list = [];
+  const main = positional.slice(1).join(' ').trim();
+  if (main) list.push(main);
+  for (const q of flags.q || []) {
+    if (typeof q === 'string' && q.trim()) list.push(q.trim());
+  }
+  return [...new Set(list)];
+}
 
 function printUsage() {
   process.stdout.write(
     [
       'Usage:',
       '  node fetch-clean.mjs <url> [--max-chars 8000] [--match REGEX] [--context 1] [--cache-dir DIR] [--no-cache]',
-      '  node fetch-clean.mjs v2ex <query> [--limit 8] [--since YYYY-MM-DD] [--min-replies 10] [--replies 15] [--sort sumup|created]',
+      '  node fetch-clean.mjs v2ex <query> [--q <query2> ...] [--limit 8] [--since YYYY-MM-DD] [--min-replies 10] [--replies 15] [--concurrency 2] [--max-chars N] [--sort sumup|created]',
       '  node fetch-clean.mjs v2ex-topic <id> [--replies 20]',
-      '  node fetch-clean.mjs hn <query> [--limit 5] [--comments 6]',
+      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--comments 6] [--concurrency 4] [--max-chars N]',
       '  node fetch-clean.mjs hn-item <id> [--comments 6]',
       '  node fetch-clean.mjs file <local.html> [--base URL] (offline)',
       '  Page: --outline | [--section N] [--tables] [--match REGEX] [--context 1] [--whole] [--offset N]',
@@ -179,19 +236,22 @@ async function main() {
     if (flags.mode === 'keyword' && typeof flags.keyword !== 'string') throw Error('Expected --keyword TEXT');
     if (flags['reply-id'] && !/^\d+$/.test(flags['reply-id'])) throw Error('Expected --reply-id ID');
     if (flags.limit === '0') throw Error('Expected positive limit');
-    for (const key of ['limit', 'comments', 'replies', 'min-replies']) {
-      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > (key === 'limit' ? 50 : 100000)))
+    for (const key of ['limit', 'comments', 'replies', 'min-replies', 'concurrency', 'max-chars']) {
+      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > (key === 'limit' ? 50 : key === 'concurrency' ? 8 : 1000000)))
         throw Error('Invalid --' + key);
     }
+    if ('concurrency' in flags && Number(flags.concurrency) < 1) throw Error('Invalid --concurrency');
+    const discussionMaxChars = flags['max-chars'] ? Number(flags['max-chars']) : 0;
     if (cmd === 'v2ex') {
-      const query = positional.slice(1).join(' ').trim();
-      if (!query) throw new Error('Missing query for v2ex');
-      const result = await searchV2ex(query, {
+      const queries = collectQueries(positional, flags);
+      if (!queries.length) throw new Error('Missing query for v2ex');
+      const result = await searchV2ex(queries.length === 1 ? queries[0] : queries, {
         limit: flags.limit ? Number(flags.limit) : 8,
         since: typeof flags.since === 'string' ? flags.since : '',
         minReplies: flags['min-replies'] ? Number(flags['min-replies']) : 0,
         repliesPerTopic: flags.replies ? Number(flags.replies) : 0,
         sort: typeof flags.sort === 'string' ? flags.sort : 'sumup',
+        ...(flags.concurrency ? { concurrency: Number(flags.concurrency) } : {}),
         ...cacheOptions,
         timeoutMs,
         allowPrivate,
@@ -199,8 +259,17 @@ async function main() {
       if (flags.json) {
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
       } else {
-        process.stdout.write(`V2EX "${query}" (hits=${result.topics.length}, total=${result.total})\n\n`);
-        process.stdout.write(result.topics.map(formatV2exTopicText).join('\n\n') + '\n');
+        const label = queries.map((q) => `"${q}"`).join(' + ');
+        const dedupedNote = result.deduped ? `, deduped=${result.deduped}` : '';
+        process.stdout.write(`V2EX ${label} (hits=${result.topics.length}, total=${result.total}${dedupedNote})\n\n`);
+        process.stdout.write(
+          formatBudgetedBlocks(
+            result.topics,
+            formatV2exTopicText,
+            (t) => `- [${t.id}] (${t.replies}r) ${t.title} | ${t.url}`,
+            discussionMaxChars,
+          ) + '\n',
+        );
       }
       return;
     }
@@ -223,36 +292,31 @@ async function main() {
     }
 
     if (cmd === 'hn' || cmd === 'hn-item') {
-      const query = positional.slice(1).join(' ').trim();
-      if (!query) throw new Error('Missing query for hn');
+      const queries = cmd === 'hn-item' ? [positional.slice(1).join(' ').trim()].filter(Boolean) : collectQueries(positional, flags);
+      if (!queries.length) throw new Error('Missing query for hn');
       const opts = {
         limit: flags.limit ? Number(flags.limit) : 5,
         comments: flags.comments ? Number(flags.comments) : 6,
+        ...(flags.concurrency ? { concurrency: Number(flags.concurrency) } : {}),
         ...cacheOptions,
         timeoutMs,
         allowPrivate,
       };
       const items =
-        cmd === 'hn-item' ? [await fetchHnItem(query, opts)] : await searchHackerNews(query, opts);
+        cmd === 'hn-item'
+          ? [await fetchHnItem(queries[0], opts)]
+          : await searchHackerNews(queries.length === 1 ? queries[0] : queries, opts);
       if (flags.json) {
         process.stdout.write(JSON.stringify(items, null, 2) + '\n');
       } else {
-        for (const it of items) {
-          process.stdout.write(
-            `=== [${it.created}] (${it.points}pt / ${it.numComments ?? '?'}c) ${it.title} ===\n`,
-          );
-          process.stdout.write(
-            `URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}\n`,
-          );
-          if (it.content) process.stdout.write('OP: ' + it.content + marker(it) + '\n');
-          process.stdout.write(coverage(it) + '\n');
-          for (const c of it.comments) {
-            process.stdout.write(
-              `  - [${c.author}] id=${c.id ?? '-'} depth=${c.depth}: ${c.text}${marker(c)}\n`,
-            );
-          }
-          process.stdout.write('\n');
-        }
+        process.stdout.write(
+          formatBudgetedBlocks(
+            items,
+            formatHnItemText,
+            (it) => `- [${it.id}] (${it.points}pt/${it.numComments ?? '?'}c) ${it.title} | ${it.url}`,
+            discussionMaxChars,
+          ) + '\n',
+        );
       }
       return;
     }
