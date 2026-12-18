@@ -54,8 +54,9 @@ class InstallModes(unittest.TestCase):
 
     def test_fresh_default_install_reports_optional_browser_setup_for_both_clients(self):
         clients = {"codex", "antigravity"}
+        preview = self.install("--init-secrets", "--dry-run")
         for result in (
-            self.install("--init-secrets", "--dry-run"),
+            preview,
             self.install("--init-secrets"),
             self.install("--verify"),
             self.install("--refresh-installed"),
@@ -73,8 +74,11 @@ class InstallModes(unittest.TestCase):
                 self.assertIn(action["guideCommand"], {"python setup.py --browser-mcp-guide",
                                                         "python3 setup.py --browser-mcp-guide"})
         status = self.install("--status")
+        expected_skills = preview["selectedSkills"]
+        self.assertIn("amazon-listing-upload", expected_skills)
         for client in clients:
-            self.assertEqual(status[client]["mountedCount"], 8)
+            self.assertCountEqual(status[client]["mountedSkills"], expected_skills)
+            self.assertEqual(status[client]["mountedCount"], len(expected_skills))
         self.assertTrue(status["codex"]["webRouting"])
         self.assertIn("web-access-routing.md", status["antigravity"]["managedRules"])
         self.assertFalse(self.config.exists())
