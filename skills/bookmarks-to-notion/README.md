@@ -37,13 +37,13 @@
 
 ```bash
 # 1. 列出本机 Chromium 系浏览器 Profile 与书签文件夹
-python3 scripts/bookmarks_tool.py list-folders
+python3 scripts/bookmarks_tool.py list-folders --browser chrome --profile "<配置目录名>"
 
 # 2. 导出指定书签文件夹（自动清洗 Amazon / 1688 链接）
 python3 scripts/bookmarks_tool.py export --browser chrome --profile "Profile 1" --folder "选品文件夹/准备上"
 
-# 3. 读取未收藏的已打开标签页（macOS 支持只读扫描；加 --only-products 只保留电商链接）
-python3 scripts/bookmarks_tool.py list-tabs --browser chrome --only-products
+# 3. 读取未收藏的已打开标签页（仅 macOS 且已明确允许读取该浏览器所有配置的窗口时使用，无法限定 Profile 时请粘贴链接）
+python3 scripts/bookmarks_tool.py list-tabs --browser chrome --all-profiles --only-products
 
 # 4. 直接清洗用户发来的链接列表
 python3 scripts/bookmarks_tool.py parse-urls "https://www.amazon.com/dp/B0EXAMPLE1?th=1" "https://detail.1688.com/offer/123456789012.html"

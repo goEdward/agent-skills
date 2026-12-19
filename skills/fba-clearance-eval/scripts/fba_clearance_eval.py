@@ -649,11 +649,21 @@ def evaluate_clearance(
             if fx_cache is not None:
                 fx_cache["USD"] = (usd_fx, "live" if live_usd else "default")
 
+    if daily_sales is not None and (not math.isfinite(daily_sales) or daily_sales < 0):
+        raise ValueError("日销必须是非负有限数值")
+    if months is not None and months < 1:
+        raise ValueError("观察月数必须大于零")
+    if expected_net_payout is not None and not math.isfinite(expected_net_payout):
+        raise ValueError("净回款必须是有限数值")
     months_source = "explicit"
     if months is None:
         if qty and qty > 0 and daily_sales and daily_sales > 0:
             months = max(1, math.ceil(qty / (daily_sales * 30.0)))
             months_source = "estimated_from_sales"
+        elif daily_sales == 0:
+            # Keep a one-month cost preview without implying sell-through.
+            months = 1
+            months_source = "zero_sales_preview"
         else:
             months = 1
             months_source = "default"
@@ -765,6 +775,12 @@ def evaluate_clearance(
                 "⚠️ 仓储占比高但站内净回款仍优于直接弃置：建议设定截止日期快速秒清，勿拖延"
             )
 
+    if months_source == "zero_sales_preview":
+        status = "NEEDS_HORIZON"
+        verdict = "日销为零，无法估算清完时间。仅列首月费用，请指定观察期后比较方案。"
+    elif daily_sales == 0:
+        verdict = f"零销量下的 {months} 个月观察情景，未预测清完时间。" + verdict
+
     batch_totals = None
     if qty and qty > 0:
         batch_totals = {
@@ -804,6 +820,8 @@ def evaluate_clearance(
         "vol_site_unit": site.vol_unit,
         "months": months,
         "months_source": months_source,
+        "fee_schedule": "2026",
+        "inventory_basis": "按期初数量全期在库计算，未扣减期间售出量",
         "monthly_breakdown": monthly_breakdown,
         "total_base": round(total_base, 4),
         "total_aged": round(total_aged, 4),
@@ -828,6 +846,13 @@ def evaluate_clearance(
         "status": status,
         "verdict": verdict,
     }
+
+
+def _payout(values, row):
+    amounts = {float(value) for value in values if value is not None and value != ""}
+    if len(amounts) > 1:
+        raise ValueError(f"第 {row} 条净回款字段冲突，请核对 expected_net_payout 和 net_payout")
+    return next(iter(amounts), None)
 
 
 def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> dict[str, Any]:
@@ -860,11 +885,7 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             weight_g=float(w_g) if w_g is not None else None,
             qty=int(item["qty"]) if item.get("qty") is not None else None,
             daily_sales=float(item["daily_sales"]) if item.get("daily_sales") is not None else None,
-            expected_net_payout=(
-                float(item["expected_net_payout"])
-                if item.get("expected_net_payout") is not None
-                else None
-            ),
+            expected_net_payout=_payout((item.get("expected_net_payout"), item.get("net_payout")), idx),
             sku=item.get("sku") or f"SKU-{idx}",
             category=str(item.get("category") or "standard").lower(),
             size_tier=str(item.get("size_tier") or "auto").lower(),
@@ -875,6 +896,7 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
 
     summary_rmb = {
         "count": len(results),
+        "needs_horizon": sum(r["status"] == "NEEDS_HORIZON" for r in results),
         "keep_clearing": sum(1 for r in results if r["status"] == "KEEP_CLEARING"),
         "borderline": sum(1 for r in results if r["status"] == "BORDERLINE"),
         "stop_or_flash": sum(1 for r in results if r["status"] == "STOP_OR_FLASH_CLEAR"),
@@ -1113,7 +1135,7 @@ def table_to_batch_items(
         daily_val = _parse_float_cell(_pick_col(norm, ("daily_sales", "日销", "日均销量")))
         if daily_val is None:
             t30 = _parse_float_cell(_pick_col(norm, ("units_shipped_t30", "30天销量")))
-            if t30 is not None and t30 > 0:
+            if t30 is not None:
                 daily_val = t30 / 30.0
         months_val = _parse_float_cell(_pick_col(norm, ("months", "预计月数", "清库月数")))
 
@@ -1121,7 +1143,8 @@ def table_to_batch_items(
         if cat_raw and "non" in cat_raw.lower():
             cat_raw = "standard"
         size_raw = _pick_col(norm, ("size_tier", "product_size_tier", "尺寸分段"))
-        net_pay = _parse_float_cell(_pick_col(norm, ("expected_net_payout", "net_payout", "预期净回款")))
+        net_pay = _payout((_parse_float_cell(norm.get(key)) for key in
+                           ("expected_net_payout", "net_payout", "预期净回款")), idx)
 
         item: dict[str, Any] = {
             "sku": sku,
@@ -1142,7 +1165,7 @@ def table_to_batch_items(
             item["weight_lb"] = w_lb
         if qty_val is not None and qty_val > 0:
             item["qty"] = int(qty_val)
-        if daily_val is not None and daily_val > 0:
+        if daily_val is not None:
             item["daily_sales"] = daily_val
         if cat_raw:
             item["category"] = cat_raw
@@ -1168,6 +1191,10 @@ def export_batch_csv(batch_res: dict[str, Any], out_path: Path) -> None:
         "cost_local",
         "half_cost_local",
         "months",
+        "months_source",
+        "expected_net_payout",
+        "fee_schedule",
+        "inventory_basis",
         "total_base",
         "total_aged",
         "total_storage",
@@ -1283,6 +1310,7 @@ def print_report(res: dict[str, Any]) -> None:
             )
 
     print("-" * 64)
+    print(f"费表版本 {res['fee_schedule']}。整批费用{res['inventory_basis']}。")
     print(f"🧭 建议结论: {res['verdict']}")
     print("=" * 64 + "\n")
 

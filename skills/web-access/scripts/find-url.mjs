@@ -8,6 +8,7 @@
 //   <关键词>             空格分词、多词 AND，匹配 title + url；可省略
 //   --only <source>      限定数据源（bookmarks / history），默认两者都查
 //   --browser <id>       限定浏览器（chrome / chrome-canary / chromium / edge），默认遍历所有已安装的
+//   --profile <dir>      限定一个配置目录名，须与 --browser 同用，找不到即停止
 //   --limit N            条数上限，默认 20；0 = 不限
 //   --since <window>     时间窗（仅作用于历史）。1d / 7h / 30m 或 YYYY-MM-DD
 //   --sort recent|visits 历史排序：按最近访问 / 按访问次数，默认 recent
@@ -35,7 +36,12 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i];
     if (v === '--only')         a.only    = argv[++i];
-    else if (v === '--browser') a.browser = argv[++i];
+    else if (v === '--browser' || v === '--profile') {
+      const key = v.slice(2);
+      const value = argv[++i];
+      if (!value?.trim() || value.startsWith('--') || a[key]) die(`${v} 需唯一非空参数`);
+      a[key] = value;
+    }
     else if (v === '--limit')   a.limit   = parseInt(argv[++i], 10);
     else if (v === '--since')   a.since   = parseSince(argv[++i]);
     else if (v === '--sort')    a.sort    = argv[++i];
@@ -44,6 +50,8 @@ function parseArgs(argv) {
     else if (v.startsWith('--')) die(`未知参数: ${v}`);
     else a.keywords.push(v);
   }
+  if (a.profile && (!a.browser || ['.', '..'].includes(a.profile) ||
+      /[\\/:]/.test(a.profile))) die('--profile 需配合 --browser 并使用配置目录名');
   if (a.only && !['bookmarks', 'history'].includes(a.only)) die(`--only 仅支持 bookmarks|history`);
   if (!['recent', 'visits'].includes(a.sort)) die(`--sort 仅支持 recent|visits`);
   if (Number.isNaN(a.limit) || a.limit < 0) die('--limit 需为非负整数');
@@ -272,7 +280,13 @@ const doHistory   = args.only !== 'bookmarks';
 const bookmarks = [];
 const history = [];
 for (const browser of browsers) {
-  const profiles = listProfiles(browser.dir);
+  let profiles = listProfiles(browser.dir);
+  if (args.profile) {
+    profiles = profiles.filter(p => p.dir === args.profile);
+    if (profiles.length !== 1 || !fs.existsSync(path.join(browser.dir, args.profile))) {
+      die('未找到指定的 Profile，已停止');
+    }
+  }
   for (const p of profiles) {
     const pDir = path.join(browser.dir, p.dir);
     if (!fs.existsSync(pDir)) continue;

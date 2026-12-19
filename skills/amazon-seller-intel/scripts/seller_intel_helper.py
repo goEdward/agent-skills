@@ -208,39 +208,24 @@ def parse_seller_target(raw: str, default_site: str = "US") -> dict[str, Any]:
         url_candidate = text if "://" in text else f"https://{text}"
         parsed = urlparse(url_candidate)
         host = (parsed.hostname or "").lower()
-        if host.startswith("m."):
-            host = host[2:]
-        if host.startswith("smile."):
-            host = host[6:]
-        if host in DOMAIN_TO_SITE:
-            site = DOMAIN_TO_SITE[host]
-        elif "amazon." in host:
-            # Handle regional subdomains like www.amazon.co.uk
-            parts = host.split("amazon.", 1)[1]
-            lookup = f"amazon.{parts}"
-            if lookup in DOMAIN_TO_SITE:
-                site = DOMAIN_TO_SITE[lookup]
-            else:
-                raise ValueError(f"Unrecognized Amazon domain: {host}")
-        else:
-            raise ValueError(f"Input is neither an Amazon URL nor a valid Seller ID: {raw}")
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError("Expected an HTTP(S) Amazon URL")
+        site = next((code for domain, code in DOMAIN_TO_SITE.items()
+                     if host == domain or host.endswith("." + domain)), None)
+        if site is None:
+            raise ValueError(f"Unrecognized Amazon domain: {host}")
 
         qs = parse_qs(parsed.query)
         mp_values = qs.get("marketplaceID") or qs.get("marketplaceId") or []
         if mp_values and mp_values[0] in MARKETPLACE_ID_TO_SITE:
             site = MARKETPLACE_ID_TO_SITE[mp_values[0]]
 
-        for key in ("seller", "me", "merchant", "smid"):
-            vals = qs.get(key)
-            if vals and vals[0].strip():
-                seller_id = vals[0].strip().upper()
-                break
-
-        if not seller_id:
-            # Fallback regex in path/query
-            m = re.search(r"(?:seller|me|merchant|smid)=([A-Z0-9]{11,17})", text, re.I)
-            if m:
-                seller_id = m.group(1).upper()
+        ids = {value.strip().upper() for key, values in qs.items()
+               if key.lower() in {"seller", "me", "merchant", "smid"}
+               for value in values if value.strip()}
+        if len(ids) > 1:
+            raise ValueError("Multiple conflicting Seller IDs")
+        seller_id = next(iter(ids), "")
 
     if not SELLER_ID_RE.match(seller_id):
         raise ValueError(f"Could not extract a valid Amazon Seller ID from: {raw}")

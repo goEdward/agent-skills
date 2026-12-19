@@ -107,6 +107,7 @@
 | Skill | 调用 | 示例请求 |
 | --- | --- | --- |
 | web-access | 联网优先 | 搜知无不言卖家用什么办公软件 |
+| bookmarks-to-notion | 自动 | 把这几个选品链接整理到 Notion，先预览 |
 | amazon-seller-intel | 自动 | 查卖家，看看这家店有哪些关联公司 |
 | fba-clearance-eval | 自动 | 比较 FBA 清库存和移除成本 |
 | ip-infringement-check | 自动 | 排查这款商品的外观专利风险 |
@@ -122,6 +123,7 @@
 
 | Skill | 作用 | 默认安装 | 本地隐私配置文件（仓库外，更新永不覆盖） |
 | :--- | :--- | :---: | :--- |
+| [`bookmarks-to-notion`](./skills/bookmarks-to-notion/README.md) | 选品链接整理、同款归并、Notion 同步与可选定价 | ✅ | `~/.config/agent-secrets/bookmarks-to-notion/config.json`（可选） |
 | [`amazon-seller-intel`](./skills/amazon-seller-intel/README.md) | 卖家背调、品牌及关联店铺调查 | ✅ | 无必填配置 |
 | [`fba-clearance-eval`](./skills/fba-clearance-eval/README.md) | 库存清理与移除费用比较 | ✅ | 无必填配置 |
 | [`ip-infringement-check`](./skills/ip-infringement-check/README.md) | 专利、商标与版权风险初筛 | ✅ | 无必填配置 |

@@ -37,6 +37,16 @@ class TestSellerIntelHelper(unittest.TestCase):
         self.assertEqual(uk["domain"], "www.amazon.co.uk")
         self.assertEqual(uk["default_zip"], "SW1A 1AA")
 
+    def test_exact_host_and_identifier_boundaries(self):
+        for target in ("notamazon.com/?seller=A1EXAMPLE00001",
+                       "amazon.com/?name=A1EXAMPLE00001",
+                       "amazon.com/?seller=A1EXAMPLE00001&smid=A2EXAMPLE00002",
+                       "amazon.com/#seller=A1EXAMPLE00001"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                helper.parse_seller_target(target)
+        self.assertEqual(helper.parse_seller_target(
+            "m.amazon.co.uk/s?SMID=A1EXAMPLE00001")["site"], "UK")
+
     def test_parse_invalid_raises(self) -> None:
         with self.assertRaises(ValueError):
             helper.parse_seller_target("https://example.com/sp?seller=A1EXAMPLE00001")
