@@ -201,6 +201,63 @@ class AuditorTests(unittest.TestCase):
         out = json.loads(run("outline", "demo-skill", "scripts/engine.py", "--json"))
         self.assertEqual(out["blocks"][0]["ledgerState"], "stale")
 
+    def test_budgeted_plan_slice_and_record(self):
+        def run(*args):
+            return run_auditor(*args, repo=self.repo, ledger=self.ledger)
+        def result(*args):
+            r = run(*args, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        for budget, n in (("quick", 1), ("standard", 2), ("deep", 3)):
+            plan = result("plan", "demo-skill", "--budget", budget, "--max-tokens", "3000")
+            self.assertLessEqual(len(plan["selected"]), n)
+            self.assertLessEqual(plan["allocated"], 3000)
+            self.assertTrue(plan["selected"])
+        cmd = ("slice", "demo-skill", "--symbol", "tested_helper", "--with-callers", "--with-tests")
+        small = result(*cmd, "--max-tokens", "2")
+        self.assertTrue(small["omitted"])
+        self.assertIsNone(small["recordArgs"])
+        self.assertLessEqual(small["tokens"], 2)
+        src = self.repo / "skills/demo-skill/scripts/engine.py"
+        with src.open("a", encoding="utf-8") as fp:
+            fp.write("\ndef caller():\n    return tested_helper(2)\n")
+        full = result(*cmd, "--file", "scripts\\engine.py")
+        self.assertIn("test mention", full["content"])
+        self.assertIn("caller scripts/engine.py", full["content"])
+        self.assertIn("L4 def tested_helper", full["content"])
+        self.assertFalse(self.ledger.exists())
+        self.assertNotEqual(run("slice", "demo-skill", "--file", "../other/SKILL.md").returncode, 0)
+        rec = [*full["recordArgs"], "--status", "clean"]
+        self.assertEqual(run(*rec).returncode, 0)
+        src.write_text(src.read_text(encoding="utf-8").replace("return x + 1", "return x + 3"), encoding="utf-8")
+        self.assertNotEqual(run(*rec).returncode, 0)
+        rule = result("slice", "demo-skill", "--file", "references/core.md")
+        self.assertEqual(run(*rule["recordArgs"], "--status", "clean").returncode, 0)
+
+    def test_git_verified_diff_and_deferred_priority(self):
+        import shutil
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        def run(*args):
+            r = run_auditor(*args, repo=self.repo, ledger=self.ledger)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        src = self.repo / "skills/demo-skill/scripts/engine.py"
+        for args in [("init", "-q"), ("add", "skills"), ("commit", "-qm", "fixture")]:
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.com",
+                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=disabled-hooks", *args],
+                           cwd=self.repo, check=True, capture_output=True)
+        rec = ("ledger", "record", "--skill", "demo-skill")
+        run(*rec, "--kind", "script-block", "--target", "scripts/engine.py:B1", "--lines", "4-5",
+            "--files", "skills/demo-skill/scripts/engine.py", "--status", "clean")
+        src.write_text(src.read_text(encoding="utf-8").replace("return x + 1", "return x + 4"), encoding="utf-8")
+        data = json.loads(run("slice", "demo-skill", "--symbol", "tested_helper", "--json"))
+        self.assertIn("-    return x + 1", data["content"])
+        self.assertIn("+    return x + 4", data["content"])
+        run(*rec, "--kind", "lens", "--target", "D3", "--status", "deferred", "--severity", "P0")
+        plan = json.loads(run("plan", "demo-skill", "--json"))
+        self.assertEqual(plan["selected"][0]["state"], "deferred")
+
     def test_overview_and_map_detect_l1_warnings(self) -> None:
         ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
         self.assertEqual(ov.returncode, 0, ov.stderr)
@@ -489,7 +546,8 @@ class AuditorTests(unittest.TestCase):
 
         copied_skill = Path(self._tmp.name) / "external-mount" / "skill-auditor"
         (copied_skill / "scripts").mkdir(parents=True)
-        shutil.copy2(AUDITOR_SCRIPT, copied_skill / "scripts" / "auditor.py")
+        for module in AUDITOR_SCRIPT.parent.glob("*.py"):
+            shutil.copy2(module, copied_skill / "scripts" / module.name)
         (copied_skill / ".agent-skills-managed.json").write_text(
             json.dumps(
                 {

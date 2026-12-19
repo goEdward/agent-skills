@@ -940,6 +940,8 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
             if ref.startswith("references/") and not ref.startswith("references/site-patterns/") and ref.endswith(".md"):
                 add_pair(info["path"], ref, "cross-referenced rule pair")
 
+    pairs.sort(key=lambda p: ({"stale": 0, "unreviewed": 1, "fresh": 2}[p["ledgerState"]],
+                              "override" not in p["reason"]))
     return {
         "skill": skill_name,
         "docCount": len(docs_info),
@@ -1347,6 +1349,8 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
     skill_bucket = ledger.setdefault("skills", {}).setdefault(args.skill, {"entries": {}, "deferred": []})
 
     digest = compute_target_hash(repo, files, norm_lines) if files else ""
+    if args.expect_hash and args.expect_hash != digest:
+        raise SystemExit("ERROR: Source changed since review. Extract and review the current slice.")
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     if args.status == "deferred":
@@ -1454,6 +1458,8 @@ def main() -> int:
     parser.add_argument("--ledger", type=Path, default=None, help="Path to audit ledger JSON")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    import review
+    review.arguments(sub)
     p_diff = sub.add_parser("diff", help="Compare reviewed source with live functions and module code")
     p_diff.add_argument("skill")
     p_diff.add_argument("--json", action="store_true")
@@ -1489,6 +1495,7 @@ def main() -> int:
     p_lr.add_argument("--status", choices=["clean", "fixed", "deferred"], required=True)
     p_lr.add_argument("--files", help="Comma-separated repo-relative file paths for hash tracking")
     p_lr.add_argument("--lines", help="Optional line range like 1-480 (when tracking a single script block)")
+    p_lr.add_argument("--expect-hash", help="Refuse recording when source differs from slice")
     p_lr.add_argument("--severity", choices=["P0", "P1"], default="P1")
     p_lr.add_argument("--deferred-id", help="Optional custom deferred ID")
     p_lr.add_argument("--note", default="", help="Brief strictly technical note (no private data)")
@@ -1507,6 +1514,8 @@ def main() -> int:
         root = repo / "skills"
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.skill) or (root / args.skill).resolve().parent != root.resolve():
             parser.error("Invalid skill name or path")
+    if args.command in {"plan", "slice"}:
+        return review.run(sys.modules[__name__], repo, ledger, args)
     if args.command == "diff":
         result = script_diff(repo, args.skill, ledger)
         if args.json:
