@@ -241,6 +241,21 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             self.assertEqual(SYNC.detect_changed_skills_with_code(repo), ["demo"])
             self.assertTrue(SYNC.detect_changed_root_tests(repo))
 
+    def test_empty_target_and_misplaced_tests_are_not_green(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            skill = repo / "skills" / "demo"
+            scripts = skill / "scripts"
+            scripts.mkdir(parents=True)
+            self.assertFalse(SYNC.run_skill_tests(repo, skill_names=["demo"])["ok"])
+            misplaced = scripts / "test_empty.py"
+            misplaced.write_text("# empty", encoding="utf8")
+            self.assertFalse(SYNC.run_skill_tests(repo, run_all=True)["ok"])
+            tests = skill / "tests"
+            tests.mkdir()
+            misplaced.rename(tests / misplaced.name)
+            self.assertFalse(SYNC.run_skill_tests(repo, run_all=True)["ok"])
+
     def test_root_unittest_sets_pythonutf8_and_collects_failure_details(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()

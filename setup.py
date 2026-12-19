@@ -1360,7 +1360,7 @@ def missing_dependencies(names: set[str]) -> list[str]:
         missing.append("python")
     if "web-access" in names and not check_node_version()[0]:
         missing.append("node")
-    if "amazon-ads-optimizer" in names:
+    if names & {"amazon-ads-optimizer", "amazon-listing-upload"}:
         probe = subprocess.run([sys.executable, "-B", "-c", "import openpyxl"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if probe.returncode:
@@ -1374,7 +1374,7 @@ def report_dependencies(summary: dict, names: set[str], quiet: bool) -> None:
     if missing and not quiet:
         print("Missing dependencies:", ", ".join(missing))
         print("Use bootstrap for Python 3.10+, --install-deps node for web scripts (22+), "
-              "or --install-deps openpyxl for ad Excel files.")
+              "or --install-deps openpyxl for listing templates and ad Excel files.")
 
 
 def install_dependency(package: str) -> int:
@@ -1765,12 +1765,12 @@ def run_verify(
             item["mounts"]["claude"] = _verify_agent_mount("claude", CLAUDE_SKILLS_DIR, skill)
 
         # Runtime dependency checks per skill
-        if name == "amazon-ads-optimizer":
+        if name in {"amazon-ads-optimizer", "amazon-listing-upload"}:
             item["runtime"]["python"] = py_ver
             item["runtime"]["openpyxl"] = has_openpyxl
             if sys.version_info < (3, 10):
                 warnings.append(
-                    f"[runtime] amazon-ads-optimizer requires Python 3.10+ (current launcher: {py_ver})"
+                    f"[runtime] {name} requires Python 3.10+ (current launcher: {py_ver})"
                 )
                 onboarding_actions.append(
                     {
@@ -1781,15 +1781,19 @@ def run_verify(
                     }
                 )
             if not has_openpyxl:
+                required = name == "amazon-listing-upload"
                 warnings.append(
+                    "[runtime] amazon-listing-upload requires openpyxl for template processing"
+                    if required else
                     "[runtime] amazon-ads-optimizer Excel (.xlsx) input needs openpyxl (pip install openpyxl); CSV works without it"
                 )
                 onboarding_actions.append(
                     {
                         "skill": name,
                         "kind": "dependency",
-                        "optional": True,
-                        "action": "Install openpyxl if you analyze Excel (.xlsx) Amazon ad reports (CSV works without it).",
+                        "optional": not required,
+                        "action": ("Install openpyxl to process listing templates." if required else
+                                   "Install openpyxl if you analyze Excel (.xlsx) Amazon ad reports (CSV works without it)."),
                         "command": "python -m pip install openpyxl",
                     }
                 )

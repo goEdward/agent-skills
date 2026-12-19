@@ -10,6 +10,7 @@ from pathlib import Path
 from xml.dom import minidom
 from zipfile import ZipFile
 from openpyxl import load_workbook
+from openpyxl.utils.cell import range_boundaries
 from openpyxl.utils import column_index_from_string as index, get_column_letter as letter
 
 HOME = Path.home() / '.amazon-listing-upload'
@@ -118,6 +119,16 @@ def patch(xml, edits):
             el = el.appendChild(doc.createElementNS(NS,'t'))
             el.setAttribute('xml:space','preserve')
         el.appendChild(doc.createTextNode(v))
+    # Streaming readers respect the declared extent even if later rows exist.
+    dimensions = doc.getElementsByTagNameNS(NS, 'dimension')
+    if dimensions and edits:
+        dim, = dimensions
+        left, top, right, bottom = range_boundaries(dim.getAttribute('ref'))
+        for address in edits:
+            col, row, _, _ = range_boundaries(address)
+            left, top = min(left, col), min(top, row)
+            right, bottom = max(right, col), max(bottom, row)
+        dim.setAttribute('ref', f'{letter(left)}{top}:{letter(right)}{bottom}')
     return doc.toxml(encoding='utf-8')
 
 
@@ -203,6 +214,15 @@ def build(data, sheet, edits):
     result = buf.getvalue()
     with ZipFile(io.BytesIO(result)) as z, ZipFile(io.BytesIO(data)) as orig:
         check(not z.testzip() and all(z.read(n)==orig.read(n) for n in z.namelist() if n!=name), '文件结构异常')
+    stream = load_workbook(io.BytesIO(result), read_only=True)
+    try:
+        ws = stream[sheet]
+        for addr in edits:
+            col, row, _, _ = range_boundaries(addr)
+            check((ws.max_row is None or row <= ws.max_row) and
+                  (ws.max_column is None or col <= ws.max_column), '只读范围遗漏 '+addr)
+    finally:
+        stream.close()
     errors = differences(result,sheet,edits)
     check(not errors,dump(errors))
     return result

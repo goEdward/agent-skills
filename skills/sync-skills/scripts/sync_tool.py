@@ -679,6 +679,9 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
             )
             ok = proc.returncode == 0
             tail = _combine_process_output(proc)
+            if ok and re.search(r"(?m)^Ran 0 tests? in ", proc.stderr):
+                ok = False
+                tail.append("No unittest cases collected")
             results.append(
                 {
                     "skill": name,
@@ -726,6 +729,13 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                     }
                 )
 
+        misplaced = any((sdir / "scripts").glob("test_*.py"))
+        if misplaced or (skill_names is not None and not results):
+            results.append({
+                "skill": name, "runner": "discovery", "ok": False,
+                "summary": ("Uncollected scripts/test_*.py" if misplaced else "No test suite collected"),
+                "details": "Use tests/test_*.py, scripts/selftest.py or scripts/*.test.mjs.",
+            })
         return results
 
     def timed_group(name: str | None) -> list[dict[str, Any]]:

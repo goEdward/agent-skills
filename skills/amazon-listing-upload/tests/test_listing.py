@@ -3,6 +3,8 @@ import json
 import unittest
 from pathlib import Path
 from openpyxl import Workbook
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import listing as l
 
 
@@ -22,6 +24,46 @@ class Test(unittest.TestCase):
         wb.save(buf)
         self.data = buf.getvalue()
         p['sha256'] = l.digest(self.data)
+
+    def test_streaming_reader_sees_every_sku_and_keeps_existing_extent(self):
+        from copy import deepcopy
+        from openpyxl import load_workbook
+        second = deepcopy(self.row)
+        second['values']['sku'] = '000013'
+        self.p['rows'].append(second)
+        for extra in (False, True):
+            data = self.data
+            if extra:
+                book = load_workbook(io.BytesIO(data))
+                book.active['Z30'] = 'preserve'
+                buf = io.BytesIO()
+                book.save(buf)
+                book.close()
+                data = buf.getvalue()
+            self.p['sha256'] = l.digest(data)
+            out = l.build(data, 'Template', l.plan(data, self.p))
+            for streaming in (True, False):
+                book = load_workbook(io.BytesIO(out), read_only=streaming)
+                try:
+                    values = list(book.active.values)
+                    self.assertEqual([v[0] for v in values[3:5]], ['000012', '000013'])
+                    if extra:
+                        self.assertEqual(values[-1][-1], 'preserve')
+                finally:
+                    book.close()
+
+    def test_installer_detects_missing_excel_support(self):
+        import runpy
+        from unittest.mock import patch
+        root = Path(__file__).resolve().parents[3]
+        if not (root / 'setup.py').is_file():
+            self.skipTest('installer test requires a repository checkout')
+        setup = runpy.run_path(str(root / 'setup.py'))
+        with patch('subprocess.run') as probe:
+            probe.return_value.returncode = 1
+            self.assertEqual(setup['missing_dependencies']({'amazon-listing-upload'}), ['openpyxl'])
+            probe.return_value.returncode = 0
+            self.assertEqual(setup['missing_dependencies']({'amazon-listing-upload'}), [])
 
     def test_copy(self):
         edits = l.plan(self.data,self.p)
