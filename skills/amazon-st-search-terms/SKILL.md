@@ -25,6 +25,12 @@ This skill generates Amazon backend Search Terms from:
 
 Do not use this skill for listing title writing, bullet writing, Amazon Ads search-term reports, product research, SellerSprite scans, or policy research unless the user explicitly invokes `/amazon-st-search-terms` or `$amazon-st-search-terms`.
 
+## 可选 Notion 商品卡协作
+
+仅当用户指定 Notion 卡片、要求写回或明确沿用已绑定卡时，先从当前挂载的同级技能目录定位 `bookmarks-to-notion/references/listing-card.md`，读取其中的页面绑定与校验流程。只复用该参考和脚本，不启动书签入库。未装共享组件时可让用户提供原文走独立流程，不自动写回。
+
+生成前 inspect 最新卡片，使用明确站点和目标语言 title、bullets 作为下方必需输入。亮点不参与标题去重。仍须用户提供真实竞品搜索词排行或明确指定卡片中的词表，不能用竞品链接替代。只在用户确认写入时，用 scope=st、最终 search_terms 和字节脚本原始 fit 结果执行 plan、定点更新与 verify。标题或五点已变时停止写入，说明需重新核对。保留本技能原有手动门槛和输出要求。
+
 ## Required Inputs
 
 Before generating anything, verify the user provided all required inputs:

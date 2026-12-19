@@ -70,3 +70,7 @@ python3 scripts/bookmarks_tool.py cache-update < updated_cards.json
 | 帮我查一下我上周在浏览器里看过的一篇技术文章 | 不触发 `bookmarks-to-notion`（应交由 `web-access` 查历史） |
 | 帮我把这份会议纪要整理成 Notion 文档 | 不触发 `bookmarks-to-notion`（应交由通用 Notion 技能） |
 | 只用卖家精灵算一下这个商品的利润，不用同步到 Notion | 不触发 `bookmarks-to-notion` |
+
+## 商品卡文案协作
+
+[共享协议](references/listing-card.md)与 `scripts/listing_card.py` 提供独立的栏目提取、局部变更计划、回读校验和本机 ST 变更检测。无需额外服务。仅在授权后用 Notion 连接器写入。选品建卡不会自动启动其他技能。

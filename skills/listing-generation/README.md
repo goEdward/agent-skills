@@ -23,3 +23,7 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
   ```bash
   python3 -X utf8 "<SKILL_DIR>/scripts/selftest.py"
   ```
+
+## 可选的商品卡协作
+
+“$listing-generation 参考这张 Notion 卡片写美国站文案，先给我看。” 选定版本后可说“把这一版写入刚才那张卡片”。 搭配 bookmarks-to-notion 的共享脚本，默认只读。未指定卡片时保持原有独立输入方式。
