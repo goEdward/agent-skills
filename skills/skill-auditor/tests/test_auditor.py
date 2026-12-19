@@ -159,6 +159,48 @@ class AuditorTests(unittest.TestCase):
         (skill / "references/core.md").write_text("changed", encoding="utf-8")
         self.assertEqual(len(json.loads(run("map", "demo-skill", "--json").stdout)["ledger"]["stale"]), 1)
 
+    def test_diff_relocation_changes_and_missing(self):
+        def run(*args):
+            r = run_auditor(*args, repo=self.repo, ledger=self.ledger)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        src = self.repo / "skills/demo-skill/scripts/engine.py"
+        src.write_text("def f():\n    return 1\n\ndef g():\n    return 2\n", encoding="utf-8")
+        run("ledger", "record", "--skill", "demo-skill", "--kind", "script-block", "--target",
+            "scripts/engine.py:B1", "--files", "skills/demo-skill/scripts/engine.py", "--lines", "1-5", "--status", "clean")
+        before = self.ledger.read_bytes()
+        def diff():
+            return next(f for f in json.loads(run("diff", "demo-skill", "--json"))["files"] if f["path"].endswith("engine.py"))
+        self.assertEqual(diff()["state"], "fresh")
+        src.write_text("\n" + src.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(diff()["state"], "moved")
+        src.write_text("LIMIT=3\ndef f():\n    return 1\n\ndef h():\n    return 4\n", encoding="utf-8")
+        f = diff()
+        self.assertEqual(f["state"], "partial")
+        self.assertEqual(f["missingSymbols"], ["g"])
+        self.assertEqual([p["state"] for p in f["parts"]], ["unreviewed", "moved", "unreviewed"])
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_legacy_range_without_git(self):
+        def run(*args):
+            r = run_auditor(*args, repo=self.repo, ledger=self.ledger)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        run("ledger", "record", "--skill", "demo-skill", "--kind", "script-block", "--target",
+            "scripts/engine.py:B1", "--files", "skills/demo-skill/scripts/engine.py", "--lines", "4-5", "--status", "clean")
+        data = json.loads(self.ledger.read_text(encoding="utf-8"))
+        e = next(iter(data["skills"]["demo-skill"]["entries"].values()))
+        del e["symbols"], e["anchor"]
+        data["schemaVersion"] = 1
+        self.ledger.write_text(json.dumps(data), encoding="utf-8")
+        src = self.repo / "skills/demo-skill/scripts/engine.py"
+        src.write_text("# new\n" + src.read_text(encoding="utf-8"), encoding="utf-8")
+        out = json.loads(run("outline", "demo-skill", "scripts/engine.py", "--json"))
+        self.assertEqual(out["blocks"][0]["ledgerState"], "partial")
+        src.write_text(src.read_text(encoding="utf-8") * 2, encoding="utf-8")
+        out = json.loads(run("outline", "demo-skill", "scripts/engine.py", "--json"))
+        self.assertEqual(out["blocks"][0]["ledgerState"], "stale")
+
     def test_overview_and_map_detect_l1_warnings(self) -> None:
         ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
         self.assertEqual(ov.returncode, 0, ov.stderr)
