@@ -10,7 +10,11 @@ metadata:
 
 更新本技能先读 [README](README.md#update)。
 
-## Mission & Core Rules
+## 先判断用户要查到哪一步
+
+“只查主体”“这家店是哪家公司”“只核实注册名”等限定主体的请求到此分流。缺店铺、站点或身份线索先补齐。用下方解析脚本核实卖家标识和公开店铺主体，必要时以登记信息交叉验证。只返回店铺、法定主体、证据链接和不确定项，证据不足就说明缺口。遵守联网与访问限制，跳过销量、关联公司、招聘、品牌矩阵、1688 和完整报告。用户另要求关联店铺或供应链时再按相应范围展开。
+
+## Mission & Core Rules (full investigation)
 
 **Goal**: Given minimal user clues (a seller link, Seller ID, Chinese/English company name, brand, or ASIN), recursively cross-verify and feed every newly discovered anchor into the next hop until you build a complete profile of **who the company is, what brands & multi-platform stores it operates, what it sells, how it operates (traits/scale), its IP risks, and how to reverse-source its products on 1688**. Do **not** stop early just because the first search misses Amazon.
 

@@ -491,6 +491,8 @@ def cmd_list_tabs(args: argparse.Namespace) -> int:
             )
         )
         return 0
+    if not args.all_profiles:
+        raise ValueError("无法按 Profile 隔离窗口。请使用指定书签文件夹或粘贴链接。")
     records = read_macos_browser_tabs(browser_family)
     items = filter_tab_records(records, only_products=args.only_products, dedupe=args.dedupe)
     print(
@@ -711,6 +713,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_tabs = sub.add_parser("list-tabs", help="Read-only list of open browser tabs (macOS native).")
     p_tabs.add_argument("--browser", choices=["chrome", "chrome-canary", "edge", "chromium"], default="chrome")
+    p_tabs.add_argument("--all-profiles", action="store_true",
+                        help="Only with explicit permission to read all windows of this browser.")
     p_tabs.add_argument("--only-products", action="store_true", help="Keep only Amazon and 1688 URLs.")
     p_tabs.add_argument("--dedupe", action="store_true", help="Deduplicate by cleaned URL.")
     p_tabs.set_defaults(func=cmd_list_tabs)

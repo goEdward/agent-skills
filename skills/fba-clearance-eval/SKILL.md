@@ -49,7 +49,7 @@ Optional inputs (pass directly to script whenever mentioned, without pre-convert
 - `age_days`: current inventory age in days (if omitted and user asks about aged stock, run with `0` or ask; if user provides a range/tier like "270天+", clarify or pass the boundary and note it).
 - `months`: expected months left to clear (or pass `qty` + `daily_sales` so the script computes months automatically).
 - `weight_g` or `weight_lb`: enables exact removal / disposal / liquidation fee comparison.
-- `net_payout`: expected post-fee net cash payout per unit in marketplace currency (selling price minus referral fee, FBA fulfillment fee, and ad spend).
+- `expected_net_payout` (JSON/table alias `net_payout`, CLI `--net-payout`; never pass conflicting values): expected post-fee net cash payout per unit in marketplace currency (selling price minus referral fee, FBA fulfillment fee, and ad spend).
 - `fx` / `--live-fx`: use `--live-fx` when user asks for current exchange rate or wants fresh conversion (falls back cleanly to built-in rates if offline).
 
 If any of the 3 required inputs (`site`, `cost_rmb`, `volume/dimensions`) is missing, ask concisely before running.
@@ -87,7 +87,9 @@ If `--months` is not specified for a slow SKU, you may run `--months 1` and `--m
 ### 3. Present Results Clearly
 
 Using only the exact numbers from the JSON output:
-- Lead with the **verdict** (`KEEP_CLEARING` / `BORDERLINE` / `STOP_OR_FLASH_CLEAR`) and the **50% landed-cost remaining value & retention %**.
+- 零日销且无期限时，`NEEDS_HORIZON` 仅预览首月成本，不建议继续或移除。另算 1、3 个月持有情景，明确无清完日期。用户已定期限则只按指定期限试算。分批卖出时注明整批费用按期初件数全程在库，不能当作逐月售出预测。
+- 标明 2026 费表。美国站观察期跨入 2027 年 2 月及以后时，先核实适用的官方费表，未核实时只列旧费表情景，不作确定性结论。
+- For a defined horizon, lead with the **verdict** (`KEEP_CLEARING` / `BORDERLINE` / `STOP_OR_FLASH_CLEAR`) and the **50% landed-cost remaining value & retention %**.
 - Show a compact breakdown: exchange rate used, converted total cost & 50% benchmark, monthly base storage + aged surcharge (explicitly highlight if `min_unit_triggered` is `true` at 366+ days), and cumulative cost over the clearance window.
 - If `weight_g` was provided, show disposal vs. local removal vs. liquidation fee reference.
 - Remind about key operational dates when relevant: aged inventory snapshots occur on the **15th of each month**, and Amazon US has announced consolidating aged/utilization fees into age-based storage rates starting **February 1, 2027**.

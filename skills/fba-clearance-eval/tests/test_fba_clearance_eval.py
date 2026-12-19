@@ -15,6 +15,35 @@ import fba_clearance_eval as fce  # noqa: E402
 class TestFbaClearanceEval(unittest.TestCase):
     """Verify conversions, tier boundaries, per-unit minimums, and batch summaries."""
 
+    def test_payout_alias_and_zero_sales(self):
+        row = dict(site="US", cost_rmb=100, vol="30x20x10", age_days=300,
+                   weight_g=200, qty=120, start_month=12, fx=7)
+        def evaluate(**kw):
+            return fce.evaluate_batch([{**row, **kw}])["items"][0]
+        for amount in (0, 0.2, -3):
+            a = evaluate(net_payout=amount)
+            self.assertEqual(a, evaluate(expected_net_payout=amount))
+            self.assertEqual(a["status"], "STOP_OR_FLASH_CLEAR")
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            evaluate(net_payout=0, expected_net_payout=1)
+        self.assertEqual(evaluate(daily_sales=0)["status"], "NEEDS_HORIZON")
+        self.assertEqual(evaluate(daily_sales=0, months=3)["months_source"], "explicit")
+        with self.assertRaises(ValueError):
+            evaluate(daily_sales=-1)
+
+    def test_table_zero_and_conflicting_net(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "demo.csv"
+            for name in ("daily_sales", "units_shipped_t30"):
+                data = f"sku,cost_rmb,vol,{name},net_payout,expected_net_payout\nX,50,0.02,0,0,"
+                p.write_text(data + "0", encoding="utf8")
+                items = fce.table_to_batch_items(p)
+                self.assertEqual(items[0]["expected_net_payout"], 0)
+                self.assertEqual(fce.evaluate_batch(items)["summary"]["needs_horizon"], 1)
+                p.write_text(data + "1", encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "冲突"):
+                    fce.table_to_batch_items(p)
+
     def test_volume_parsing_cm_and_inch(self) -> None:
         val_m3, unit_m3, dims_m3 = fce.parse_volume_input("10x10x10", "ft3")
         self.assertEqual(unit_m3, "m3")

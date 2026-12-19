@@ -22,3 +22,7 @@ Amazon 后台 Search Terms（ST）生成与严格 250-byte 计数字节裁剪 Sk
   ```bash
   python3 -m unittest discover -s tests
   ```
+
+## 可选的商品卡协作
+
+“$amazon-st-search-terms 用这张 Notion 卡的最新文案和我附的竞品词表生成 ST。” 确认后可只写回 ST 栏。 搭配 bookmarks-to-notion 的共享脚本，默认只读。未指定卡片时保持原有独立输入方式。

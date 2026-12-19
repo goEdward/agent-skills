@@ -16,6 +16,16 @@ sys.path.insert(0, str(SCRIPT_PATH.parent))
 import bookmarks_tool  # noqa: E402
 
 
+class TestTabScope(unittest.TestCase):
+    def test_no_window_scan_without_scope(self):
+        from unittest.mock import patch
+        args = bookmarks_tool.build_parser().parse_args(["list-tabs", "--only-products"])
+        with patch.object(sys, "platform", "darwin"), patch.object(bookmarks_tool, "read_macos_browser_tabs") as scan:
+            with self.assertRaisesRegex(ValueError, "Profile"):
+                args.func(args)
+            scan.assert_not_called()
+
+
 def sample_bookmarks() -> dict:
     return {
         "checksum": "",

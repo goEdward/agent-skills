@@ -102,3 +102,31 @@ test('find-url 正确处理含换行/制表符/NULL 标题、LIKE 通配符与 U
   assert.match(bmOut, /内部│工具/);
   assert.ok(!bmOut.includes('bm-secret'));
 });
+
+test('profile scope is applied before reading bookmarks and never falls back', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'scoped-url-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const base = chromeBaseDir(home);
+  for (const dir of ['Default', 'Profile 2']) {
+    fs.mkdirSync(path.join(base, dir), { recursive: true });
+    const leaf = { type: 'url', name: dir, url: 'https://example.org/item' };
+    fs.writeFileSync(path.join(base, dir, 'Bookmarks'), JSON.stringify({
+      roots: { bookmark_bar: { type: 'folder', children: [leaf] } }
+    }));
+  }
+  fs.writeFileSync(path.join(base, 'Local State'), JSON.stringify({
+    profile: { info_cache: { Default: { name: 'same' }, 'Profile 2': { name: 'same' } } }
+  }));
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, 'example.org', '--only', 'bookmarks', ...args],
+    { env: makeTestEnv(home), encoding: 'utf8' });
+  const hit = run('--browser', 'chrome', '--profile', 'Profile 2');
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.match(hit.stdout, /Profile 2/);
+  assert.doesNotMatch(hit.stdout, /Default/);
+  for (const args of [['--profile', 'Default'], ['--browser','chrome','--profile','missing'],
+      ['--browser','chrome','--profile'], ['--browser','chrome','--profile','..']]) {
+    const miss = run(...args);
+    assert.notEqual(miss.status, 0);
+    assert.equal(miss.stdout, '');
+  }
+});
