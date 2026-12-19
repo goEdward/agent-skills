@@ -288,11 +288,14 @@ def hash_file_or_range(file_path: Path, line_range: str | None = None) -> str | 
     text = file_path.read_text(encoding="utf-8", errors="replace")
     if line_range:
         m = re.fullmatch(r"[Ll]?(\d+)\s*-\s*[Ll]?(\d+)", line_range.strip())
-        if m:
-            start, end = int(m.group(1)), int(m.group(2))
-            lines = text.splitlines()
-            snippet = "\n".join(lines[max(0, start - 1) : end])
-            return sha256_short(snippet.encode("utf-8"))
+        if not m:
+            return None
+        start, end = int(m.group(1)), int(m.group(2))
+        lines = text.splitlines()
+        if not 1 <= start <= end <= len(lines):
+            return None
+        snippet = "\n".join(lines[start - 1:end])
+        return sha256_short(snippet.encode("utf-8")) if snippet.strip() else None
     return sha256_short(text.encode("utf-8"))
 
 
@@ -376,6 +379,36 @@ def is_test_script(path: Path) -> bool:
     return ".test." in name or name.startswith("test_") or name == "selftest.py"
 
 
+def production_scripts(skill: Path):
+    root = skill / "scripts"
+    ignored = {"tests", "test", "fixtures", "vendor", "node_modules", "dist", "build", "generated", "__pycache__"}
+    for p in sorted(root.rglob("*")):
+        if any(x in ignored or x.startswith(".") for x in p.relative_to(root).parts):
+            continue
+        if (p.suffix.lower() in {".py", ".js", ".mjs"} and p.is_file()
+                and not is_test_script(p) and p.resolve().is_relative_to(skill.resolve())):
+            yield p
+
+
+def valid_scope(repo, skill, kind, target, files, span):
+    if not files or any(not (repo / f).resolve().is_relative_to(repo.resolve()) for f in files):
+        return False
+    if span and (len(files) != 1 or not hash_file_or_range(repo / files[0], span)):
+        return False
+    prefix = f"skills/{skill}/"
+    if kind == "rule-pair":
+        parts = [x.strip() for x in target.split("<->")]
+        return (not span and len(parts) == len(set(parts)) == 2
+                and sorted(files) == sorted(prefix + x for x in parts))
+    if kind == "rule-file":
+        return files == [prefix + target]
+    if kind == "script-block":
+        path, _, block = target.rpartition(":")
+        return bool(span and re.fullmatch(r"B[1-9]\d*|L\d+-\d+", block)
+                    and files == [prefix + path] and (block.startswith("B") or block == "L" + span))
+    return kind == "lens"
+
+
 def load_ledger(ledger_path: Path) -> dict[str, Any]:
     if not ledger_path.is_file():
         return {"schemaVersion": 1, "skills": {}}
@@ -383,9 +416,9 @@ def load_ledger(ledger_path: Path) -> dict[str, Any]:
         data = json.loads(ledger_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("skills"), dict):
             return data
-    except (OSError, json.JSONDecodeError):
-        pass
-    return {"schemaVersion": 1, "skills": {}}
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"ERROR: Cannot load ledger: {exc}") from exc
+    raise SystemExit("ERROR: Invalid ledger structure, refusing to overwrite.")
 
 
 def save_ledger(ledger_path: Path, data: dict[str, Any]) -> None:
@@ -405,8 +438,9 @@ def evaluate_ledger_entries(repo: Path, ledger: dict[str, Any], skill_name: str)
         files = entry.get("files", [])
         line_range = entry.get("lines")
         recorded_hash = entry.get("hash", "")
-        all_exist = bool(files) and all((repo / rel).is_file() for rel in files)
-        current_hash = compute_target_hash(repo, files, line_range) if files else recorded_hash
+        all_exist = valid_scope(repo, skill_name, entry.get("kind"), entry.get("target", ""), files, line_range)
+        all_exist = all_exist and all((repo / rel).is_file() for rel in files)
+        current_hash = compute_target_hash(repo, files, line_range) if all_exist else ""
         item = {
             "key": key,
             "kind": entry.get("kind"),
@@ -952,26 +986,22 @@ def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict
     main_text = main_md.read_text(encoding="utf-8", errors="replace") if main_md.is_file() else ""
 
     scripts_info: list[dict[str, Any]] = []
-    scripts_dir = skill_dir / "scripts"
-    if scripts_dir.is_dir():
-        for p in sorted(scripts_dir.iterdir()):
-            if not p.is_file() or is_test_script(p) or p.suffix.lower() not in {".py", ".mjs", ".js"}:
-                continue
-            analysis = (
-                analyze_python_script(p, test_corpus)
-                if p.suffix.lower() == ".py"
-                else analyze_js_script(p, test_corpus)
-            )
-            scripts_info.append(
-                {
-                    "path": p.relative_to(skill_dir).as_posix(),
-                    "repoPath": p.relative_to(repo).as_posix(),
-                    "lines": analysis["totalLines"],
-                    "blocks": len(analysis["blocks"]),
-                    "hotspots": len(analysis["hotspots"]),
-                    "untestedFunctions": analysis.get("untestedFunctionCount", 0),
-                }
-            )
+    for p in production_scripts(skill_dir):
+        analysis = (
+            analyze_python_script(p, test_corpus)
+            if p.suffix.lower() == ".py"
+            else analyze_js_script(p, test_corpus)
+        )
+        scripts_info.append(
+            {
+                "path": p.relative_to(skill_dir).as_posix(),
+                "repoPath": p.relative_to(repo).as_posix(),
+                "lines": analysis["totalLines"],
+                "blocks": len(analysis["blocks"]),
+                "hotspots": len(analysis["hotspots"]),
+                "untestedFunctions": analysis.get("untestedFunctionCount", 0),
+            }
+        )
 
     rules_summary = build_rules_map(repo, skill_dir, ledger)
     ledger_state = evaluate_ledger_entries(repo, ledger, skill_name)
@@ -1294,6 +1324,8 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
     if norm_lines and len(files) > 1:
         raise SystemExit("ERROR: --lines can only be used with a single tracked file in --files.")
 
+    if args.status != "deferred" and not valid_scope(repo, args.skill, args.kind, target, files, norm_lines):
+        raise SystemExit("ERROR: Invalid --lines range or --files do not match target scope.")
     ledger = load_ledger(ledger_path)
     skill_bucket = ledger.setdefault("skills", {}).setdefault(args.skill, {"entries": {}, "deferred": []})
 
@@ -1406,6 +1438,10 @@ def main() -> int:
     ledger_path = args.ledger if args.ledger is not None else (repo_ledger if repo_ledger.parent.is_dir() else DEFAULT_LEDGER_PATH)
     ledger = load_ledger(ledger_path)
 
+    if getattr(args, "skill", None):
+        root = repo / "skills"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.skill) or (root / args.skill).resolve().parent != root.resolve():
+            parser.error("Invalid skill name or path")
     if args.command == "overview":
         return cmd_overview(repo, ledger, as_json=args.json)
     if args.command == "map":

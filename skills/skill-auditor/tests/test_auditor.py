@@ -139,6 +139,26 @@ class AuditorTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def test_scope_and_nested_scripts(self):
+        skill = self.repo / "skills/demo-skill"
+        for folder in ("lib", "vendor", "fixtures", "generated"):
+            sub = skill / "scripts" / folder
+            sub.mkdir()
+            (sub / "entry.py").write_text("pass\n", encoding="utf-8")
+        def run(*args):
+            return run_auditor(*args, repo=self.repo, ledger=self.ledger)
+        self.assertEqual(len(json.loads(run("map", "demo-skill", "--json").stdout)["scripts"]), 3)
+        cmd = ("ledger", "record", "--skill", "demo-skill", "--status", "clean", "--kind")
+        for span in ("1-9999", "9000-9100"):
+            self.assertNotEqual(run(*cmd, "script-block", "--target", "scripts/engine.py:B1",
+                                    "--files", "skills/demo-skill/scripts/engine.py", "--lines", span).returncode, 0)
+        pair = (*cmd, "rule-pair", "--target", "SKILL.md<->references/core.md", "--files")
+        self.assertNotEqual(run(*pair, "skills/demo-skill/SKILL.md").returncode, 0)
+        self.assertFalse(self.ledger.exists())
+        self.assertEqual(run(*pair, "skills/demo-skill/SKILL.md,skills/demo-skill/references/core.md").returncode, 0)
+        (skill / "references/core.md").write_text("changed", encoding="utf-8")
+        self.assertEqual(len(json.loads(run("map", "demo-skill", "--json").stdout)["ledger"]["stale"]), 1)
+
     def test_overview_and_map_detect_l1_warnings(self) -> None:
         ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
         self.assertEqual(ov.returncode, 0, ov.stderr)
