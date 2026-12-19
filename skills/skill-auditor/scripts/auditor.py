@@ -451,6 +451,10 @@ def evaluate_ledger_entries(repo: Path, ledger: dict[str, Any], skill_name: str)
             "lines": line_range,
             "note": entry.get("note", ""),
             "recordedHash": recorded_hash,
+            "hash": recorded_hash,
+            "symbols": entry.get("symbols"),
+            "baseRevision": entry.get("baseRevision"),
+            "anchor": entry.get("anchor"),
             "currentHash": current_hash,
             "fresh": all_exist and bool(recorded_hash) and recorded_hash == current_hash,
         }
@@ -1169,12 +1173,25 @@ def cmd_outline(
     fresh_hashes = {e["target"]: e["recordedHash"] for e in ledger_eval["fresh"] if e["kind"] == "script-block"}
     stale_targets = {e["target"] for e in ledger_eval["stale"] if e["kind"] == "script-block"}
 
+    covered = []
+    if any(e["kind"] == "script-block" and e["files"] == [repo_rel] and e["lines"]
+           for e in ledger_eval["fresh"] + ledger_eval["stale"]):
+        from incremental import compare
+        entries = [e for e in ledger_eval["fresh"] + ledger_eval["stale"]
+                   if e["kind"] == "script-block" and e["files"] == [repo_rel]
+                   and re.fullmatch(r"[1-9]\d*-[1-9]\d*", e["lines"] or "")
+                   and e["target"].rpartition(":")[0] == norm_script_rel]
+        covered = compare(repo, script_path, entries, JS_DECL_RE, estimate_tokens)["verifiedRanges"]
     for b in analysis["blocks"]:
         target_id = f"{norm_script_rel}:{b['id']}"
         block_target_hash = compute_target_hash(repo, [repo_rel], f"{b['start']}-{b['end']}")
         b["targetHash"] = block_target_hash
         if fresh_hashes.get(target_id) in {b["hash"], block_target_hash}:
             b["ledgerState"] = "fresh"
+        elif any(lo <= b["start"] and b["end"] <= hi for lo, hi, _ in covered):
+            b["ledgerState"] = next(st for lo, hi, st in covered if lo <= b["start"] and b["end"] <= hi)
+        elif any(lo <= b["end"] and hi >= b["start"] for lo, hi, _ in covered):
+            b["ledgerState"] = "partial"
         elif target_id in stale_targets or target_id in fresh_hashes:
             b["ledgerState"] = "stale"
         else:
@@ -1362,6 +1379,20 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
         "auditedAt": now,
         "note": args.note or "",
     }
+    if args.kind == "script-block":
+        from incremental import digest as fingerprint, git, snapshot
+        path = repo / files[0]
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lo, hi = map(int, norm_lines.split("-"))
+        symbols = snapshot(lines, path.suffix, JS_DECL_RE, lo, hi)
+        for symbol in symbols:
+            validate_public_note(symbol["name"])
+        entry = skill_bucket["entries"][entry_key]
+        entry.update(symbols=symbols, anchor=fingerprint(lines[lo-1]))
+        revision = git(repo, "rev-parse", "--verify", "HEAD").strip()
+        if re.fullmatch("[0-9a-f]{40,64}", revision) and git(repo, "show", revision + ":" + files[0]).splitlines() == lines:
+            entry["baseRevision"] = revision
+        ledger["schemaVersion"] = max(2, ledger.get("schemaVersion", 1))
     save_ledger(ledger_path, ledger)
     print(f"Recorded [{entry_key}] for {args.skill} (status={args.status}, hash={digest or 'none'}).")
     return 0
@@ -1384,6 +1415,36 @@ def cmd_ledger_resolve(ledger_path: Path, skill_name: str, item_id: str) -> int:
     return 0
 
 
+def script_diff(repo, skill, ledger):
+    from incremental import compare
+    folder = repo / "skills" / skill
+    if not folder.is_dir():
+        raise SystemExit("ERROR: Skill not found")
+    status = evaluate_ledger_entries(repo, ledger, skill)
+    grouped = {}
+    for e in status["fresh"] + status["stale"]:
+        if e["kind"] == "script-block" and e["lines"] and len(e["files"]) == 1:
+            if re.fullmatch(r"[1-9]\d*-[1-9]\d*", e["lines"]) and e["target"].rpartition(":")[0] == e["files"][0].removeprefix(f"skills/{skill}/"):
+                grouped.setdefault(e["files"][0], []).append(e)
+    files = [compare(repo, p, grouped.pop(p.relative_to(repo).as_posix(), []), JS_DECL_RE, estimate_tokens)
+             for p in production_scripts(folder)]
+    return {"skill": skill, "files": files, "missingFiles": sorted(grouped),
+            "reviewTokens": sum(f["reviewTokens"] for f in files)}
+
+
+def print_diff(result):
+    print(f"{result['skill']} | priority source ~{result['reviewTokens']} tokens (check moved context separately)")
+    for f in result["files"]:
+        counts = {st: sum(p["state"] == st for p in f["parts"]) for st in ("fresh", "moved", "stale", "unreviewed")}
+        print(f"{f['path']} [{f['state']}] ~{f['reviewTokens']} tokens {counts} bases={','.join(x[:8] for x in f['bases'])}")
+        for p in [p for p in f["parts"] if p["state"] in ("stale", "unreviewed") and f["state"] != "unreviewed"][:10]:
+            print(f"  L{p['start']}-{p['end']} {p['name']} ({p['reason']})")
+        if f["missingSymbols"]:
+            print("  Missing:", ", ".join(f["missingSymbols"]))
+    for path in result["missingFiles"]:
+        print("Missing file:", path)
+
+
 def main() -> int:
     configure_utf8_output()
     parser = argparse.ArgumentParser(
@@ -1392,6 +1453,10 @@ def main() -> int:
     parser.add_argument("--repo", help="Path to agent-skills repository")
     parser.add_argument("--ledger", type=Path, default=None, help="Path to audit ledger JSON")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_diff = sub.add_parser("diff", help="Compare reviewed source with live functions and module code")
+    p_diff.add_argument("skill")
+    p_diff.add_argument("--json", action="store_true")
 
     p_ov = sub.add_parser("overview", help="Overview of all skills, sizes, L1 warnings, and audit coverage")
     p_ov.add_argument("--json", action="store_true")
@@ -1442,6 +1507,13 @@ def main() -> int:
         root = repo / "skills"
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.skill) or (root / args.skill).resolve().parent != root.resolve():
             parser.error("Invalid skill name or path")
+    if args.command == "diff":
+        result = script_diff(repo, args.skill, ledger)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print_diff(result)
+        return 0
     if args.command == "overview":
         return cmd_overview(repo, ledger, as_json=args.json)
     if args.command == "map":
