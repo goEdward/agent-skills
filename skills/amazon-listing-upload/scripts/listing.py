@@ -228,6 +228,44 @@ def build(data, sheet, edits):
     return result
 
 
+def check_cards(p, cards, writing):
+    """Compare only the explicitly mapped source fields, by SKU and card identity."""
+    summary = {}
+    for row in p['rows']:
+        if 'notion' not in row:
+            continue
+        sku = row['values']['sku']
+        link = row['notion']
+        check(isinstance(cards, dict) and sku in cards, '缺少最新卡片检查结果 '+sku)
+        card = cards[sku]
+        check(card['site']==p['site'] and card['page_id']==link['page_id']
+              and card['variant']==link['variant'] and card['snapshot']==link['snapshot'],
+              '卡片、站点、变体或原文已变，请重新核对 '+sku)
+        check(re.fullmatch('[0-9a-f]{32}', link['page_id']) and
+              re.fullmatch('[0-9a-f]{64}', link['snapshot']), '无效卡片标识')
+        mapping = link['fields']
+        check(isinstance(mapping, dict) and mapping, '缺少卡片字段映射 '+sku)
+        fields = card['fields']
+        for key, source in mapping.items():
+            check(key in row['values'] and key not in ('sku','action','parent_sku'),
+                  '卡片映射超出计划 '+key)
+            if re.fullmatch('bullet[1-5]', source):
+                bullets = fields.get('bullets', [])
+                check(len(bullets)==5, '需核实五点顺序 '+sku)
+                value = bullets[int(source[-1])-1]
+            else:
+                check(source in ('title','highlights','description','description_code','st'),
+                      '未知文案来源 '+source)
+                value = fields.get(source)
+            check(value and value==row['values'][key], '卡片原文不匹配 '+sku+' '+key)
+        status = card['st_status'] if 'st' in mapping.values() else 'unused'
+        if writing and status not in ('unused', 'current'):
+            check(link.get('st_ack')==status, 'ST 状态未确认 '+sku+' '+status)
+        summary[sku] = dict(page_id=link['page_id'], variant=link['variant'], st_status=status)
+    check(cards is None or set(cards)==set(summary), '卡片与计划 SKU 不匹配')
+    return summary
+
+
 def run(a):
     if a.command=='convert':
         return convert(*a.args)
@@ -250,6 +288,10 @@ def run(a):
         return dict(differences=differences(result.read_bytes(),p['sheet'],edits),
                     scope='仅比较计划单元格。另核对原始资料、后台处理报告和未计划的改动。')
     report = dict(review=token,mode=p['mode'],sheet=p['sheet'],cells=edits)
+    cards = json.loads(Path(a.cards).read_bytes()) if getattr(a,'cards',None) else None
+    checked = check_cards(p, cards, a.command=='write')
+    if checked:
+        report['cards'] = checked
     if a.command=='review':
         return report
     check(a.approve==token and a.mode==p['mode'] and not p['unresolved'], '确认失效或仍有待确认项')
@@ -268,6 +310,7 @@ if __name__=='__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('command',choices='convert sku profile inspect review write diagnose'.split())
     cli.add_argument('args',nargs='*')
+    cli.add_argument('--cards', help='Fresh Notion inspection results keyed by SKU')
     cli.add_argument('--approve')
     cli.add_argument('--mode')
     cli.add_argument('--full-ack',action='store_true')

@@ -65,6 +65,27 @@ class Test(unittest.TestCase):
             probe.return_value.returncode = 0
             self.assertEqual(setup['missing_dependencies']({'amazon-listing-upload'}), [])
 
+    def test_notion_card_binding(self):
+        link = dict(page_id='1'*32, variant='blue', snapshot='a'*64, fields={'title':'title'})
+        self.row['notion'] = link
+        card = dict(site='US', page_id=link['page_id'], variant='blue', snapshot=link['snapshot'],
+                    fields={'title':self.row['values']['title']}, st_status='unverified')
+        cards = {'000012':card}
+        self.assertIn('000012', l.check_cards(self.p, cards, True))
+        for change in (dict(variant='red'),dict(page_id='2'*32),dict(site='DE'),
+                       dict(snapshot='b'*64),dict(fields={'title':'other'})):
+            with self.assertRaises(ValueError):
+                l.check_cards(self.p, {'000012':{**card,**change}}, True)
+        with self.assertRaises(ValueError):
+            l.check_cards(self.p, None, True)
+        link['fields']['terms'] = 'st'
+        card['fields']['st'] = self.row['values']['terms'] = 'shelf'
+        self.assertEqual(l.check_cards(self.p,cards,False)['000012']['st_status'], 'unverified')
+        with self.assertRaises(ValueError):
+            l.check_cards(self.p,cards,True)
+        link['st_ack'] = 'unverified'
+        l.check_cards(self.p,cards,True)
+
     def test_copy(self):
         edits = l.plan(self.data,self.p)
         result = l.build(self.data,'Template',edits)

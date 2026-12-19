@@ -7,3 +7,7 @@ macOS、Windows 共用 Python 3.10+ 和 openpyxl。Codex、Antigravity、Claude 
 变更记录：0.1 加入计划确认、空白表缓存、单位换算、定点写入、回读和使用后排查。
 
 更名记录：统一使用 amazon-listing-upload，保留离线填表和排查流程。
+
+## 可选的商品卡协作
+
+“用这张 Notion 卡片的最新文案填德国站模板，只预览。” 只读取商品卡，不写回。 搭配 bookmarks-to-notion 的共享脚本，默认只读。未指定卡片时保持原有独立输入方式。
