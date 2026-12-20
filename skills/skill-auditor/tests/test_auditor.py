@@ -297,6 +297,80 @@ class AuditorTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
+    def test_effective_client_and_marketplace(self):
+        skill = self.repo / "skills/demo-skill"
+        for client in ("codex", "antigravity"):
+            (skill / "agents" / client).mkdir(exist_ok=True)
+            (skill / "agents" / client / "SKILL.md").write_text("# Example\n询问输入\n", encoding="utf-8")
+            result = self.optimize("demo-skill", "--client", client, "--focus", "O2")
+            self.assertEqual(result["selected"][0]["sources"][0]["file"], f"agents/{client}/SKILL.md")
+            self.assertEqual(result["candidates"]["O2"], 1)
+        for country in ("us", "de"):
+            (skill / f"references/native_copy_{country}.md").write_text(
+                "请用户选择输入文件。\n" + "A common instruction that exists in both locales but cannot be loaded twice.",
+                encoding="utf-8")
+        data = self.optimize("demo-skill", "--client", "codex", "--focus", "O2",
+                             "--marketplace", "de", "--budget", "deep")
+        files = [s["file"] for item in data["selected"] for s in item["sources"]]
+        self.assertIn("references/native_copy_de.md", files)
+        self.assertNotIn("references/native_copy_us.md", files)
+        result = self.optimize("demo-skill", "--focus", "O3", "--budget", "deep")
+        self.assertFalse(any("occurrences" in c["metrics"] for c in result["selected"]))
+
+    def test_rules_resolve_active_overlay_and_conditional_branches(self):
+        skill = self.repo / "skills/demo-skill"
+        client = skill / "agents/antigravity"
+        (client / "SKILL.md").write_text("See [core](references/core.md) [CDP](references/cdp-api.md)\n",
+                                        encoding="utf-8")
+        (client / "references/core.md").write_text("x" * 380, encoding="utf-8")
+        (skill / "references/cdp-api.md").write_text("z" * 3800, encoding="utf-8")
+        def first(scenario):
+            data = self.optimize("demo-skill", "--client", "antigravity", "--focus", "O3",
+                                 "--scenario", scenario)
+            return data["selected"][0]["metrics"]["referenceTokens"]
+        self.assertEqual(first("standard"), 100)
+        self.assertEqual(first("browser"), 100)
+        self.assertEqual(first("cdp"), 1000)
+
+    def test_protected_gate_and_legacy_routing(self):
+        skill = self.repo / "skills/demo-skill"
+        (skill / "SKILL.md").write_text("严禁操作，资料缺失请用户提供。", encoding="utf-8")
+        for rel in ("legacy_title_highlights.md", "full_listing_rules.md"):
+            (skill / "references" / rel).write_text("询问目标商品信息。", encoding="utf-8")
+        for scenario, expected in (("standard", "full_listing_rules"), ("migration", "legacy_title_highlights")):
+            data = self.optimize("demo-skill", "--focus", "O2", "--scenario", scenario)
+            self.assertEqual(data["candidates"]["O2"], 1)
+            self.assertEqual(data["selected"][0]["sources"][0]["file"], f"references/{expected}.md")
+
+    def test_scale_and_documented_batch_output_ranking(self):
+        skill = self.repo / "skills/demo-skill"
+        (skill / "SKILL.md").write_text("询问用户。Run scripts/batch.py cache-diff", encoding="utf-8")
+        (skill / "scripts/batch.py").write_text(
+            "def build(rows):\n    links=[]\n    fresh=[]\n    for row in rows:\n"
+            "        links.append(row)\n        fresh.extend(row)\n    return {'links': links, 'fresh': fresh}\n"
+            "def cmd_cache_diff(args):\n    out=build(args.rows)\n    print(json.dumps(out))\n", encoding="utf-8")
+        data = self.optimize("demo-skill", "--changed-percent", "0", "--matches", "2")
+        self.assertEqual(data["selected"][0]["metrics"]["emitter"], "cmd_cache_diff")
+        self.assertTrue(data["selected"][0]["metrics"]["documented"])
+        rows = data["scale"]["samples"]
+        self.assertEqual([r["records"] for r in rows], [10, 100, 1000, 10000])
+        self.assertEqual(len({r["filtered"]["bytes"] for r in rows}), 1)
+        self.assertEqual(rows[-1]["incrementalReads"], 0)
+        self.assertGreater(rows[-1]["full"]["estimatedTokens"], rows[0]["full"]["estimatedTokens"])
+        self.assertEqual(self.optimize("demo-skill")["scale"]["kind"], "synthetic")
+
+    def test_scale_edges_and_invalid_args(self):
+        data = self.optimize("demo-skill", "--scale", "--changed-percent", "100")
+        for row in data["scale"]["samples"]:
+            self.assertEqual(row["full"], row["filtered"])
+            self.assertEqual(row["incrementalReads"], row["records"])
+        for args in (("--matches", "-1"), ("--changed-percent", "101"), ("--scenario", "missing"),
+                     ("--focus", "O6", "--scale")):
+            r = run_auditor("optimize", "demo-skill", *args, repo=self.repo, ledger=self.ledger)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse(self.ledger.exists())
+
     def test_optimize_documents_and_budget(self):
         entry = self.repo / "skills/demo-skill/SKILL.md"
         entry.write_text("# Demo\n## Workflow\n询问用户缺少的列名。\n按日期排序并去重。\n"
