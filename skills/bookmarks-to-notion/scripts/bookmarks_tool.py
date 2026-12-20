@@ -219,6 +219,15 @@ def link_identity(raw_url: str) -> tuple[str, ...]:
     return ("url", url)
 
 
+def incoming_identity(item: dict[str, Any]) -> tuple[str, ...]:
+    if not isinstance(item, dict):
+        raise ValueError("Each incoming item must contain a URL")
+    url = item.get("clean_url") or item.get("raw_url") or item.get("url")
+    if not isinstance(url, str):
+        raise ValueError("Each incoming item must contain a URL")
+    return link_identity(url)
+
+
 def check_links(
     incoming: list[dict[str, Any]], existing: list[dict[str, str]]
 ) -> list[dict[str, Any]]:
@@ -229,8 +238,7 @@ def check_links(
 
     inputs_by_link: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for item in incoming:
-        url = item.get("clean_url") or item.get("raw_url") or item["url"]
-        inputs_by_link.setdefault(link_identity(url), []).append(item)
+        inputs_by_link.setdefault(incoming_identity(item), []).append(item)
 
     return [
         {"inputs": inputs, "matched_pages": list(pages_by_link.get(key, {}))}
@@ -586,7 +594,10 @@ def cache_diff(
     cache_data: dict[str, Any],
     database_id: str,
     rows: list[dict[str, Any]],
+    incoming: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """Filter only unchanged links. Never filter pages requiring a refresh or prune."""
+    wanted = None if incoming is None else {incoming_identity(item) for item in incoming}
     db_entry = cache_data.get("databases", {}).get(database_id, {})
     cached_cards: dict[str, dict[str, Any]] = db_entry.get("cards") or {}
 
@@ -608,17 +619,16 @@ def cache_diff(
             and str(cached.get("last_edited") or "").strip() == last_edited
             and isinstance(cached.get("links"), list)
         ):
-            unchanged_count += 1
-            for link in cached["links"]:
-                cached_existing.append({"url": link, "page_url": page_url})
-        else:
-            stale_pages.append(
-                {
-                    "page_url": page_url,
-                    "title": str(row.get("title") or ""),
-                    "last_edited": last_edited,
-                }
-            )
+            try:
+                matches = [link for link in cached["links"] if wanted is None or link_identity(link) in wanted]
+            except (AttributeError, TypeError, ValueError):
+                # An unreadable link makes the whole card unverified.
+                pass
+            else:
+                unchanged_count += 1
+                cached_existing.extend({"url": link, "page_url": page_url} for link in matches)
+                continue
+        stale_pages.append({"page_url": page_url, "title": str(row.get("title") or ""), "last_edited": last_edited})
 
     removed_pages = [url for url in cached_cards if url not in seen_page_urls]
     return {
@@ -673,7 +683,14 @@ def cmd_cache_diff(args: argparse.Namespace) -> int:
     data = json.loads(sys.stdin.buffer.read())
     path = resolve_cache_path(args.cache_file)
     cache_data = load_sync_cache(path)
-    result = cache_diff(cache_data, str(data["database_id"]), list(data.get("rows") or []))
+    incoming = None
+    if "incoming" in data and not args.full:
+        incoming = data["incoming"]
+        if not isinstance(incoming, list):
+            raise ValueError("incoming must be an array")
+    result = cache_diff(cache_data, str(data["database_id"]), list(data.get("rows") or []), incoming)
+    if incoming is not None:
+        result["filtered"] = True
     result["cache_exists"] = path.is_file()
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -734,6 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compare Notion database rows against local sync cache to return stale pages and cached links.",
     )
     p_cdiff.add_argument("--cache-file", help="Explicit cache JSON path (defaults to local secrets directory).")
+    p_cdiff.add_argument("--full", action="store_true", help="Return all cached links even with incoming in stdin.")
     p_cdiff.set_defaults(func=cmd_cache_diff)
 
     p_cupdate = sub.add_parser(

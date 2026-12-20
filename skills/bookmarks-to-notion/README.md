@@ -53,6 +53,10 @@ python3 scripts/bookmarks_tool.py cache-diff < rows.json
 python3 scripts/bookmarks_tool.py cache-update < updated_cards.json
 ```
 
+### 仅返回本批命中
+
+给 cache-diff 的 JSON 增加与 check-links 相同的 incoming 数组。省略它或使用 --full 保留原全量输出。显式空数组不返回历史链接。数据库范围、变更页、已移除页和分页核验不变。回读全部 stale_pages 后，把回读链接和 cached_existing 合并交给 check-links。缓存更新仍需使用整张卡的完整链接，不得拿筛选结果覆盖缓存。输入变化、短链解析完成或更换数据库后重新查重。
+
 ## 触发回归用例（参考）
 
 | 示例请求 | 预期行为 |

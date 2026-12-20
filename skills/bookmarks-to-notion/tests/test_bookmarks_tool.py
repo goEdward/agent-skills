@@ -222,6 +222,48 @@ class TestBookmarksTool(unittest.TestCase):
         self.assertEqual(groups[0], {"inputs": [incoming[0], incoming[2]], "matched_pages": []})
         self.assertEqual(groups[1], {"inputs": [incoming[1]], "matched_pages": []})
 
+    def test_filtered_cache_preserves_groups_and_coverage(self):
+        us = "https://www.amazon.com/dp/X000000001"
+        de = us.replace(".com", ".de")
+        offer = "https://detail.1688.com/offer/123456789.html"
+        other = "https://example.org/item"
+        cards = {str(i): {"last_edited": "v1", "links": [url]}
+                 for i, url in enumerate([us, de, offer, other, us, de, offer])}
+        cache = {"databases": {"demo": {"cards": cards}}}
+        rows = [{"page_url": str(i), "last_edited": "v2" if i == 5 else "v1"} for i in range(6)]
+        full = bookmarks_tool.cache_diff(cache, "demo", rows)
+        for incoming in ([], [{"url": us+"?th=1"}, {"raw_url": us+"?psc=1"}],
+                         [{"clean_url": de, "raw_url": other}], [{"url": offer+"?ref=1"}],
+                         [{"url": other+"?ref=1"}], [{"url": other}]):
+            short = bookmarks_tool.cache_diff(cache, "demo", rows, incoming)
+            for key in full.keys() - {"cached_existing"}:
+                self.assertEqual(short[key], full[key])
+            reread = [{"page_url": "5", "url": other}]
+            self.assertEqual(bookmarks_tool.check_links(incoming, full["cached_existing"] + reread),
+                             bookmarks_tool.check_links(incoming, short["cached_existing"] + reread))
+        self.assertEqual(bookmarks_tool.cache_diff(cache, "other", rows, [{"url": us}])["stale_count"], 6)
+        cards["0"]["links"].append(None)
+        self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows, [{"url": us}])["stale_count"], 2)
+
+    def test_filtered_cache_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "example.json"
+            page = {"last_edited": "1", "links": ["https://example.org/a", "https://example.org/b"]}
+            path.write_text(json.dumps({"databases": {"demo": {"cards": {"p": page}}}}), encoding="utf-8")
+            original = path.read_bytes()
+            data = {"database_id": "demo", "rows": [{"page_url": "p", "last_edited": "1"}],
+                    "incoming": [{"url": page["links"][0]}]}
+            def run(*flags):
+                return subprocess.run([sys.executable, str(SCRIPT_PATH), "cache-diff", "--cache-file", str(path), *flags],
+                                      input=json.dumps(data).encode(), capture_output=True)
+            self.assertEqual(len(json.loads(run().stdout)["cached_existing"]), 1)
+            self.assertEqual(len(json.loads(run("--full").stdout)["cached_existing"]), 2)
+            data["incoming"] = []
+            self.assertEqual(json.loads(run().stdout)["cached_existing"], [])
+            data["incoming"] = None
+            self.assertNotEqual(run().returncode, 0)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_sync_cache_diff_update_and_prune_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_file = Path(tmpdir) / "sync-cache.json"
