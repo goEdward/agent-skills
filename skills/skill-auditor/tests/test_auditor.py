@@ -258,6 +258,40 @@ class AuditorTests(unittest.TestCase):
         plan = json.loads(run("plan", "demo-skill", "--json"))
         self.assertEqual(plan["selected"][0]["state"], "deferred")
 
+    def test_only_comment_markers_and_lean_overview(self):
+        root = self.repo / "skills/demo-skill/scripts"
+        for name, code in [("demo.py", 'text = "# TODO"\n# FIXME\n'),
+                           ("demo.js", 'const text = "// TODO";\n/* FIXME */\n')]:
+            (root / name).write_text(code, encoding="utf-8")
+            result = run_auditor("outline", "demo-skill", "scripts/" + name, "--json",
+                                 repo=self.repo, ledger=self.ledger)
+            self.assertEqual([h["line"] for h in json.loads(result.stdout)["hotspots"]], [2])
+        def report(cmd, *args):
+            r = run_auditor(cmd, *args, "--json", repo=self.repo, ledger=self.ledger)
+            return json.loads(r.stdout)
+        row = report("overview")["skills"][0]
+        detail = report("map", "demo-skill")
+        self.assertEqual(row["scriptLines"], detail["totalScriptLines"])
+        self.assertEqual(row["l1Warnings"], len(detail["l1Warnings"]))
+
+    def test_invalid_legacy_entries_never_fresh_and_corruption_is_preserved(self):
+        def run(*args):
+            return run_auditor(*args, repo=self.repo, ledger=self.ledger)
+        cmd = ("ledger", "record", "--skill", "demo-skill", "--status", "clean", "--kind", "lens",
+               "--target", "D1", "--files", "skills/demo-skill/SKILL.md")
+        self.assertEqual(run(*cmd).returncode, 0)
+        data = json.loads(self.ledger.read_text(encoding="utf-8"))
+        entries = data["skills"]["demo-skill"]["entries"]
+        target = "SKILL.md<->references/core.md"
+        entries["rule-pair:" + target] = dict(entries.pop("lens:D1"), kind="rule-pair", target=target)
+        self.ledger.write_text(json.dumps(data), encoding="utf-8")
+        rules = json.loads(run("rules-map", "demo-skill", "--json").stdout)
+        self.assertEqual(next(p["ledgerState"] for p in rules["recommendedPairs"]
+                              if p["pair"].replace(" ", "") == target), "stale")
+        self.ledger.write_text("{", encoding="utf-8")
+        self.assertNotEqual(run(*cmd).returncode, 0)
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{")
+
     def test_overview_and_map_detect_l1_warnings(self) -> None:
         ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
         self.assertEqual(ov.returncode, 0, ov.stderr)
