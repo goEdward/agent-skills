@@ -251,7 +251,7 @@
         "script-block:scripts/auditor.py:L1011-1070": {
           "anchor": "8c080521d18b",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -273,7 +273,7 @@
         "script-block:scripts/auditor.py:L1073-1130": {
           "anchor": "dff2dc98ae39",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -295,7 +295,7 @@
         "script-block:scripts/auditor.py:L1349-1434": {
           "anchor": "74172a5093ae",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -317,7 +317,7 @@
         "script-block:scripts/auditor.py:L288-302": {
           "anchor": "503619e7c76b",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -339,7 +339,7 @@
         "script-block:scripts/auditor.py:L386-394": {
           "anchor": "c954d096ce06",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -361,7 +361,7 @@
         "script-block:scripts/auditor.py:L397-413": {
           "anchor": "d282dd9b876c",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -383,7 +383,7 @@
         "script-block:scripts/auditor.py:L579-671": {
           "anchor": "723a06ad119e",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -405,7 +405,7 @@
         "script-block:scripts/auditor.py:L674-731": {
           "anchor": "9c6285d42aa8",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/auditor.py"
           ],
@@ -427,7 +427,7 @@
         "script-block:scripts/incremental.py:L1-143": {
           "anchor": "e74c8f8c0561",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/incremental.py"
           ],
@@ -491,7 +491,7 @@
         "script-block:scripts/review.py:L1-289": {
           "anchor": "c5b1b68fe079",
           "auditedAt": "2026-12-20",
-          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "baseRevision": "4c04a3ae380da9fbe4ded858e0809d21eb8f5c46",
           "files": [
             "skills/skill-auditor/scripts/review.py"
           ],
