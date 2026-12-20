@@ -323,6 +323,64 @@ class FinalizationTests(unittest.TestCase):
                     FINALIZER.finalize(root, review_path)
             self.assertEqual(originals, {path.name: path.read_bytes() for path in root.glob("report_*")})
 
+    def test_rollback_continues_and_keeps_failed_original(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = [root / name for name in ("report_payload.json", "report_draft.md", "report_full.md")]
+            original = b"original\r\n"
+            for path in paths:
+                path.write_bytes(original)
+            real = FINALIZER.os.replace
+            for bad in (0, 1):
+                def double_fault(src, dest):
+                    if dest == paths[2] or (src.parent.name == FINALIZER.RECOVERY_DIR and dest == paths[bad]):
+                        raise OSError("blocked")
+                    return real(src, dest)
+
+                with patch.object(FINALIZER.os, "replace", side_effect=double_fault):
+                    with self.assertRaises(FINALIZER.RecoveryRequired) as caught:
+                        FINALIZER._write_synchronized(dict.fromkeys(paths, "new"))
+                self.assertEqual(caught.exception.unresolved, {paths[bad].name: "restore_backup"})
+                self.assertEqual(paths[1-bad].read_bytes(), original)
+                self.assertEqual(paths[2].read_bytes(), original)
+                backup = root / FINALIZER.RECOVERY_DIR / paths[bad].name
+                self.assertEqual(backup.read_bytes(), original)
+                with self.assertRaises(FINALIZER.RecoveryRequired):
+                    FINALIZER.finalize(root, root / "missing.json")
+                self.assertEqual(backup.read_bytes(), original)
+                real(backup, paths[bad])
+                for remaining in backup.parent.iterdir():
+                    remaining.unlink()
+                backup.parent.rmdir()
+
+    def test_recovery_required_cli_blocks_delivery(self):
+        import io
+        with tempfile.TemporaryDirectory() as temp:
+            recovery = Path(temp) / FINALIZER.RECOVERY_DIR
+            recovery.mkdir()
+            backup = recovery / "report_payload.json"
+            backup.write_bytes(b"old")
+            with patch("sys.argv", ["finalize", temp, "missing"]), patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(FINALIZER.main(), 3)
+            self.assertEqual(json.loads(out.getvalue())["status"], "recovery_required")
+            self.assertEqual(backup.read_bytes(), b"old")
+
+    def test_new_output_rollback_and_success_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            files = {root / "first": "a", root / "second": "b"}
+            real = FINALIZER.os.replace
+            def fail_last(src, dest):
+                if dest.name == "second":
+                    raise OSError("write failed")
+                return real(src, dest)
+            with patch.object(FINALIZER.os, "replace", side_effect=fail_last):
+                with self.assertRaises(OSError):
+                    FINALIZER._write_synchronized(files)
+            self.assertEqual(list(root.iterdir()), [])
+            FINALIZER._write_synchronized(files)
+            self.assertEqual(set(root.iterdir()), set(files))
+
     def test_incomplete_conditional_isolation_gate_never_autoapproves(self) -> None:
         payload = payload_with([])
         payload["sections"]["section_5"]["engine_approved_negatives"] = [{

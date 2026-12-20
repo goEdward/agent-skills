@@ -115,7 +115,7 @@ Cover every `actionable_candidates[].candidate_id` from `semantic_review_input.j
 
 Treat the generated report as pending until this command succeeds. Diagnostic and controlled-exploration candidates are review context and cannot be approved as negatives. The model remains responsible for semantic judgment; the finalizer validates completeness, evidence references, scope, protection, and authorization gates rather than proving semantic correctness.
 
-On `review_invalid` or a nonzero exit, stop delivery and correct only the review input; never bypass validation by editing report files. After success, verify `"status": "finalized"` from the finalizer stdout (do not reread `report_payload.json`), read `report_draft.md` once, and deliver the updated draft verbatim.
+Stop delivery on every nonzero exit. For recovery_required preserve the local .report-recovery directory, report unresolved files and follow the recovery procedure in references/report_contract.md before retrying. For io_error check storage, permissions and locks. For review_invalid correct only the review input. Never bypass validation by editing reports. After success, verify `"status": "finalized"` from the finalizer stdout (do not reread `report_payload.json`), read `report_draft.md` once, and deliver the updated draft verbatim.
 
 ## Delivery Contract
 
