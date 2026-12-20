@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter, defaultdict
 
+import workflow
 from incremental import digest, segments
 from review import BUDGETS, read, safe_files
 
@@ -53,7 +54,7 @@ def prose(lines):
             yield i, text
 
 
-def linked_rules(api, root, path, rows, sizes, warnings):
+def linked_rules(api, root, rows, sizes, warnings, args, documents):
     links = []
     for i, text in rows:
         destinations = api.MD_LINK_RE.findall(text) + api.BACKTICK_PATH_RE.findall(text)
@@ -61,9 +62,15 @@ def linked_rules(api, root, path, rows, sizes, warnings):
             rel = dest.partition("#")[0]
             if not rel.startswith("references/") or not rel.endswith((".md", ".json")) or ".." in rel.split("/"):
                 continue
-            ref = path.parent / rel
-            if not ref.is_file():
-                ref = root / rel
+            if not workflow.allows(rel, args):
+                continue
+            if rel.endswith(".md"):
+                if rel not in documents:
+                    continue
+                ref = documents[rel]
+            else:
+                override = root / "agents" / args.client / rel
+                ref = override if override.is_file() else root / rel
             if not ref.is_file() or not ref.resolve().is_relative_to(root.resolve()):
                 continue
             if ref not in sizes:
@@ -76,12 +83,11 @@ def linked_rules(api, root, path, rows, sizes, warnings):
     return links
 
 
-def documents(api, root, axes, warnings):
+def documents(api, root, axes, warnings, args, entry_commands):
     sizes = {}
     duplicate = defaultdict(list)
-    for path in safe_files(api, root):
-        if path.suffix != ".md" or "site-patterns" in path.relative_to(root).parts:
-            continue
+    effective = workflow.view(root, safe_files(api, root), args)
+    for rel, path in effective.items():
         if axes == ["O1"] and path.name != "SKILL.md":
             continue
         try:
@@ -89,8 +95,10 @@ def documents(api, root, axes, warnings):
         except OSError:
             warnings.append(path.relative_to(root).as_posix() + " unreadable")
             continue
-        rows = list(prose(lines))
+        rows = [(i, text) for i, text in prose(lines) if workflow.applicable(text, args)]
         entry = path.name == "SKILL.md"
+        if entry:
+            entry_commands.extend(lines)
         if "O1" in axes and entry and rows:
             starts = [i for i, text in rows if re.match(r"^##\s", text)]
             if not starts or starts[0] > rows[0][0]:
@@ -102,17 +110,18 @@ def documents(api, root, axes, warnings):
                        3 if size >= 1000 else 7, sectionTokens=size,
                        entryTokens=api.estimate_tokens("\n".join(lines)), sections=len(starts))
         if "O3" in axes and entry:
-            links = linked_rules(api, root, path, rows, sizes, warnings)
+            links = linked_rules(api, root, rows, sizes, warnings, args, effective)
             if links:
-                size, i, rel = max(links, key=lambda x: x[0])
+                size, i, reference = max(links, key=lambda x: x[0])
                 yield lead("O3", "入口直链中最大的规则文档", [location(api, root, path, lines, i, i)],
-                           5 if size >= 1000 else 8, reference=rel, referenceTokens=size,
+                           5 if size >= 1000 else 8, reference=reference, referenceTokens=size,
                            linkedDocs=len({x[2] for x in links}))
         body = [(i, text) for i, text in rows if not text.startswith("#")]
         for axis, pattern in PATTERNS.items():
             if axis not in axes:
                 continue
-            hits = [i for i, text in body if re.search(pattern, text, re.I)]
+            hits = [i for i, text in body if re.search(pattern, text, re.I)
+                    and not workflow.PROTECTED.search(text)]
             if hits:
                 # Limit to two nearby windows, never count occurrences as runtime actions.
                 lo, hi = max(1, hits[0]-1), min(len(lines), hits[0]+1)
@@ -122,19 +131,34 @@ def documents(api, root, axes, warnings):
                 label = {"O2": "交互", "O4": "确定性处理", "O5": "写入或恢复"}[axis]
                 yield lead(axis, label + "相关规则行", sources, 4 if entry else 6,
                            matchingLines=len(hits), sampleLines=hits[:6])
-        # Keep duplicate detection inside each view. Shared and overlay copies can replace each other.
         if "O3" in axes:
-            parts = path.relative_to(root).parts
-            view = parts[1] if parts[0] == "agents" else "shared"
             for i, text in body:
-                if len(text) >= 50:
-                    duplicate[view, digest(text)].append(location(api, root, path, lines, i, i))
+                if len(text) >= 50 and not workflow.PROTECTED.search(text):
+                    duplicate[digest(text)].append(location(api, root, path, lines, i, i))
     for group in duplicate.values():
-        if len(group) > 1:
-            yield lead("O3", "相同规则文本，核对是否同路径加载", group[:2], 3, occurrences=len(group))
+        if len(group) < 2:
+            continue
+        # A shared rule may co-load with either locale, but US and DE copies are alternatives.
+        for country in ("us", "de"):
+            same_route = [s for s in group if not (m := workflow.MARKET.search(s["file"]))
+                          or m[1].lower() == country]
+            if len(same_route) >= 2:
+                yield lead("O3", "相同规则文本，核对是否同路径加载", same_route[:2], 3,
+                           occurrences=len(same_route))
+                break
 
 
-def python_calls(api, root, path, lines, tree, axes):
+def python_calls(api, root, path, lines, tree, axes, entry):
+    if "O3" in axes:
+        for name, line, fields in workflow.stdout_sources(tree):
+            points = sorted({n for n, _ in fields[:3]} | {line})
+            sources = [location(api, root, path, lines, n, n) for n in points]
+            command = name[4:].replace("_", "-") if name.startswith("cmd_") else ""
+            documented = path.name in entry and (not command or f"{path.name} {command}" in entry)
+            yield lead("O3", "批量结果进入 JSON 输出，核对返回范围与过滤条件", sources,
+                       (0 if len(fields) > 1 else 4) if documented else 8,
+                       flow="json-output", emitter=name, documented=documented,
+                       collections=len(fields), fields=[field for _, field in fields[:5]])
     for fn in tree.body:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -146,7 +170,9 @@ def python_calls(api, root, path, lines, tree, axes):
             op = getattr(node.func, "attr", "")
             if op in {"read_text", "read_bytes", "read_json", "read_csv"}:
                 reads[ast.dump(node)].append(node.lineno)
-            if op in {"write_text", "write_bytes", "post", "put", "patch", "upload", "commit", "save"}:
+            if op in {"write_text", "write_bytes", "post", "put", "patch", "upload", "commit", "save"} or (
+                    op == "replace" and isinstance(node.func.value, ast.Name) and node.func.value.id == "os"
+            ):
                 writes.add(node.lineno)
         if "O3" in axes:
             for hits in reads.values():
@@ -164,7 +190,7 @@ def python_calls(api, root, path, lines, tree, axes):
                         yield lead("O5", "循环中的潜在副作用", sources, 2, writeLines=len(hits))
 
 
-def scripts(api, roots, axes, target, warnings):
+def scripts(api, roots, axes, target, warnings, entry):
     clones = defaultdict(list)
     for root in roots:
         for path in api.production_scripts(root):
@@ -175,7 +201,7 @@ def scripts(api, roots, axes, target, warnings):
                 if path.suffix == ".py":
                     tree = api.parse_python("\n".join(lines).lstrip("\ufeff"))
                     if "O6" not in axes:
-                        yield from python_calls(api, root, path, lines, tree, axes)
+                        yield from python_calls(api, root, path, lines, tree, axes, entry)
                         continue
                     units = [(n.lineno, n.end_lineno, digest(ast.dump(n))) for n in tree.body
                              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -233,37 +259,67 @@ def inventory(api, repo, ledger, args):
     if name and root / name not in roots:
         raise SystemExit("ERROR: Unknown or unsafe skill")
     issues, candidates = [], []
+    entry_commands = []
     if cross:
         candidates.extend(handoffs(api, roots, name, issues))
     else:
-        candidates.extend(documents(api, roots[0], axes, issues))
+        candidates.extend(documents(api, roots[0], axes, issues, args, entry_commands))
     if set(axes) & {"O3", "O5", "O6"}:
-        candidates.extend(scripts(api, roots, axes, name, issues))
+        candidates.extend(scripts(api, roots, axes, name, issues, "\n".join(entry_commands)))
     if not cross and any(s["file"].startswith("scripts/") for c in candidates for s in c["sources"]):
+        entries = ledger.get("skills", {}).get(name, {}).get("entries", {})
         try:
-            changes = api.script_diff(repo, name, ledger)
+            changes = (api.script_diff(repo, name, ledger)
+                       if any(e.get("kind") == "script-block" for e in entries.values()) else {"files": []})
         except (OSError, RecursionError):
             issues.append("Incremental comparison unavailable")
             return axes, roots, candidates, issues
         parts = {f["path"]: f["parts"] for f in changes["files"]}
         for c in candidates:
             for s in c["sources"]:
+                if s["file"].startswith("scripts/"):
+                    s["auditState"] = "unreviewed"
                 if s["file"] in parts:
                     s["auditState"] = next((p["state"] for p in parts[s["file"]]
                                            if p["start"] <= s["start"] <= p["end"]), "unreviewed")
     return axes, roots, candidates, issues
 
 
+def rank(candidate):
+    # Prefer demonstrated output paths and repeated calls over isolated wording.
+    metrics = candidate["metrics"]
+    states = {s.get("auditState") for s in candidate["sources"]}
+    reasons = []
+    if metrics.get("flow"):
+        reasons.append("入口有对应命令" if metrics["documented"] else "入口未确认该命令，降低优先级")
+    if "stale" in states:
+        reasons.append("已审内容发生变更")
+    if metrics.get("callSites", 0) > 1:
+        reasons.append("同表达式多处读取")
+    candidate["basis"] = reasons or ["静态位置待核实"]
+    return (candidate["priority"], "stale" not in states,
+            -metrics.get("collections", 0), -metrics.get("callSites", 0),
+            -metrics.get("referenceTokens", 0), -metrics.get("matchingLines", 0), candidate["tokens"])
+
+
 def run(api, repo, ledger, args):
+    if args.scenario not in workflow.SCENARIOS:
+        raise SystemExit("ERROR: --scenario must be one of " + ", ".join(workflow.SCENARIOS))
+    if (args.library or args.focus == "O6") and (args.scale or args.matches is not None
+            or args.changed_percent is not None or args.marketplace or args.scenario != "standard"
+            or args.client != "shared"):
+        raise SystemExit("ERROR: O6 inventories shared entrypoints only. Use scenario flags with O1–O5.")
+    matches = 5 if args.matches is None else args.matches
+    changed = 10 if args.changed_percent is None else args.changed_percent
+    if matches < 0 or not 0 <= changed <= 100:
+        raise SystemExit("ERROR: matches must be nonnegative and changed-percent must be 0..100")
     count, default = BUDGETS[args.budget]
     limit = args.max_tokens if args.max_tokens is not None else default
     if limit < 1:
         raise SystemExit("ERROR: --max-tokens must be positive")
     axes, roots, leads, issues = inventory(api, repo, ledger, args)
     counts = Counter(c["axis"] for c in leads)
-    leads.sort(key=lambda c: (c["priority"],
-                              not any(s.get("auditState") == "stale" for s in c["sources"]),
-                              -c["metrics"].get("matchingLines", 0), -c["tokens"]))
+    leads.sort(key=rank)
     selected, used, seen, windows = [], 0, set(), set()
     for distinct in (True, False):
         for c in leads:
@@ -282,6 +338,10 @@ def run(api, repo, ledger, args):
                   evidence="static", budget=args.budget, limit=limit, allocated=used,
                   candidates={axis: counts[axis] for axis in axes}, selected=selected,
                   remaining=len(leads)-len(selected), warnings=issues)
+    result["route"] = dict(client=args.client, marketplace=args.marketplace, scenario=args.scenario)
+    if (args.scale or args.matches is not None or args.changed_percent is not None
+            or any(c["metrics"].get("flow") and c["metrics"]["documented"] for c in selected)):
+        result["scale"] = workflow.simulate(api.estimate_tokens, matches, changed)
     if leads and not selected:
         result["minimumTokens"] = min(c["tokens"] for c in leads)
     if args.json:
@@ -292,7 +352,14 @@ def run(api, repo, ledger, args):
             print(f"{c['axis']} {c['signal']} {c['metrics']} 约 {c['tokens']} Token")
             for s in c["sources"]:
                 print(f"  {s['skill']}/{s['file']}:L{s['start']}-{s['end']} {s.get('auditState', '')}")
-            print("  " + c["check"])
+            print("  " + "、".join(c["basis"]) + "。" + c["check"])
+        if "scale" in result:
+            print(f"合成模型（非目标实测）每条 1 行，命中上限 {matches} 条，变更 {changed}%")
+            for row in result["scale"]["samples"]:
+                print(f"  {row['records']} 条  输入 {row['input']['bytes']} B  "
+                      f"输出 {row['full']['bytes']}→{row['filtered']['bytes']} B  "
+                      f"约 {row['full']['estimatedTokens']}→{row['filtered']['estimatedTokens']} Token  "
+                      f"正文读取 {row['fullReads']}→{row['incrementalReads']}")
         if "minimumTokens" in result:
             print(f"预算不足，最小完整证据约 {result['minimumTokens']} Token")
         if not leads:

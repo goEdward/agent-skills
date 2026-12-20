@@ -14,6 +14,18 @@
 
 ---
 
+## 场景与规模（2.2）
+
+```bash
+python3 skills/skill-auditor/scripts/auditor.py optimize listing-generation --client codex --marketplace DE --scenario migration
+python3 skills/skill-auditor/scripts/auditor.py optimize web-access --client antigravity --scenario browser --focus O2
+python3 skills/skill-auditor/scripts/auditor.py optimize bookmarks-to-notion --client codex --scenario links-only --scale --matches 5 --changed-percent 10
+```
+
+未指定客户端默认检查共享入口。客户端层按相对路径覆盖共享文件。明确选择站点后排除另一站点的专属文档。入口中仍可能并列多种场景。O6 只作共享接口总览，不能与单技能筛选或规模参数混用。详细参数与边界见[优化指南](references/optimize.md)。
+
+**回归用例** “$skill-auditor 帮我看德国站只迁移标题的流程”应选择 DE 和 migration。“$skill-auditor 评估一万条书签的开销”使用规模模拟。“生成德国站标题”和“导入一万条书签”均不应启动审核。
+
 ## 按需优化（2.1）
 
 明确点名后，要求“审计，省流档”仍走原流程。要求“优化使用体验”走 Optimize。“全面体检”共享一次阅读预算，分开报告缺陷和优化建议。三种用法均先只读。完整标准见[优化指南](references/optimize.md)。
