@@ -1488,7 +1488,7 @@ def print_diff(result):
 def main() -> int:
     configure_utf8_output()
     parser = argparse.ArgumentParser(
-        description="Zero-token sliced skill auditor helper (map, AST outline, rules-map, hash ledger)"
+        description="Read-only skill audit and optimization tools with explicit ledger writes"
     )
     parser.add_argument("--repo", help="Path to agent-skills repository")
     parser.add_argument("--ledger", type=Path, default=None, help="Path to audit ledger JSON")
@@ -1496,6 +1496,15 @@ def main() -> int:
 
     import review
     review.arguments(sub)
+    opt = sub.add_parser("optimize", help="Read-only optimization evidence, separate from defect audits")
+    scope = opt.add_mutually_exclusive_group(required=True)
+    scope.add_argument("skill", nargs="?")
+    scope.add_argument("--library", action="store_true", help="O6 cross-skill inventory only")
+    opt.add_argument("--focus", type=str.upper, choices=["ALL", "O1", "O2", "O3", "O4", "O5", "O6"], default="ALL")
+    opt.add_argument("--budget", choices=review.BUDGETS, default="quick")
+    opt.add_argument("--max-tokens", type=int)
+    opt.add_argument("--json", action="store_true")
+
     p_diff = sub.add_parser("diff", help="Compare reviewed source with live functions and module code")
     p_diff.add_argument("skill")
     p_diff.add_argument("--json", action="store_true")
@@ -1550,6 +1559,9 @@ def main() -> int:
         root = repo / "skills"
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.skill) or (root / args.skill).resolve().parent != root.resolve():
             parser.error("Invalid skill name or path")
+    if args.command == "optimize":
+        import optimize
+        return optimize.run(sys.modules[__name__], repo, ledger, args)
     if args.command in {"plan", "slice"}:
         return review.run(sys.modules[__name__], repo, ledger, args)
     if args.command == "diff":
