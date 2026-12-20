@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "skills": {
     "amazon-ads-optimizer": {
       "deferred": [],
@@ -247,6 +247,328 @@
           "note": "Normalized Windows paths in outline/ledger, blocked traversal and invalid chunk-lines, guarded --files privacy",
           "status": "fixed",
           "target": "scripts/auditor.py:B3"
+        },
+        "script-block:scripts/auditor.py:L1011-1070": {
+          "anchor": "8c080521d18b",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "b61ec9a75e8e",
+          "kind": "script-block",
+          "lines": "1011-1070",
+          "note": "Verified build_skill_map with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 1070,
+              "hash": "9263a6669e23",
+              "name": "build_skill_map",
+              "start": 1011
+            }
+          ],
+          "target": "scripts/auditor.py:L1011-1070"
+        },
+        "script-block:scripts/auditor.py:L1073-1130": {
+          "anchor": "dff2dc98ae39",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "133d76ba6006",
+          "kind": "script-block",
+          "lines": "1073-1130",
+          "note": "Verified cmd_overview with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 1130,
+              "hash": "644386b37529",
+              "name": "cmd_overview",
+              "start": 1073
+            }
+          ],
+          "target": "scripts/auditor.py:L1073-1130"
+        },
+        "script-block:scripts/auditor.py:L1349-1434": {
+          "anchor": "74172a5093ae",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "83912a170adc",
+          "kind": "script-block",
+          "lines": "1349-1434",
+          "note": "Verified cmd_ledger_record with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 1434,
+              "hash": "cc3b6a57d06b",
+              "name": "cmd_ledger_record",
+              "start": 1349
+            }
+          ],
+          "target": "scripts/auditor.py:L1349-1434"
+        },
+        "script-block:scripts/auditor.py:L288-302": {
+          "anchor": "503619e7c76b",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "2ab2280bd070",
+          "kind": "script-block",
+          "lines": "288-302",
+          "note": "Verified hash_file_or_range with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 302,
+              "hash": "d3a29452bc04",
+              "name": "hash_file_or_range",
+              "start": 288
+            }
+          ],
+          "target": "scripts/auditor.py:L288-302"
+        },
+        "script-block:scripts/auditor.py:L386-394": {
+          "anchor": "c954d096ce06",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "fd829a865cb9",
+          "kind": "script-block",
+          "lines": "386-394",
+          "note": "Verified production_scripts with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 394,
+              "hash": "dfd1dd8d3e20",
+              "name": "production_scripts",
+              "start": 386
+            }
+          ],
+          "target": "scripts/auditor.py:L386-394"
+        },
+        "script-block:scripts/auditor.py:L397-413": {
+          "anchor": "d282dd9b876c",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "414eb29b134e",
+          "kind": "script-block",
+          "lines": "397-413",
+          "note": "Verified valid_scope with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 413,
+              "hash": "63795605d1cb",
+              "name": "valid_scope",
+              "start": 397
+            }
+          ],
+          "target": "scripts/auditor.py:L397-413"
+        },
+        "script-block:scripts/auditor.py:L579-671": {
+          "anchor": "723a06ad119e",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "a961213fb850",
+          "kind": "script-block",
+          "lines": "579-671",
+          "note": "Verified analyze_python_script with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 671,
+              "hash": "b168a07ff2fa",
+              "name": "analyze_python_script",
+              "start": 579
+            }
+          ],
+          "target": "scripts/auditor.py:L579-671"
+        },
+        "script-block:scripts/auditor.py:L674-731": {
+          "anchor": "9c6285d42aa8",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/auditor.py"
+          ],
+          "hash": "b42eede1c7c0",
+          "kind": "script-block",
+          "lines": "674-731",
+          "note": "Verified analyze_js_script with scope, discovery or analysis regression tests.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 731,
+              "hash": "1644dc960ba3",
+              "name": "analyze_js_script",
+              "start": 674
+            }
+          ],
+          "target": "scripts/auditor.py:L674-731"
+        },
+        "script-block:scripts/incremental.py:L1-143": {
+          "anchor": "e74c8f8c0561",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/incremental.py"
+          ],
+          "hash": "a8b0bae5fc7d",
+          "kind": "script-block",
+          "lines": "1-143",
+          "note": "Implemented and tested incremental review support.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 12,
+              "hash": "fdc05378a7fd",
+              "name": "<module>",
+              "start": 1
+            },
+            {
+              "end": 14,
+              "hash": "c635b3fb81ff",
+              "name": "digest",
+              "start": 13
+            },
+            {
+              "end": 25,
+              "hash": "585d34118e95",
+              "name": "git",
+              "start": 17
+            },
+            {
+              "end": 55,
+              "hash": "c5bbd99a152d",
+              "name": "segments",
+              "start": 28
+            },
+            {
+              "end": 59,
+              "hash": "26c3543159b9",
+              "name": "snapshot",
+              "start": 58
+            },
+            {
+              "end": 76,
+              "hash": "ee1465a7c039",
+              "name": "legacy",
+              "start": 62
+            },
+            {
+              "end": 94,
+              "hash": "7bdbf80fea12",
+              "name": "locate",
+              "start": 79
+            },
+            {
+              "end": 143,
+              "hash": "f522ccfcbb66",
+              "name": "compare",
+              "start": 97
+            }
+          ],
+          "target": "scripts/incremental.py:L1-143"
+        },
+        "script-block:scripts/review.py:L1-289": {
+          "anchor": "c5b1b68fe079",
+          "auditedAt": "2026-12-20",
+          "baseRevision": "d0401b2c36fcf71d4645729b9a16f6d068364fff",
+          "files": [
+            "skills/skill-auditor/scripts/review.py"
+          ],
+          "hash": "12754c71c665",
+          "kind": "script-block",
+          "lines": "1-289",
+          "note": "Implemented and tested incremental review support.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 13,
+              "hash": "ee0664e45709",
+              "name": "<module>",
+              "start": 1
+            },
+            {
+              "end": 29,
+              "hash": "e5ec9f6f205d",
+              "name": "arguments",
+              "start": 14
+            },
+            {
+              "end": 111,
+              "hash": "3ecde28a5859",
+              "name": "plan",
+              "start": 32
+            },
+            {
+              "end": 120,
+              "hash": "56253bf5e34b",
+              "name": "safe_files",
+              "start": 114
+            },
+            {
+              "end": 124,
+              "hash": "ae9f14d12a38",
+              "name": "read",
+              "start": 123
+            },
+            {
+              "end": 150,
+              "hash": "c2afe60ab255",
+              "name": "select",
+              "start": 127
+            },
+            {
+              "end": 166,
+              "hash": "5380169350f4",
+              "name": "references",
+              "start": 153
+            },
+            {
+              "end": 185,
+              "hash": "0749a51c6790",
+              "name": "context",
+              "start": 169
+            },
+            {
+              "end": 207,
+              "hash": "5ba4ce024659",
+              "name": "history",
+              "start": 188
+            },
+            {
+              "end": 260,
+              "hash": "6463f570c366",
+              "name": "excerpt",
+              "start": 210
+            },
+            {
+              "end": 289,
+              "hash": "4166118abfdb",
+              "name": "run",
+              "start": 263
+            }
+          ],
+          "target": "scripts/review.py:L1-289"
         }
       }
     },
