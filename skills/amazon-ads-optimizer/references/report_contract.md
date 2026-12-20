@@ -71,6 +71,12 @@ Return the product confirmation line followed by exactly these sections:
 
 Audit only candidates exposed in `semantic_review_input.json` (`actionable_candidates`, derived from `report_payload.json`'s `semantic_review`). Product facts may approve or remove a provisional negative, but may not change calculated metrics, ranking, budgets, bids, campaign groups, placement math, or unaffected draft rows. A scope conflict always preserves good scopes and blocks global negatives.
 
+## Recovery after output failure
+
+Stop delivery on a nonzero exit. The finalizer stages new outputs and saves byte-exact originals under the private output directory in .report-recovery before replacing any report. A failed replacement triggers independent restore attempts for all replaced files. If a restore also fails, exit 3 returns recovery_required and unresolved filenames. Preserve the directory and the first error response. A later run refuses to overwrite recovery material.
+
+Resolve storage or permission issues first. With no writer active, copy the entire output directory to a safe local location. For restore_backup restore only the named original from .report-recovery and verify byte equality. For originally_absent move the newly created file aside. For check_cleanup or an interrupted process inspect the full set before acting. Do not assume a remaining backup belongs to an incomplete write. When uncertain, regenerate into a separate directory from the verified inputs. After verification move the recovery directory outside the output folder, rerun validation and require finalized before delivery. Never commit recovery material.
+
 ## Semantic finalization
 
 The renderer emits a pending payload and an empty executable-negative table. The model remains the semantic authority; validation only enforces the report contract and does not claim to prove relevance.

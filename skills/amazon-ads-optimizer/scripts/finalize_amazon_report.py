@@ -427,7 +427,7 @@ def _stage_text(path: Path, text: str) -> Path:
             handle.flush()
             os.fsync(handle.fileno())
         return Path(temp_name)
-    except Exception:
+    except BaseException:
         try:
             os.unlink(temp_name)
         except FileNotFoundError:
@@ -435,33 +435,81 @@ def _stage_text(path: Path, text: str) -> Path:
         raise
 
 
+RECOVERY_DIR = ".report-recovery"
+
+
+class RecoveryRequired(OSError):
+    def __init__(self, reason: str, unresolved: dict[str, str]):
+        super().__init__(reason)
+        self.unresolved = unresolved
+
+
 def _write_synchronized(files: dict[Path, str]) -> None:
-    originals = {path: path.read_bytes() if path.exists() else None for path in files}
+    if not files:
+        return
+    parents = {p.parent for p in files}
+    if len(parents) != 1:
+        raise ValueError("Reports must share one output directory")
+    recovery = parents.pop() / RECOVERY_DIR
+    try:
+        recovery.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise RecoveryRequired("Previous recovery directory exists. Verify before retrying.", {}) from exc
+
+    backups: dict[Path, Path | None] = {}
     staged: dict[Path, Path] = {}
     replaced: list[Path] = []
+    unresolved: dict[str, str] = {}
+    cleanup_errors: list[str] = []
     try:
+        # Reserve recovery space before touching any live report.
         for path, text in files.items():
             staged[path] = _stage_text(path, text)
+            try:
+                original = path.read_bytes()
+            except FileNotFoundError:
+                backups[path] = None
+                continue
+            backup = recovery / path.name
+            with backup.open("xb") as handle:
+                backups[path] = backup
+                handle.write(original)
+                handle.flush()
+                os.fsync(handle.fileno())
         for path in files:
             os.replace(staged[path], path)
             replaced.append(path)
-    except Exception:
+    except BaseException as error:
         for path in replaced:
-            original = originals[path]
-            if original is None:
-                try:
-                    path.unlink()
-                except FileNotFoundError:
-                    pass
-            else:
-                path.write_bytes(original)
+            backup = backups[path]
+            try:
+                if backup is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, path)
+            except OSError:
+                unresolved[path.name] = "originally_absent" if backup is None else "restore_backup"
+        if unresolved:
+            raise RecoveryRequired("Report rollback incomplete. Do not deliver.", unresolved) from error
         raise
     finally:
-        for temp_path in staged.values():
+        # Preserve remaining backups after a double failure, including on disk-full errors.
+        disposable = list(staged.values())
+        if not unresolved:
+            disposable.extend(b for b in backups.values() if b is not None)
+        for temp_path in disposable:
             try:
-                temp_path.unlink()
-            except FileNotFoundError:
-                pass
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                cleanup_errors.append(temp_path.name)
+        if not unresolved:
+            try:
+                recovery.rmdir()
+            except OSError:
+                cleanup_errors.append(RECOVERY_DIR)
+            if cleanup_errors:
+                raise RecoveryRequired("Check report staging files before retrying.",
+                                       {name: "check_cleanup" for name in cleanup_errors})
 
 
 def _before_section_three(text: str) -> str:
@@ -469,6 +517,8 @@ def _before_section_three(text: str) -> str:
 
 
 def finalize(output_dir: Path, review_path: Path) -> dict[str, Any]:
+    if (output_dir / RECOVERY_DIR).exists():
+        raise RecoveryRequired("Previous recovery directory exists. Verify before retrying.", {})
     payload_path = output_dir / "report_payload.json"
     draft_path = output_dir / "report_draft.md"
     full_path = output_dir / "report_full.md"
@@ -506,7 +556,14 @@ def main() -> int:
     args = parser.parse_args()
     try:
         print(json.dumps(finalize(args.output_dir, args.review_json), ensure_ascii=False, indent=2))
-    except (OSError, ValueError, json.JSONDecodeError, ReviewError) as exc:
+    except RecoveryRequired as exc:
+        print(json.dumps({"status": "recovery_required", "error": str(exc),
+                          "recovery_dir": RECOVERY_DIR, "unresolved": exc.unresolved}, ensure_ascii=False))
+        return 3
+    except OSError as exc:
+        print(json.dumps({"status": "io_error", "error": str(exc)}, ensure_ascii=False))
+        return 2
+    except ValueError as exc:
         print(json.dumps({"status": "review_invalid", "error": str(exc)}, ensure_ascii=False))
         return 2
     return 0
