@@ -8,11 +8,29 @@
 
 面向跨平台多 Skill 仓库的**省额度、防发散、切片式**质量巡检与增量修复工具：
 
-- **0 Token 确定性摸底**：先通过纯 Python 标准库脚本 `scripts/auditor.py` 生成全库总览（含**跨 Skill 触发词撞车预警**）、单 Skill 地图、大脚本 AST 分块目录 + 热点雷达、规则文档标题树 + **强/弱指令明确度（`dir=` / `[vague?]`）** + 孤儿/死链/冲突对建议，再由用户按剩余额度选择本次只审哪一小块。
+- **本地脚本摸底**：先通过纯 Python 标准库脚本 `scripts/auditor.py` 生成全库总览（含**跨 Skill 触发词撞车预警**）、单 Skill 地图、大脚本 AST 分块目录 + 热点雷达、规则文档标题树 + **强/弱指令明确度（`dir=` / `[vague?]`）** + 孤儿/死链/冲突对建议，再由用户按剩余额度选择本次只审哪一小块。
 - **严格两阶段 + 刻意不改动原则**：默认只读，仅输出带 `文件:行号` 证据的 `P0`/`P1` 编号表（禁止 P2 审美凑数，支持「刻意不改动 No-Op」裁决与低新颖度废话剔除）；仅修复用户点名的编号，且保持 macOS / Windows × Antigravity / Codex 四端一致。
 - **跨设备哈希存档**：通过仓库内纯技术账本 `ledger.json` 记录已审切片的 SHA-256 内容哈希——代码/文档未改动时显示 `fresh`（跳过不重复花额度），一旦改动自动标 `stale`（提醒复审），并追踪延后待办项。
 
 ---
+
+<a id="incremental"></a>
+## 增量审计与预算（2.0）
+
+从仓库根运行，其他目录传脚本绝对路径。三个模块须在同一 scripts 目录。Python 3.10+ 标准库，Git 可选。以下命令只读，支持 `--json`。
+
+```bash
+python3 skills/skill-auditor/scripts/auditor.py diff skill-auditor
+python3 skills/skill-auditor/scripts/auditor.py plan web-access --budget standard --focus rules
+python3 skills/skill-auditor/scripts/auditor.py slice skill-auditor --symbol build_skill_map --with-callers --with-tests --max-tokens 2500
+python3 skills/skill-auditor/scripts/auditor.py slice skill-auditor --file references/audit-rubric.md --lines 7-19
+```
+
+- **diff** 比对生产脚本，递归发现 Python、JS 和 MJS，跳过测试、第三方、构建和样例目录。按函数、类、模块语句列出当前范围和估算量。已删除或排除的旧文件单列。旧版审查行号保持原样。先验证原范围，再找唯一内容匹配，必要时用本地 Git 查找引入该哈希的版本并校验原片段。没有可信基准时保守复审。只在唯一匹配和内容一致时复用，移位后仍检查上下文。新记录保留原哈希，并保存已完整覆盖的顶层符号、内容指纹及可核实的提交号。未提交的文件不会冒用 HEAD。
+- **plan** 先列未结待办并检查适用条件，再按风险、改动、规则覆盖层和测试提及排序。待办的预算仅含摘要。可用 `--focus scripts` 或 `--focus rules` 限定。quick、standard、deep 分别最多 1、2、3 个候选，默认估算上限 2500、6000、12000。显式 `--max-tokens` 覆盖该值。计划依据源码粗估，实际阅读用 slice 分配剩余额度。
+- **slice** 支持技能相对路径与闭区间行号。重名时加文件名或行号。完整函数附可验证的历史差异、同文件关联签名，可选调用点和测试引用。仅对正文（含行号、差异及引用）按内置估算器限额，标题、JSON、命令参数及模型计费另计。超限检查 omitted 并续读。JS 用声明和注释启发式识别，动态调用、别名、同名函数及跨文件依赖需人工复核。未直接提及不能证明缺少测试。
+- **记账** 仅在授权且完整核验后使用 slice 或规则对计划 JSON 中的 recordArgs，作为脚本参数数组传递，追加 `--status clean` 或 `--status fixed`。修后先重新提取，哈希不符会拒绝。脚本块需有效的单文件行号，规则对必须完整追踪两个文件。原始 ledger show、map、overview 按存档范围显示 fresh/stale，细分状态查 diff。新脚本记录按需升级 schemaVersion，旧条目免迁移，脚本不会自动批准复审。
+- **手动触发回归** 应选中“$skill-auditor 检查 web-access 最近的修改，省流档”。普通“看看最近的修改”和“同步技能到 GitHub”均不应隐式选中。另一端用 /skill-auditor 点名复测。
 
 ## 安装说明
 
@@ -28,7 +46,7 @@ python3 <repo>/setup.py --only skill-auditor
 
 ---
 
-## 0 Token 命令行工具（`scripts/auditor.py`）
+## 命令行工具（`scripts/auditor.py`）
 
 纯 Python 3 标准库，兼容 macOS / Windows / Linux（支持 `--json` 结构化输出；Windows 可用 `py -3` 或 `python`；在非仓库工作区运行时，将下方路径替换为 `<skill-dir>/scripts/auditor.py` 即可自动定位真实仓库）：
 
@@ -39,7 +57,7 @@ python3 skills/skill-auditor/scripts/auditor.py overview
 # 2. 单 Skill 摸底地图（脚本列表、推荐规则冲突对、L1 死链/孤儿/参数漂移、账本状态）
 python3 skills/skill-auditor/scripts/auditor.py map amazon-ads-optimizer
 
-# 3. 万行大脚本 AST 切片 + 高危热点雷达（吞异常 / 超长函数 / 深嵌套 / 未入测试函数）
+# 3. 万行大脚本 AST 切片 + 高危热点雷达（吞异常 / 超长函数 / 深嵌套 / 测试中未直接提及的函数）
 python3 skills/skill-auditor/scripts/auditor.py outline amazon-ads-optimizer scripts/prepare_amazon_analysis.py --chunk-lines 500
 
 # 4. 多规则文档地图（标题树、估算 Token、孤儿规则、死链、推荐两两查冲突 Pair）

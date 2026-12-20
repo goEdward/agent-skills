@@ -74,7 +74,7 @@ def plan(api, repo, folder, ledger, args, limit):
                 offer(rank, f"{f['path']}:L{span}", p["tokens"], ", ".join(reasons),
                       symbol=p["name"], state=p["state"], files=[f["path"]], lines=span)
     if args.focus != "scripts":
-        rules = api.build_rules_map(repo, folder, ledger)
+        rules = api.build_rules_map(repo, folder, ledger, ledger_eval=status, pair_limit=None)
         costs = {d["repoPath"]: d["estTokens"] for d in rules["docs"]}
         paired = set()
         for pair in rules["recommendedPairs"]:
@@ -188,7 +188,8 @@ def context(api, folder, path, lines, lo, hi, name, args):
 def history(api, repo, path, ledger, args, name, current):
     rel = path.relative_to(repo).as_posix()
     from incremental import legacy
-    for entry in ledger.get("skills", {}).get(args.skill, {}).get("entries", {}).values():
+    entries = ledger.get("skills", {}).get(args.skill, {}).get("entries", {}).values()
+    for entry in sorted(entries, key=lambda e: e.get("auditedAt", ""), reverse=True):
         if entry.get("kind") != "script-block" or entry.get("files") != [rel] or not entry.get("lines"):
             continue
         data, rev = entry.get("symbols"), entry.get("baseRevision")
@@ -242,7 +243,7 @@ def excerpt(api, repo, folder, ledger, args, limit):
     elif args.with_callers or args.with_tests:
         omitted.append("context requires a complete single symbol")
     record = None
-    if complete:
+    if complete and not omitted:
         span = f"{lo}-{hi}"
         target = f"{rel}:L{span}" if source else rel
         file = path.relative_to(repo).as_posix()
@@ -251,9 +252,10 @@ def excerpt(api, repo, folder, ledger, args, limit):
                   "--target", target, "--files", file]
         if track:
             record.extend(["--lines", track])
+        checksum = api.compute_target_hash(repo, [file], track)
         if read(path) != lines:
             raise SystemExit("ERROR: Source changed while extracting. Retry.")
-        record.extend(["--expect-hash", api.compute_target_hash(repo, [file], track)])
+        record.extend(["--expect-hash", checksum])
     return dict(file=rel, lines=f"{lo}-{hi}", symbol=name, baseRevision=rev, tokens=used, limit=limit,
                 omitted=omitted, content="\n".join(output), recordArgs=record)
 

@@ -10,6 +10,9 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import io
+import tokenize
+from functools import lru_cache
 import json
 import re
 import sys
@@ -376,7 +379,8 @@ def parse_frontmatter(md_text: str) -> dict[str, str]:
 
 def is_test_script(path: Path) -> bool:
     name = path.name
-    return ".test." in name or name.startswith("test_") or name == "selftest.py"
+    return (".test." in name or ".spec." in name or name.startswith("test_")
+            or name.endswith("_test.py") or name == "selftest.py")
 
 
 def production_scripts(skill: Path):
@@ -540,7 +544,8 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
 def collect_test_corpus(skill_dir: Path) -> str:
     parts: list[str] = []
     for p in skill_dir.rglob("*"):
-        if p.is_file() and is_test_script(p) and "__pycache__" not in p.parts:
+        if (p.is_file() and is_test_script(p) and "__pycache__" not in p.parts
+                and p.resolve().is_relative_to(skill_dir.resolve())):
             parts.append(p.read_text(encoding="utf-8", errors="replace"))
     return "\n".join(parts)
 
@@ -556,15 +561,30 @@ def max_ast_nesting(node: ast.AST, depth: int = 0) -> int:
     return best
 
 
+@lru_cache(maxsize=24)
+def parse_python(text: str):
+    return ast.parse(text)
+
+
+def js_markers(text):
+    """Conservative JS comment scanner. Ignore quoted strings and template literals."""
+    pattern = re.compile(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/""", re.S)
+    for match in pattern.finditer(text):
+        if match[0].startswith("/"):
+            for offset, line in enumerate(match[0].splitlines()):
+                if TODO_RE.search(line):
+                    yield 1 + text.count("\n", 0, match.start()) + offset, line.strip()[:80]
+
+
 def analyze_python_script(script_path: Path, test_corpus: str, chunk_lines: int = 500) -> dict[str, Any]:
-    text = script_path.read_text(encoding="utf-8", errors="replace")
+    text = script_path.read_text(encoding="utf-8-sig", errors="replace")
     lines = text.splitlines()
     total_lines = len(lines)
     hotspots: list[dict[str, Any]] = []
     symbols: list[dict[str, Any]] = []
 
     try:
-        tree = ast.parse(text, filename=str(script_path))
+        tree = parse_python(text)
     except SyntaxError as exc:
         return {
             "totalLines": total_lines,
@@ -590,13 +610,14 @@ def analyze_python_script(script_path: Path, test_corpus: str, chunk_lines: int 
                     }
                 )
 
-    for idx, line in enumerate(lines, start=1):
-        if TODO_RE.search(line):
-            hotspots.append({"kind": "todo-marker", "line": idx, "detail": line.strip()[:80]})
+    if TODO_RE.search(text):
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT and TODO_RE.search(token.string):
+                hotspots.append({"kind": "todo-marker", "line": token.start[0], "detail": token.string[:80]})
 
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            start = node.lineno
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
             end = getattr(node, "end_lineno", start)
             length = end - start + 1
             nesting = max_ast_nesting(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else 0
@@ -665,8 +686,9 @@ def analyze_js_script(script_path: Path, test_corpus: str, chunk_lines: int = 50
             starts.append((name, kind, idx))
         if JS_EMPTY_CATCH_RE.search(line):
             hotspots.append({"kind": "empty-catch", "line": idx, "detail": line.strip()[:80]})
-        if TODO_RE.search(line):
-            hotspots.append({"kind": "todo-marker", "line": idx, "detail": line.strip()[:80]})
+    if TODO_RE.search(text):
+        for idx, detail in js_markers(text):
+            hotspots.append({"kind": "todo-marker", "line": idx, "detail": detail})
 
     symbols: list[dict[str, Any]] = []
     for i, (name, kind, start) in enumerate(starts):
@@ -780,7 +802,7 @@ def build_blocks_from_symbols(
     return blocks
 
 
-def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict[str, Any]:
+def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any], *, ledger_eval=None, pair_limit=16) -> dict[str, Any]:
     """Analyze SKILL.md and all references/**/*.md for structure, orphans, broken refs, drift, and conflict pairs."""
     skill_name = skill_dir.name
     doc_files: list[Path] = []
@@ -810,7 +832,8 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
             continue
         for p in d.rglob("*"):
             if p.is_file() and p.suffix.lower() in {".py", ".mjs", ".js", ".json"} and "__pycache__" not in p.parts:
-                code_corpus_parts.append(p.read_text(encoding="utf-8", errors="replace"))
+                if p.resolve().is_relative_to(skill_dir.resolve()):
+                    code_corpus_parts.append(p.read_text(encoding="utf-8", errors="replace"))
     code_corpus = "\n".join(code_corpus_parts)
 
     docs_info: list[dict[str, Any]] = []
@@ -874,7 +897,7 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
             info["orphan"] = True
 
     # Recommend high-value pairs to audit for contradictions / duplication
-    ledger_eval = evaluate_ledger_entries(repo, ledger, skill_name)
+    ledger_eval = ledger_eval or evaluate_ledger_entries(repo, ledger, skill_name)
     fresh_keys = {e["key"] for e in ledger_eval["fresh"]}
     stale_keys = {e["key"] for e in ledger_eval["stale"]}
 
@@ -893,9 +916,11 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
         pair_key_rev = f"rule-pair:{b_rel}<->{a_rel}"
         pair_key_rev_spaced = f"rule-pair:{b_rel} <-> {a_rel}"
         candidate_keys = {pair_key, pair_key_spaced, pair_key_rev, pair_key_rev_spaced}
-        if candidate_keys & fresh_keys:
+        pair_hash = compute_target_hash(repo, [a_repo, b_repo])
+        if any(e["key"] in candidate_keys and e["recordedHash"] == pair_hash
+               for e in ledger_eval["fresh"]):
             state = "fresh"
-        elif candidate_keys & stale_keys:
+        elif candidate_keys & (stale_keys | fresh_keys):
             state = "stale"
         else:
             state = "unreviewed"
@@ -904,7 +929,7 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
                 "pair": f"{a_rel} <-> {b_rel}",
                 "files": [a_repo, b_repo],
                 "reason": reason,
-                "hash": compute_target_hash(repo, [a_repo, b_repo]),
+                "hash": pair_hash,
                 "ledgerState": state,
             }
         )
@@ -950,7 +975,7 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any]) -> dict
         "orphans": orphans,
         "brokenReferences": all_broken,
         "suspectedFlagDrift": suspected_flag_drift,
-        "recommendedPairs": pairs[:16],
+        "recommendedPairs": pairs[:pair_limit],
     }
 
 
@@ -967,8 +992,10 @@ def portability_warnings(skill_dir: Path) -> list[str]:
                 r"Windows|PowerShell|macOS|find-python", text, re.I):
             warnings.append(f"{rel}: verify interpreter discovery on both platforms")
     for script in sorted((skill_dir / "scripts").rglob("*.py")):
+        if not script.resolve().is_relative_to(skill_dir.resolve()):
+            continue
         try:
-            tree = ast.parse(script.read_text(encoding="utf-8-sig"))
+            tree = parse_python(script.read_text(encoding="utf-8-sig"))
         except (UnicodeError, SyntaxError):
             warnings.append(f"{script.name}: invalid Python source or encoding")
             continue
@@ -981,18 +1008,21 @@ def portability_warnings(skill_dir: Path) -> list[str]:
     return warnings
 
 
-def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict[str, Any]:
+def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any], *, summary=False) -> dict[str, Any]:
     skill_dir = repo / "skills" / skill_name
     if not skill_dir.is_dir():
         raise SystemExit(f"ERROR: Skill not found: skills/{skill_name}")
 
-    test_corpus = collect_test_corpus(skill_dir)
+    test_corpus = "" if summary else collect_test_corpus(skill_dir)
     main_md = skill_dir / "SKILL.md"
-    fm = parse_frontmatter(main_md.read_text(encoding="utf-8", errors="replace")) if main_md.is_file() else {}
     main_text = main_md.read_text(encoding="utf-8", errors="replace") if main_md.is_file() else ""
+    fm = parse_frontmatter(main_text)
 
     scripts_info: list[dict[str, Any]] = []
     for p in production_scripts(skill_dir):
+        if summary:
+            scripts_info.append({"lines": len(p.read_text(encoding="utf-8", errors="replace").splitlines())})
+            continue
         analysis = (
             analyze_python_script(p, test_corpus)
             if p.suffix.lower() == ".py"
@@ -1009,8 +1039,8 @@ def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any]) -> dict
             }
         )
 
-    rules_summary = build_rules_map(repo, skill_dir, ledger)
     ledger_state = evaluate_ledger_entries(repo, ledger, skill_name)
+    rules_summary = build_rules_map(repo, skill_dir, ledger, ledger_eval=ledger_state)
 
     l1_warnings = portability_warnings(skill_dir)
     if len(main_text.splitlines()) > 180:
@@ -1047,7 +1077,7 @@ def cmd_overview(repo: Path, ledger: dict[str, Any], as_json: bool) -> int:
     for sub in sorted(skills_root.iterdir()):
         if not sub.is_dir() or sub.name.startswith("."):
             continue
-        m = build_skill_map(repo, sub.name, ledger)
+        m = build_skill_map(repo, sub.name, ledger, summary=True)
         skill_maps.append(m)
         rows.append(
             {
@@ -1117,7 +1147,7 @@ def cmd_map(repo: Path, skill_name: str, ledger: dict[str, Any], as_json: bool) 
         for s in m["scripts"]:
             print(
                 f"  - {s['path']:<40} {s['lines']:>5} lines | {s['blocks']} block(s) | "
-                f"{s['hotspots']} hotspot(s) | {s['untestedFunctions']} untested fn"
+                f"{s['hotspots']} hotspot(s) | {s['untestedFunctions']} without direct test mention"
             )
 
     if m["recommendedRulePairs"]:
@@ -1343,6 +1373,8 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
     if norm_lines and len(files) > 1:
         raise SystemExit("ERROR: --lines can only be used with a single tracked file in --files.")
 
+    if norm_lines and (not files or not hash_file_or_range(repo / files[0], norm_lines)):
+        raise SystemExit("ERROR: Invalid --lines range: empty or outside tracked file.")
     if args.status != "deferred" and not valid_scope(repo, args.skill, args.kind, target, files, norm_lines):
         raise SystemExit("ERROR: Invalid --lines range or --files do not match target scope.")
     ledger = load_ledger(ledger_path)
@@ -1441,8 +1473,12 @@ def print_diff(result):
     for f in result["files"]:
         counts = {st: sum(p["state"] == st for p in f["parts"]) for st in ("fresh", "moved", "stale", "unreviewed")}
         print(f"{f['path']} [{f['state']}] ~{f['reviewTokens']} tokens {counts} bases={','.join(x[:8] for x in f['bases'])}")
-        for p in [p for p in f["parts"] if p["state"] in ("stale", "unreviewed") and f["state"] != "unreviewed"][:10]:
+        changes = [p for p in f["parts"] if p["state"] in ("stale", "unreviewed") and f["state"] != "unreviewed"]
+        changes.sort(key=lambda p: p["state"] != "stale")
+        for p in changes[:10]:
             print(f"  L{p['start']}-{p['end']} {p['name']} ({p['reason']})")
+        if len(changes) > 10:
+            print(f"  ... {len(changes)-10} more. Use --json for full ranges.")
         if f["missingSymbols"]:
             print("  Missing:", ", ".join(f["missingSymbols"]))
     for path in result["missingFiles"]:

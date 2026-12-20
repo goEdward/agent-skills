@@ -51,10 +51,10 @@
 
 ## 3. 大脚本 Block 深度审查清单（配合 `outline`）
 
-当用户选中某脚本的 1～2 个 Block（通常 300–650 行）时，只读取该行范围（以及被调用的关键签名）：
+当用户选中某脚本的 1～3 个 Block（通常 300–650 行）时，只读取该行范围（以及被调用的关键签名）：
 1. **先看该 Block 内的热点红点**：优先逐个验证 `swallowed-exception` / `empty-catch`、`long-function`、`deep-nesting`、`todo-marker`。
 2. **数据流与边界**：检查该块内所有外部输入、空值/零值/除零、类型假设、边界下标、正则极端输入。
-3. **测试缺口**：对照 `untestedFunctionsSample`，判断该块内高风险函数是否缺少单元测试；若发现真实 Bug，修复时必须补齐对应最小回归单测。
+3. **测试缺口**：对照 `untestedFunctionsSample`，结合间接调用和集成测试确认真实缺口，名称未提及不等于没有覆盖；若发现真实 Bug，修复时必须补齐对应最小回归单测。
 4. **禁止跨块发散**：若发现线索指向其他未选中的 Block，仅在报告末尾注明「延伸线索：建议下次审 `scripts/<example.py>:B#`」，不擅自展开通读。
 
 ---
@@ -75,5 +75,5 @@
 ## 5. 巡检账本（`ledger.json`）公共仓库脱敏规范
 
 `skills/skill-auditor/ledger.json` 会随仓库同步到公共 GitHub，用于跨设备（macOS / Windows）续修与哈希防重检：
-- **允许写入**：Skill 名、审查类型（`lens`/`script-block`/`rule-file`/`rule-pair`）、目标标识、仓库相对路径、行号范围、12 位 SHA-256 哈希、日期（UTC `YYYY-MM-DD`）、纯技术简述（如 `"Fixed UTF-8 decode on Windows subprocess"`）。
-- **严禁写入**：任何个人路径、真实用户名、真实邮箱、API Key/Token、真实商品 ASIN/SKU/店铺名或业务报表内容（`auditor.py ledger record` 会在落盘前自动拦截违规内容）。
+- **允许写入**：Skill 名、审查类型（`lens`/`script-block`/`rule-file`/`rule-pair`）、目标标识、仓库相对路径、行号范围、顶层符号名、12 位 SHA-256 哈希、已校验的 Git 提交号、日期（UTC `YYYY-MM-DD`）、纯技术简述（如 `"Fixed UTF-8 decode on Windows subprocess"`）。
+- **严禁写入**：任何个人路径、真实用户名、真实邮箱、API Key/Token、真实商品 ASIN/SKU/店铺名或业务报表内容（`auditor.py ledger record` 会拦截常见敏感模式，仍需人工脱敏）。
