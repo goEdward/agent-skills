@@ -4639,6 +4639,16 @@ class PlanBRegressionTests(unittest.TestCase):
         self.assertTrue(validate_final.compatible_target_ok("US", "Compatible with Pro+ charging dock", "Pro+"))
         self.assertFalse(validate_final.compatible_target_ok("US", "Pro+ charging dock", "Pro+"))
 
+    def test_retry_policy_stays_in_required_core_reference(self):
+        entry = (HERE.parent / "SKILL.md").read_text(encoding="utf-8")
+        core = " ".join((HERE.parent / "references/core_generation.md").read_text(encoding="utf-8").split())
+        self.assertIn("core_generation.md", entry)
+        for gate in ("three full runs", "Never rerun unchanged", "unresolved blockers"):
+            self.assertIn(gate, entry)
+        for condition in ("two repair reruns", "material repair", "Warnings require judgment",
+                          "new seller-confirmed answer", "stop and report the unresolved blockers"):
+            self.assertIn(condition, core)
+
     def test_core_generation_documents_package_components_required_keys(self):
         core_doc = (HERE.parent / "references" / "core_generation.md").read_text(encoding="utf-8")
         for key in (
