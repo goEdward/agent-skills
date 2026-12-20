@@ -9,15 +9,31 @@
 面向跨平台多 Skill 仓库的**省额度、防发散、切片式**质量巡检与增量修复工具：
 
 - **本地脚本摸底**：先通过纯 Python 标准库脚本 `scripts/auditor.py` 生成全库总览（含**跨 Skill 触发词撞车预警**）、单 Skill 地图、大脚本 AST 分块目录 + 热点雷达、规则文档标题树 + **强/弱指令明确度（`dir=` / `[vague?]`）** + 孤儿/死链/冲突对建议，再由用户按剩余额度选择本次只审哪一小块。
-- **严格两阶段 + 刻意不改动原则**：默认只读，仅输出带 `文件:行号` 证据的 `P0`/`P1` 编号表（禁止 P2 审美凑数，支持「刻意不改动 No-Op」裁决与低新颖度废话剔除）；仅修复用户点名的编号，且保持 macOS / Windows × Antigravity / Codex 四端一致。
+- **严格两阶段 + 刻意不改动原则**：缺陷审计默认只读，仅输出带 `文件:行号` 证据的 `P0`/`P1` 编号表（禁止 P2 审美凑数，支持「刻意不改动 No-Op」裁决与低新颖度废话剔除）；仅修复用户点名的编号，且保持 macOS / Windows × Antigravity / Codex 四端一致。
 - **跨设备哈希存档**：通过仓库内纯技术账本 `ledger.json` 记录已审切片的 SHA-256 内容哈希——代码/文档未改动时显示 `fresh`（跳过不重复花额度），一旦改动自动标 `stale`（提醒复审），并追踪延后待办项。
 
 ---
 
+## 按需优化（2.1）
+
+明确点名后，要求“审计，省流档”仍走原流程。要求“优化使用体验”走 Optimize。“全面体检”共享一次阅读预算，分开报告缺陷和优化建议。三种用法均先只读。完整标准见[优化指南](references/optimize.md)。
+
+```bash
+python3 skills/skill-auditor/scripts/auditor.py optimize bookmarks-to-notion --focus O2 --budget standard
+python3 skills/skill-auditor/scripts/auditor.py optimize web-access --focus O3 --max-tokens 4000 --json
+python3 skills/skill-auditor/scripts/auditor.py optimize --library --budget deep
+```
+
+单技能默认汇总 O1 结构、O2 交互、O3 执行开销、O4 自动化和 O5 续接。O6 跨技能需显式选择，指定技能时只列与其有关的结果。全库模式只检查 O6。Windows 可用 `py -3`。新命令复用原档位，静态线索提供位置、估算和核对办法。候选优先次序仅用于安排阅读，收益等级在场景核验后确定。只读取本地源码，不执行目标技能。
+
+**覆盖限制** 文档匹配排除示例代码块，客户端覆盖层分开比较。Python 用 AST 定位重复读取和循环写入，JS 只做声明段相同检查。跨库比较至少 8 行的顶层函数或 JS 声明段及入口直接提及的技能，无法证明等价性。交互、并发、幂等性和实际费用均需按场景验证。
+
+**触发回归** “$skill-auditor 帮我把书签同步流程变得更好用”应选 O2。“/skill-auditor 查技能库重复建设”应选 O6。“$skill-auditor 审计 web-access，省流档”只做 Audit。“优化广告”和“帮我同步书签”均不应选择本技能。
+
 <a id="incremental"></a>
 ## 增量审计与预算（2.0）
 
-从仓库根运行，其他目录传脚本绝对路径。三个模块须在同一 scripts 目录。Python 3.10+ 标准库，Git 可选。以下命令只读，支持 `--json`。
+从仓库根运行，其他目录传脚本绝对路径。脚本模块须在同一 scripts 目录。Python 3.10+ 标准库，Git 可选。以下命令只读，支持 `--json`。
 
 ```bash
 python3 skills/skill-auditor/scripts/auditor.py diff skill-auditor

@@ -292,6 +292,119 @@ class AuditorTests(unittest.TestCase):
         self.assertNotEqual(run(*cmd).returncode, 0)
         self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{")
 
+    def optimize(self, *args):
+        r = run_auditor("optimize", *args, "--json", repo=self.repo, ledger=self.ledger)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_optimize_documents_and_budget(self):
+        entry = self.repo / "skills/demo-skill/SKILL.md"
+        entry.write_text("# Demo\n## Workflow\n询问用户缺少的列名。\n按日期排序并去重。\n"
+                         "写入后回读。\n## Sample\n~~~\n请用户确认。上传文件。\n~~~\n",
+                         encoding="utf-8")
+        for axis in ("O1", "O2", "O4", "O5"):
+            result = self.optimize("demo-skill", "--focus", axis.lower())
+            self.assertEqual(result["evidence"], "static")
+            self.assertEqual(list(result["candidates"]), [axis])
+            lead = result["selected"][0]
+            self.assertNotIn("grade", lead)
+            self.assertEqual(lead["sources"][0]["file"], "SKILL.md")
+            if axis != "O1":
+                self.assertEqual(lead["metrics"]["matchingLines"], 1)
+        tiny = self.optimize("demo-skill", "--max-tokens", "1")
+        self.assertEqual(tiny["selected"], [])
+        self.assertGreater(tiny["minimumTokens"], 1)
+        self.assertFalse(self.ledger.exists())
+
+    def test_optimize_script_locations_and_read_only(self):
+        src = self.repo / "skills/demo-skill/scripts/probe.py"
+        src.write_text("raise RuntimeError('must not execute')\n"
+                       "def export(data, target):\n    a = data.read_text()\n    b = data.read_text()\n"
+                       "    for x in (a, b):\n        target.write_text(x)\n", encoding="utf-8")
+        self.ledger.write_text('{"schemaVersion":1,"skills":{}}', encoding="utf-8")
+        before = (src.read_bytes(), self.ledger.read_bytes())
+        for axis, starts in (("O3", [3, 4]), ("O5", [5, 6])):
+            result = self.optimize("demo-skill", "--focus", axis)
+            item = result["selected"][0]
+            self.assertEqual([s["start"] for s in item["sources"]], starts)
+            self.assertTrue(all(s["auditState"] == "unreviewed" for s in item["sources"]))
+            self.assertEqual(result["allocated"], sum(s["tokens"] for s in item["sources"]))
+        self.assertEqual(before, (src.read_bytes(), self.ledger.read_bytes()))
+
+    def test_optimize_duplicate_text_in_same_view_only(self):
+        skill = self.repo / "skills/demo-skill"
+        text = "Unique detailed instruction about a complicated workflow. " * 2
+        (skill / "SKILL.md").write_text(text, encoding="utf-8")
+        (skill / "agents/antigravity/SKILL.md").write_text(text, encoding="utf-8")
+        self.assertEqual(self.optimize("demo-skill", "--focus", "O3")["candidates"]["O3"], 0)
+        (skill / "references/core.md").write_text(text, encoding="utf-8")
+        self.assertEqual(self.optimize("demo-skill", "--focus", "O3")["candidates"]["O3"], 1)
+
+    def test_optimize_library_clones_and_handoffs(self):
+        peer = self.repo / "skills/peer-skill"
+        (peer / "scripts").mkdir(parents=True)
+        (peer / "SKILL.md").write_text("Use demo-skill/references/core.md\n", encoding="utf-8")
+        code = "def reusable(x):\n" + "    x += 1\n" * 7 + "    return x\n"
+        for folder in (peer, self.repo / "skills/demo-skill"):
+            (folder / "scripts/shared.py").write_text(code, encoding="utf-8")
+        scope = self.optimize("demo-skill")
+        self.assertEqual(scope["scannedSkills"], 1)
+        self.assertNotIn("O6", scope["candidates"])
+        for cmd in [("--library",), ("demo-skill", "--focus", "O6")]:
+            result = self.optimize(*cmd, "--budget", "deep")
+            self.assertEqual(result["scannedSkills"], 2)
+            self.assertEqual(result["candidates"], {"O6": 2})
+            self.assertEqual({s["skill"] for s in result["selected"][0]["sources"]}, {"demo-skill", "peer-skill"})
+            self.assertEqual(result["selected"][1]["metrics"]["referencedSkill"], "demo-skill")
+
+    def test_optimize_invalid_and_missing_scope(self):
+        for args in [(), ("../demo",), ("absent",), ("--library", "--focus", "O1"),
+                     ("demo-skill", "--library"), ("demo-skill", "--max-tokens", "0")]:
+            r = run_auditor("optimize", *args, repo=self.repo, ledger=self.ledger)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_optimize_js_and_bad_python_fallback(self):
+        root = self.repo / "skills/demo-skill"
+        (root / "scripts/bad.py").write_text("def broken(", encoding="utf-8")
+        peer = self.repo / "skills/peer"
+        (peer / "scripts").mkdir(parents=True)
+        (peer / "SKILL.md").write_text("# Peer", encoding="utf-8")
+        for folder in (peer, root):
+            (folder / "scripts/work.mjs").write_text("export function x() {\n" + "  run();\n" * 8 + "}\n",
+                                                     encoding="utf-8")
+        result = self.optimize("--library")
+        self.assertTrue(result["warnings"])
+        self.assertEqual(result["selected"][0]["sources"][0]["file"], "scripts/work.mjs")
+
+    def test_optimize_reference_sizes_and_explicit_budget(self):
+        root = self.repo / "skills/demo-skill"
+        text = "See `references/core.md`\nSee [other](references/secondary.md)\n"
+        (root / "SKILL.md").write_text(text, encoding="utf-8")
+        (root / "references/core.md").write_text("Long rule.\n" * 50, encoding="utf-8")
+        opt = self.optimize("demo-skill", "--focus", "O3", "--budget", "deep")
+        metrics = opt["selected"][0]["metrics"]
+        self.assertEqual(metrics["reference"], "references/core.md")
+        self.assertEqual(metrics["linkedDocs"], 2)
+        for budget, maximum in (("quick", 1), ("standard", 2), ("deep", 3)):
+            data = self.optimize("demo-skill", "--budget", budget, "--max-tokens", "200")
+            self.assertLessEqual(len(data["selected"]), maximum)
+            self.assertLessEqual(data["allocated"], 200)
+            self.assertEqual(data["allocated"], sum(c["tokens"] for c in data["selected"]))
+
+    def test_default_audit_does_not_import_optimizer(self):
+        import shutil
+        scripts = Path(self._tmp.name) / "minimal-audit"
+        scripts.mkdir()
+        for module in ("auditor.py", "incremental.py", "review.py"):
+            shutil.copy2(AUDITOR_SCRIPT.parent / module, scripts / module)
+        r = subprocess.run([sys.executable, str(scripts / "auditor.py"), "--repo", str(self.repo),
+                            "--ledger", str(self.ledger), "plan", "demo-skill", "--json"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("optimize", json.loads(r.stdout))
+        self.assertFalse(self.ledger.exists())
+
     def test_overview_and_map_detect_l1_warnings(self) -> None:
         ov = run_auditor("overview", "--json", repo=self.repo, ledger=self.ledger)
         self.assertEqual(ov.returncode, 0, ov.stderr)

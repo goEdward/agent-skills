@@ -2,7 +2,7 @@
 name: skill-auditor
 description: >-
   仅手动调用。用户明确点名 /skill-auditor、$skill-auditor 或 skill-auditor 时，
-  对 agent-skills 的单个技能做增量审计、预算切片和定向修复。Never invoke implicitly.
+  做技能增量审计、结构与使用体验优化或跨技能复用分析。Never invoke implicitly.
 metadata:
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/skill-auditor"
@@ -18,7 +18,11 @@ metadata:
 
 - 先运行 `scripts/auditor.py` 摸底。禁止盲读全库或通读超过 500 行的大脚本。全库只做总览，深审每次只选一个 Skill。
 - 默认只读。先报编号证据，仅修用户明确选中的编号。审查期间不写文件或账本，不自动推送。
-- 只报有证据的 P0 / P1。按[审查标准](references/audit-rubric.md)检查，禁止 P2 凑数。修复兼顾 macOS / Windows × Antigravity / Codex，共享层和覆盖层一起核对。
+- 缺陷审计只报有证据的 P0 / P1。按[审查标准](references/audit-rubric.md)检查，禁止 P2 凑数。修复兼顾 macOS / Windows × Antigravity / Codex，共享层和覆盖层一起核对。
+
+## 模式
+
+默认 Audit，沿用下方流程。明确要求优化结构、更好用、省额度、自动化、断点续接或跨技能协作时，仅读取[优化指南](references/optimize.md)的对应检查项，运行 `optimize <skill>`，按 O-A/B/C 报告。全库重复建设用 `optimize --library`。明确要求全面体检时两种模式共用预算，分表报告。单纯要求省流档仅调整预算。各模式均先只读，获准后才改动。
 
 ## 1. 选范围与预算
 

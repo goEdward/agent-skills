@@ -1,7 +1,7 @@
 {
   "name": "skill-auditor",
-  "version": "2.0.0",
-  "description": "Quota-aware, sliced manual auditor for skills (incremental review plans, budgeted source excerpts, AST outlines, multi-rule pair mapping, P0/P1 evidence reports, and hash-tracked ledger).",
+  "version": "2.1.0",
+  "description": "Quota-aware, sliced manual auditor for skills (opt-in workflow optimization, incremental review plans, budgeted source excerpts, AST outlines, multi-rule pair mapping, P0/P1 evidence reports, and hash-tracked ledger).",
   "maintainerOnly": true,
   "manualInvocationOnly": true,
   "agents": [
