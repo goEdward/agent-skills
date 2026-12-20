@@ -255,6 +255,7 @@ backup options are requested or a material tradeoff remains, validate each
 paired Title/Item Highlights option separately and return no more than one
 recommended option plus two backups. Do not create options that differ only by
 cosmetic word order.
+Address all reported issues together before rerunning the complete pipeline.
 Repair each affected field as one unit: source text, Chinese translation, every
 fact's source/translation match for that field, and package-component matches.
 Remove stale matches or update them to the reviewed wording; never invent a
