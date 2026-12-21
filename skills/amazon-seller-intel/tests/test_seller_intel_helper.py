@@ -58,7 +58,9 @@ class TestSellerIntelHelper(unittest.TestCase):
             site="US", feedback_lifetime=2, sku_count=7, min_price=8.99, max_price=26.99
         )
         self.assertEqual(micro["feedback_basis"], "lifetime_fallback")
-        self.assertEqual(micro["est_annual_orders"], [200, 400])
+        self.assertEqual(micro["est_lifetime_orders"], [200, 400])
+        for k in ("est_annual_orders", "est_monthly_orders", "est_annual_gmv"):
+            self.assertIsNone(micro[k])
         self.assertEqual(micro["baseline_tier"], "新店测款 / 小微卖家")
 
         mid = helper.estimate_seller_scale(

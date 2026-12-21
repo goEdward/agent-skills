@@ -519,6 +519,37 @@ class SetupAntigravityMountTests(unittest.TestCase):
                 skills, maintainer_mode=mode, only_arg="blender")
             self.assertEqual(selected, [optional])
 
+    def test_modified_copy_is_protected_on_all_paths(self):
+        skills = self.setup.discover_skills()
+        target = self.fake_agy_skills / "alpha-skill"
+        def run(selected, dry=False, uninstall=False):
+            return self.setup.mount_link_based_agent("antigravity", self.fake_agy_skills,
+                selected, dry, False, uninstall, quiet=True)
+        with mock.patch.object(self.setup, "use_managed_copy_mode", return_value=True):
+            run(skills)
+            (target / "SKILL.md").write_text("local edit", encoding="utf8")
+            for dry in (True, False):
+                for selected, uninstall in ((skills, False), ([], False), ([], True)):
+                    self.assertIn(str(target), run(selected, dry, uninstall)["skippedConflicts"])
+                    self.assertEqual((target / "SKILL.md").read_text(encoding="utf8"), "local edit")
+            (target / self.setup.MANAGED_COPY_MARKER).unlink()
+            for dry in (True, False):
+                self.assertIn(str(target), run(skills, dry)["skippedConflicts"])
+
+    def test_wrong_mount_and_name_fail_verification(self):
+        if self.setup.use_managed_copy_mode():
+            self.skipTest("POSIX symlink mode")
+        skills = self.setup.discover_skills()
+        self.setup.mount_link_based_agent("claude", self.fake_claude / "skills", skills, False, False, False, True)
+        dest = self.fake_claude / "skills" / "alpha-skill"
+        dest.unlink()
+        dest.symlink_to(self.fake_skills_dir / "beta-override")
+        self.assertFalse(self.setup.run_verify(skills, agent="claude", user_mode=False)["ok"])
+        dest.unlink()
+        dest.symlink_to(self.fake_skills_dir / "alpha-skill")
+        (dest / "SKILL.md").write_text("---\nname: wrong\ndescription: demo\n---\n", encoding="utf8")
+        self.assertFalse(self.setup.run_verify(skills, agent="claude", user_mode=False)["ok"])
+
     def test_windows_managed_copy_mode_sync_migrate_adopt_and_verify(self) -> None:
         all_skills = self.setup.discover_skills()
         selected, excluded = self.setup.select_skills(all_skills, maintainer_mode=True, only_arg=None)
