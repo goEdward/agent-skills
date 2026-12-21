@@ -1,6 +1,6 @@
 ---
 scope: amazon-seller-discussions
-updated: 2026-12-16
+updated: 2026-12-22
 ---
 
 # 亚马逊卖家讨论定向检索
@@ -51,9 +51,9 @@ site:reddit.com/r/AmazonSeller OR site:reddit.com/r/FulfillmentByAmazon <English
 site:sellercentral.amazon.com/seller-forums <English topic>
 ```
 
-已知公开入口（截至 2026-08-20 分别验证，之后仍需以实际响应为准）：
+已知公开入口（截至 2026-12-22 复核，实际仍以页面响应为准）：
 
-- 知无不言的页面搜索由 `POST https://www.wearesellers.com/esearch/` 生成搜索地址，结果内容来自公开的 `/esearch/ajax/search_result_v2/?q=<中文主题>&search_type=questions&time_filter=all&page=1`；站点接口变化或结果质量差时回退网页搜索。仅用户明确要求大样本调研（如检索几十至数百篇帖子）时，优先调用 `scripts/wearesellers-scan.mjs` 走「L1 索引去重 → L2 静态主帖正文打分捞遗珠 → L3 登录态 6:4 均衡精读」三层漏斗（详见 `site-patterns/wearesellers.com.md`）。
+- 知无不言的页面搜索结果来自公开的 `/esearch/ajax/search_result_v2/?q=<中文主题>&search_type=questions&time_filter=all&page=1`；日常问题优先用 `scripts/wearesellers-scan.mjs survey`（公开预筛）或浏览器 `survey-js` 拿到精准候选后再进登录态精读；仅明确要求大样本专题调研（几十至数百篇）时，再调用旧版 `search` + `enrich` 三层漏斗导出完整索引与打分清单（详见 `site-patterns/wearesellers.com.md`）。
 - 小红书**禁止任何浏览器访问及 curl/Jina 静态抓取**（用户账号已多次被警告），只用公开网页搜索摘要；公开搜索可能返回含 `xsec_token` 的候选 URL，引用前去除签名参数，不得发送给 Jina、写入经验文件或日志。详见 `site-patterns/xiaohongshu.com.md`。
 - Reddit 子版块搜索可尝试公开的 `/r/<subreddit>/search.rss?q=...&restrict_sr=on&sort=relevance`；RSS 不可用时回退网页搜索或原始帖子。
 - 亚马逊官方卖家论坛的讨论原帖通常可公开读取；其搜索页依赖前端时，用网页搜索定位 `seller-forums/discussions/t/` 原帖。

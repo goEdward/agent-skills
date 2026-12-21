@@ -172,3 +172,40 @@ test('faceted --must filtering, digit boundaries, and relevance outranking gener
   const offTopic = evaluatePost({ title: '无关标题', opBody: '我们实测了3天，但是失败了，花了500元', date: '2026-06-01', replies: 90 }, ['季节性', '情人节'], 2026);
   assert.equal(offTopic.score, 0);
 });
+
+test('survey auto-focuses shared entity tokens, rescues title-only hot posts, detects Chinese CF, and reports unexpanded comments', async (t) => {
+  const opts = { ...plan({ queries: 'muse应用实践,muse 独立站,muse shopify,muse 运营', terms: 'AI,浏览器', mode: 'normal', max: 3, top: 3 }), delay: 0 };
+  const deepOpts = plan({ queries: 'muse', mode: 'deep' });
+  assert.ok(deepOpts.totalBudgetMs > opts.totalBudgetMs);
+  assert.equal(plan({ queries: 'muse', 'budget-ms': '35000' }).totalBudgetMs, 35000);
+
+  const rows = [
+    { id: 10, title: 'Shopify 独立站收款方式对比', date: '2025-05-01', replies: 50, followers: 80, body: '我们实操独立站收款3年，用过很多渠道，但是手续费高。' },
+    { id: 11, title: 'Muse 独立站运营实战', date: '2026-11-26', replies: 6, followers: 12, body: '亲测 muse 接管浏览器读竞品评论很顺手。' },
+    { id: 12, title: 'Muse 有没有人在用？', date: '2026-12-01', replies: 18, followers: 25, body: '' },
+  ];
+  const indexHtml = rows.map(r => `<div class="aw-item"><a href="/question/${r.id}">${r.title}</a> ${r.replies} 个回复 • ${r.followers} 人关注 • 200 次浏览 • 发布于 ${r.date}</div>`).join('');
+  const byId = new Map(rows.map(r => [String(r.id), r.body ? `<h1>${r.title}</h1><div class="content markitup-box">${r.body}</div>` : `<h1>${r.title}</h1><div class="content markitup-box"></div>`]));
+  const result = await survey(opts, async path => {
+    if (path.startsWith('/question/')) return reply(byId.get(path.slice('/question/'.length)) || '');
+    return reply(path.endsWith('page=1') ? indexHtml : '');
+  }, parseSearchResultHtml, parseQuestionStaticHtml);
+
+  assert.deepEqual(result.items.map(x => x.id).sort(), ['11', '12']);
+  assert.equal(result.screened, 3);
+
+  // Chinese Cloudflare challenge must stop immediately
+  const cf = await survey({ ...plan({ queries: 'muse' }), delay: 0 }, async () => reply('<title>请稍候…</title>正在验证您是否是真人'), parseSearchResultHtml, parseQuestionStaticHtml);
+  assert.equal(cf.stopped, 'access_check');
+
+  // Unexpanded comments count is reported by comments-js
+  const el = (text, id) => ({ id, textContent: text, closest: () => null, querySelector: () => null,
+    cloneNode: () => ({ querySelectorAll: () => [], textContent: text }) });
+  const answer = {
+    id: 'answer_list_99',
+    querySelector: sel => sel === '.markitup-box' ? el('实测好用') : sel === '.aw-add-comment' ? { textContent: '4 条评论', classList: { contains: () => true } } : sel === '.aw-comment-list' ? { querySelectorAll: () => [{}] } : null,
+  };
+  const document = { querySelectorAll: sel => sel.startsWith('div') ? [answer] : [] };
+  const discussed = await vm.runInNewContext(generated('comments-js'), { document, location: { origin, pathname: '/question/88' } });
+  assert.equal(discussed.unexpandedComments, 3);
+});

@@ -181,3 +181,45 @@ test('HN deduplicates multi-query hits, runs bounded concurrency, and formats wi
   assert.match(budgeted, /omitted 2 item\(s\)/);
   assert.match(budgeted, /- \[2\] Two/);
 });
+
+test('V2EX reranks promo spam below substantive discussions, supports previewChars, and HN supports since/sort', async (t) => {
+  const requestedUrls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requestedUrls.push(String(url));
+    if (url.includes('/api/search?')) {
+      return Response.json({
+        total: 3,
+        hits: [
+          { _source: { id: 101, title: '分享个 muse 邀请码', content: '邀请码：ABC123，双方各得 10 亿词元', replies: 20 } },
+          { _source: { id: 102, title: '你们都用 muse 做什么', content: '实测下来每天跑定时任务和监控，感觉很实用，分享几个真实玩法。'.repeat(4), replies: 8 } },
+          { _source: { id: 103, title: '邀请码接力', content: '接力一下 10 亿词元', replies: 30 } },
+        ],
+      });
+    }
+    if (url.includes('/topics/show.json')) {
+      const id = Number(new URL(url).searchParams.get('id'));
+      return Response.json([{ id, title: `Topic ${id}`, replies: 1, member: { username: 'u' }, content: '主'.repeat(400) }]);
+    }
+    if (url.includes('/replies/show.json')) {
+      return Response.json([{ id: 1, member: { username: 'r' }, content: '回'.repeat(350) }]);
+    }
+    if (url.includes('hn.algolia.com/api/v1/search_by_date')) {
+      return Response.json({ hits: [{ objectID: '99', title: 'Fresh Muse', points: 10, num_comments: 0 }] });
+    }
+    if (url.includes('hn.algolia.com/api/v1/items/99')) {
+      return Response.json({ children: [] });
+    }
+    return new Response('{}', { status: 404 });
+  });
+
+  const v2 = await searchV2ex('muse 做什么', { useCache: false, limit: 3, repliesPerTopic: 1, previewChars: 500 });
+  assert.equal(v2.topics[0].id, 102);
+  assert.equal(v2.topics[0].truncated, false);
+  assert.equal(v2.topics[0].replyList[0].truncated, false);
+
+  const hn = await searchHackerNews('Meta Muse', { useCache: false, since: '2026-09-01', sort: 'date', comments: 1 });
+  assert.equal(hn[0].id, '99');
+  const hnSearchUrl = requestedUrls.find((u) => u.includes('search_by_date'));
+  assert.ok(hnSearchUrl, 'expected search_by_date endpoint');
+  assert.match(hnSearchUrl, /numericFilters=created_at_i%3E\d+/);
+});

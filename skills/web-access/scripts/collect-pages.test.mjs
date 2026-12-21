@@ -61,3 +61,25 @@ test('parseUrlInput handles JSON arrays and newline lists, and CLI accepts posit
   assert.match(help, /\[url1 url2 \.\.\.\]/);
   assert.match(help, /--stdin/);
 });
+
+test('collectPages fans out redirect broker URLs concurrently instead of serializing on broker host', async (t) => {
+  let active = 0,
+    max = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    max = Math.max(++active, max);
+    await new Promise((r) => setTimeout(r, 20));
+    active--;
+    return new Response('<title>Target</title><main><p>Content ok</p></main>', {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  });
+  const { coverage } = await collectPages(
+    [
+      'https://vertexaisearch.cloud.google.com/grounding-api-redirect/aaa',
+      'https://vertexaisearch.cloud.google.com/grounding-api-redirect/bbb',
+    ],
+    { concurrency: 2, useCache: false },
+  );
+  assert.equal(max, 2);
+  assert.equal(coverage.successful, 2);
+});

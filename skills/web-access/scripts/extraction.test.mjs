@@ -46,3 +46,19 @@ test('honor document base, ignore hidden article and avoid broken Unicode contin
   assert.equal(page.text, '甲');
   assert.equal(selectPage(doc, { offset: page.nextOffset }).text, '😀乙\n[链接](https://example.org/sub/a)');
 });
+
+test('Chinese Cloudflare challenge pages are detected as possible_access_wall and not cached', async (t) => {
+  const cases = [
+    new Response('<html><head><title>请稍候…</title></head><body><p>正在验证您是否是真人</p></body></html>', {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    }),
+    new Response('<html><head><title>Check</title></head><body><p>正在验证您是否是真人，这可能需要几秒钟</p></body></html>', {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    }),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => cases.shift());
+  const first = await fetchCleanPage('https://cf-title.example.org', { useCache: false });
+  const second = await fetchCleanPage('https://cf-body.example.org', { useCache: false });
+  assert.equal(first.issue, 'possible_access_wall');
+  assert.equal(second.issue, 'possible_access_wall');
+});

@@ -80,7 +80,23 @@ export function writeCache(file, payload, ttlMs) {
     };
     fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     return true;
-  } catch {
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      try {
+        if (fs.lstatSync(file).isFile()) {
+          fs.unlinkSync(file);
+          const data = {
+            webAccessCache: 2,
+            expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS),
+            ...payload,
+          };
+          fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
     return false;
   }
 }

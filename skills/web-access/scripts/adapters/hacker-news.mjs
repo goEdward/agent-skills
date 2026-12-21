@@ -82,7 +82,7 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
     title: detail.title || item.title,
     ...coverage,
     comments: selected,
-    ...preview('content', detail.content, 300, options),
+    ...preview('content', detail.content, options.previewChars || 300, options),
     externalUrl: detail.externalUrl || item.externalUrl,
     points: detail.points ?? item.points,
     created: detail.created || item.created,
@@ -90,12 +90,22 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
   };
 }
 export async function searchHackerNews(query, options = {}) {
-  const { limit = 6, concurrency = 4, hnBase = 'https://hn.algolia.com' } = options;
+  const {
+    limit = 6,
+    since = '',
+    sort = 'relevance',
+    concurrency = 4,
+    hnBase = 'https://hn.algolia.com',
+  } = options;
   const queries = normalizeQueries(query);
   if (!queries.length) throw Error('Missing query for hn');
+  const endpoint = sort === 'date' ? '/api/v1/search_by_date?' : '/api/v1/search?';
+  const sinceTs =
+    since && /^\d{4}-\d{2}-\d{2}$/.test(since) ? Math.floor(Date.parse(`${since}T00:00:00Z`) / 1000) : NaN;
   const { results: batches } = await runBounded(queries, Math.min(4, concurrency), async (q) => {
     const params = new URLSearchParams({ query: q, hitsPerPage: String(limit), tags: 'story' });
-    const res = await safeFetch(hnBase + '/api/v1/search?' + params, requestOptions(options));
+    if (Number.isFinite(sinceTs)) params.set('numericFilters', `created_at_i>${sinceTs}`);
+    const res = await safeFetch(hnBase + endpoint + params, requestOptions(options));
     if (!res.ok) throw Error('HN Algolia HTTP ' + res.status);
     const data = JSON.parse(res.body);
     return data.hits || [];

@@ -10,6 +10,34 @@ import {
 import { safeFetch } from '../lib/http-client.mjs';
 
 const RATE_LIMIT_RE = /HTTP (401|403|429)/;
+const V2EX_PROMO_RE = /邀请码|接力|词元|redeem my code|10\s*亿|助力|成品号|代解封|卡网/i;
+const V2EX_SUBSTANTIVE_RE = /用来|做什么|干嘛|体验|实测|评测|玩法|对比|踩坑|避坑|推荐|优缺点|怎么用|如何/;
+
+function scoreV2exHit(title, content, tokens) {
+  const t = String(title || '').toLowerCase();
+  const c = String(content || '').toLowerCase();
+  const text = `${t}\n${c}`;
+  let score = 0;
+  if (tokens.length >= 2) {
+    let matched = 0;
+    for (const tok of tokens) {
+      if (t.includes(tok)) {
+        score += 8;
+        matched++;
+      } else if (c.includes(tok)) {
+        score += 4;
+        matched++;
+      }
+    }
+    if (matched === tokens.length) score += 20;
+  }
+  const isPromo =
+    (V2EX_PROMO_RE.test(title) || (V2EX_PROMO_RE.test(content) && content.length < 240)) &&
+    !V2EX_SUBSTANTIVE_RE.test(title);
+  if (isPromo) score -= 40;
+  else if (content.length >= 120) score += 6;
+  return score;
+}
 
 async function querySov2ex(query, options) {
   const { limit, since, minReplies, repliesPerTopic, sort, sov2exBase } = options;
@@ -25,25 +53,34 @@ async function querySov2ex(query, options) {
   if (!searchRes.ok) throw new Error(`sov2ex HTTP ${searchRes.status}`);
   const data = JSON.parse(searchRes.body);
   const seen = new Set();
-  const hits = [];
+  const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const scored = [];
   for (const hit of data.hits || []) {
     const s = hit._source || {};
     if (!s.id || seen.has(s.id)) continue;
     if (!/^\d+$/.test(String(s.id))) continue;
     if (!(options.verifyCounts && repliesPerTopic > 0) && (s.replies || 0) < minReplies) continue;
     seen.add(s.id);
-    hits.push({
-      id: s.id,
-      title: s.title || '',
-      created: (s.created || '').slice(0, 10),
-      replies: s.replies || 0,
-      member: s.member || '',
-      url: `https://www.v2ex.com/t/${s.id}`,
-      ...preview('content', s.content, 240, options),
-      status: 'index_only',
-      replyList: [],
+    const rawTitle = s.title || '';
+    const rawContent = String(s.content || '');
+    scored.push({
+      rank: scored.length,
+      score: scoreV2exHit(rawTitle, rawContent, tokens),
+      item: {
+        id: s.id,
+        title: rawTitle,
+        created: (s.created || '').slice(0, 10),
+        replies: s.replies || 0,
+        member: s.member || '',
+        url: `https://www.v2ex.com/t/${s.id}`,
+        ...preview('content', rawContent, options.previewChars || 240, options),
+        status: 'index_only',
+        replyList: [],
+      },
     });
   }
+  scored.sort((a, b) => b.score - a.score || a.rank - b.rank);
+  const hits = scored.map((entry) => entry.item);
   return { total: data.total ?? hits.length, hits };
 }
 
@@ -148,7 +185,7 @@ export async function fetchV2exTopic(topicId, options = {}) {
     id: Number(id),
     url: 'https://www.v2ex.com/t/' + id,
     created: topic.created ? new Date(topic.created * 1000).toISOString().slice(0, 10) : '',
-    ...preview('content', topic.content, 300, options),
+    ...preview('content', topic.content, options.previewChars || 300, options),
     replyList: [],
     retrieved: 0,
     returned: 0,

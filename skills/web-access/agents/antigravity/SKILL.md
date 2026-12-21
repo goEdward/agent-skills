@@ -19,14 +19,14 @@ metadata:
 ## 访问例外优先
 
 1. **小红书**（xiaohongshu.com、xhslink.com）严禁任何浏览器访问或抓取（含 curl、Jina、指定浏览器、登录）；离线问限制零请求，仅公开搜索并标“仅搜索摘要”，正文/评论由用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
-2. [知无不言](references/site-patterns/wearesellers.com.md)JS 预筛，区分主帖与讨论。
-3. 指定浏览器不换。内置站点：[Linux.do](references/site-patterns/linux.do.md)（走 Browser MCP+JSON）、[V2EX](references/site-patterns/v2ex.com.md)（`fetch-clean.mjs v2ex`）、[Reddit](references/site-patterns/reddit.com.md)（禁裸拉 `.json`）、[1688](references/site-patterns/1688.com.md)；命中或有个人经验才查，个人优先。
+2. [知无不言](references/site-patterns/wearesellers.com.md)`survey` 预筛，讨论走登录态。
+3. 指定浏览器不换。内置：[Linux.do](references/site-patterns/linux.do.md)（`browsermcp`+JSON，CF/403 停）、[V2EX](references/site-patterns/v2ex.com.md)（`fetch-clean.mjs v2ex`）、[Reddit](references/site-patterns/reddit.com.md)（禁裸 `.json`）、[1688](references/site-patterns/1688.com.md)；直达，个人优先。
 
 ## 先选来源，再检索
 
 - 优先一手证据：规则查官方，体验/对比查实测与社区原帖，降权 SEO/转载，同源只算一次；争议或高风险须独立交叉核验并找反例。
 - **按领域触发**，即使问题简短或限定单站：AI/软件、数码、服装、电商、金融、法律税务、医疗、交通、新闻，及比较、真实体验、实操踩坑与核查，检索前读[来源指南](references/search-source-routing.md)；缩写按意图选源。截图先提主张再核；亚马逊卖家实操/申诉/讨论加读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
-- 普通公开查询用原生搜索（`search_web` 首轮 2–3 条），静态直读用 `fetch-clean.mjs`；查多站**同轮并发**搜索与 `research-batch.mjs` / `collect-pages.mjs`，见[提取速查](references/reading.md)。时效加 `--no-cache`。纯提取无需加载来源清单。Jina 前读[隐私](references/access-details.md#jina)。
+- 普通公开查询用原生搜索（`search_web` 首轮 2–3 条），静态直读用 `fetch-clean.mjs`；查多站**同轮并发**搜索与 `research-batch.mjs --since` / `collect-pages.mjs`，见[提取速查](references/reading.md)。时效加 `--no-cache`。纯提取无需加载来源清单。Jina 前读[隐私](references/access-details.md#jina)。
 - 登录评论用浏览器，回复数与预览不算精读。
 - 交互/动态/登录读[浏览器操作](references/access-details.md)。个人规则优先，默认优先 Browser MCP（`browsermcp`，单行 <8KB），不可用回退本地 CDP，除非指定不用内置浏览器（读[CDP](references/cdp-api.md)）。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
 
