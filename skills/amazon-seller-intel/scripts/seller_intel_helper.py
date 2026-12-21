@@ -297,7 +297,9 @@ def estimate_seller_scale(
 
     # Baseline tier heuristic
     skus = sku_count or 0
-    if fb <= 15 and skus <= 20:
+    if fb == 0 and sku_count is None:
+        tier = "未知（缺少反馈与 SKU 规模证据）"
+    elif fb <= 15 and skus <= 20:
         tier = "新店测款 / 小微卖家"
     elif fb >= 500 or skus >= 500:
         tier = "大卖 / 泛铺大号"

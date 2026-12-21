@@ -18,6 +18,10 @@ if [ "${1:-}" = --install-python ]; then
     shift
 fi
 if ! exe=$(find_python); then
+    if [ "$(uname -s)" = Linux ]; then
+        echo 'Python 3.10+ unavailable. Install python3 (3.10 or newer) with your Linux distribution package manager and retry.' >&2
+        exit 1
+    fi
     if [ "$install" != yes ]; then
         echo 'Python 3.10+ unavailable. Run sh bootstrap.sh --install-python to install with Homebrew.' >&2
         exit 1

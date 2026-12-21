@@ -194,7 +194,11 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         cmd = (skill_root / "platforms" / "mac" / "pull-skills.command").read_text(encoding="utf-8")
         self.assertIn('--repo "$RepoDir" pull --refresh-setup', ps1)
         self.assertIn("$LASTEXITCODE", ps1)
-        self.assertIn("py -3", ps1)
+        self.assertIn("bootstrap.ps1", ps1)
+        for script in (cmd, ps1):
+            self.assertIn("rev-parse --show-toplevel", script)
+            self.assertIn("--refresh-installed", script)
+            self.assertIn("3.10+", script)
         self.assertIn('--repo "$REPO_DIR" pull --refresh-setup', cmd)
         self.assertIn("pwd -P", cmd)
 
@@ -413,6 +417,132 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             capture_output=True,
         )
         return bare, repo, branch
+
+    @unittest.skipIf(os.name == "nt", "POSIX launcher")
+    def test_bootstrap_linux_and_pull_wrapper_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bootstrap = SCRIPT_PATH.parents[3] / "bootstrap.sh"
+            uname = root / "uname"
+            uname.write_text("#!/bin/sh\necho Linux\n", encoding="utf-8")
+            uname.chmod(0o755)
+            result = subprocess.run(["/bin/sh", str(bootstrap)], capture_output=True, text=True,
+                                    env={"PATH": str(root), "HOME": str(root)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Linux", result.stderr)
+            self.assertNotIn("Homebrew", result.stderr)
+            launcher = SCRIPT_PATH.parents[1] / "platforms/mac/pull-skills.command"
+            env = dict(os.environ, SKILLS_REPO_DIR=str(root))
+            def launch():
+                return subprocess.run(["bash", str(launcher)], capture_output=True, text=True, env=env)
+            self.assertIn("Git worktree", launch().stderr)
+            subprocess.run(["git", "init", str(root)], capture_output=True, check=True)
+            entry = root / "skills/sync-skills/scripts/sync_tool.py"
+            entry.parent.mkdir(parents=True)
+            entry.write_text("raise SystemExit(7)", encoding="utf-8")
+            (root / "setup.py").touch()
+            (root / "bootstrap.sh").write_bytes(bootstrap.read_bytes())
+            result = launch()
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertIn("--refresh-installed", result.stderr)
+            self.assertNotIn("Done.", result.stdout)
+
+    def test_legacy_cleanup_reports_broken_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "skills.json"
+            path.write_bytes(b"{")
+            cleanup = __import__("runpy").run_path(str(SCRIPT_PATH.parents[3] / "setup.py"))[
+                "cleanup_legacy_antigravity_skills_json"]
+            with mock.patch.dict(cleanup.__globals__, {"ANTIGRAVITY_SKILLS_JSON": path}), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(cleanup(False, True), [])
+                self.assertIn(path.name, err.getvalue())
+                self.assertEqual(path.read_bytes(), b"{")
+
+    def test_no_upstream_deletion_and_gate_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"CI": ""}):
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            SYNC.run_git(repo, ["checkout", "-b", "local-only"], check=True)
+            SYNC.run_git(repo, ["rm", "README.md"], check=True)
+            SYNC.run_git(repo, ["commit", "-m", "delete"], check=True)
+            self.assertIn("README.md", SYNC.list_unpushed_changed_rels(repo))
+            snapshot = SYNC.gate_snapshot(repo)
+            self.assertTrue(snapshot)
+            SYNC.record_gate(repo, snapshot)
+            self.assertTrue(SYNC.consume_gate(repo, SYNC.gate_snapshot(repo)))
+
+    def test_partial_pull_and_missing_ci_are_not_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertNotEqual(SYNC.cmd_pull(repo, True, False), 0)
+                self.assertIn("Git pull succeeded", err.getvalue())
+            with mock.patch.object(SYNC, "find_gh_cli", return_value=None), redirect_stdout(io.StringIO()) as buf:
+                self.assertNotEqual(SYNC.cmd_watch_ci(repo, None, True, True), 0)
+                self.assertFalse(json.loads(buf.getvalue())["ok"])
+
+    def test_background_ci_requires_both_platforms(self):
+        query = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("ci_monitor.py")))["query"]
+        sha = "a" * 40
+        run = {"status":"completed", "conclusion":"success", "databaseId":42, "headSha":sha}
+        mac = {"name":"Verify on macos-latest", "conclusion":"success"}
+        win = {"name":"Verify on windows-latest", "conclusion":"skipped"}
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=json.dumps([run]))), \
+                mock.patch.dict(query.__globals__, {"github_json": lambda *_: {"jobs":[mac, win]}}):
+            self.assertEqual(query("gh", "a/b", sha)["status"], "checks_unverified")
+            win["conclusion"] = "success"
+            self.assertEqual(query("gh", "a/b", sha)["conclusion"], "success")
+
+    def test_ci_notification_distinguishes_skipped_and_unknown_retry(self):
+        monitor = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("ci_monitor.py")))["monitor"]
+        for conclusion, status, label in [("skipped", "completed", "skipped"),
+                                           ("failure", "retry_unconfirmed", "unconfirmed")]:
+            notify = mock.Mock(return_value=True)
+            query = mock.Mock(return_value={"status": "completed", "conclusion": conclusion})
+            retry = mock.Mock(return_value="request_unconfirmed")
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                    monitor.__globals__, {"query": query, "retry_runner_failure": retry, "notify": notify}):
+                path = Path(tmp) / "state.json"
+                monitor("gh", "a/b", "a" * 40, path)
+                self.assertEqual(json.loads(path.read_text())["status"], status)
+                self.assertIn(label, notify.call_args.args[1])
+
+    def test_unreadable_codex_candidate(self):
+        choose = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("codex_paths.py")))["skills_dir"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(Path, "home", return_value=Path(tmp)):
+            home = Path(tmp) / "profile"
+            private = home / "skills"
+            private.mkdir(parents=True)
+            shared = Path(tmp) / ".agents" / "skills"
+            shared.mkdir(parents=True)
+            def entries(path):
+                if path == shared:
+                    raise PermissionError("denied")
+                return iter([])
+            with mock.patch.object(Path, "iterdir", entries), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(choose(home, lambda p: False), private)
+                self.assertIn("denied", err.getvalue())
+
+    def test_broken_preferences_preserved_with_json_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / ".codex"))
+            def run(*args):
+                return subprocess.run([sys.executable, str(SCRIPT_PATH.parents[3] / "setup.py"),
+                                       "--json", "--agent", "codex", *args], env=env,
+                                      text=True, encoding="utf-8", capture_output=True)
+            (home / ".codex").mkdir()
+            first = run("--only", "web-access", "--no-rules")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            prefs = home / ".codex" / ".agent-skills-install.json"
+            prefs.write_text("{", encoding="utf-8")
+            preview = run("--refresh-installed", "--dry-run", "--no-rules")
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertIn(prefs.name, json.loads(preview.stdout)["warnings"][0])
+            strict = run("--refresh-installed", "--dry-run")
+            self.assertNotEqual(strict.returncode, 0)
+            self.assertIn(prefs.name, json.loads(strict.stdout)["error"])
+            self.assertEqual(prefs.read_bytes(), b"{")
 
     def test_version_only_manifest_uses_targeted_plan_local_and_ci(self):
         with tempfile.TemporaryDirectory() as tmp:

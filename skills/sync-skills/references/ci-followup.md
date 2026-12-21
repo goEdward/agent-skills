@@ -15,10 +15,11 @@
 - **周期与上限**：每 **5 分钟** 检查一次，最长 **2 小时**（最多 24 次触发）。以同一仓库路径 + 完整 SHA 查重，不重复创建。不要写入客户端内部私有数据库。
 - **数据源与核验**：
   1. 优先读取推送回执提供的本地状态文件 `.git/sync-ci-<完整SHA>.json`，核对 `headSha` 与预期仓库及完整提交一致；
-  2. 当状态进入终态（`completed` / `error` / `timeout`）或持续未更新时，调用 `gh run view <runId>` / `gh run list --commit <完整SHA>` 核实 GitHub 实际运行与双端作业结果（`Verify on macos-latest`、`Verify on windows-latest`）；
+  2. 当状态进入终态（`completed` / `query_error` / `monitor_timeout` / `retry_unconfirmed` / `checks_unverified`）或持续未更新时，调用 `gh run view <runId>` / `gh run list --commit <完整SHA>` 核实 GitHub 实际运行与双端作业结果（`Verify on macos-latest`、`Verify on windows-latest`）；
   3. 仅做只读查询；GitHub 托管 macOS 运行器未分配的重试由后台 `ci_monitor.py` 负责，会话跟进任务不重复触发重跑。
 - **状态分支**：
-  - `queued` / `in_progress` / `retry_requested`：保持跟进，不刷屏重复播报；
+  - `retry_unconfirmed` 表示重跑请求结果未知。先查实际运行，不重复提交。跳过、中立和取消分别报告，均不算通过。
+  - `waiting_for_run` / `queued` / `in_progress` / `retry_requested`：保持跟进，不刷屏重复播报；
   - **终态通过**：在原会话回报完整 SHA、双端作业结果与运行链接，随即**停用**本次定时跟进；
   - **失败 / 监控异常 / 到期仍未明**：回报实际状态、可见失败原因与运行链接，询问是否拉取日志闭环修复，随即**停用**本次定时跟进。
 - **停用降级**：若所在客户端不支持编程式停用调度，使用有限次数调度并在已汇报终态后让剩余触发保持静默。

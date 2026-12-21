@@ -17,6 +17,11 @@ SPEC.loader.exec_module(ST_BYTE_FIT)
 
 
 class StByteFitTests(unittest.TestCase):
+    def test_nfc_before_tokenization(self):
+        result = ST_BYTE_FIT.fit_terms(["café cafe\u0301", "nin\u0303o niño"], 250)
+        self.assertEqual(result["search_terms"], "café niño")
+        self.assertEqual(result["amazon_counted_bytes"], 10)
+
     def test_spaces_are_not_amazon_counted(self) -> None:
         result = ST_BYTE_FIT.fit_terms(["alpha", "beta"], 250)
 

@@ -31,6 +31,31 @@ RENDERER = load_module("render_amazon_report_locale", "scripts/render_amazon_rep
 
 
 class LocaleInputTests(unittest.TestCase):
+    def test_mixed_attribution_is_never_order_dependent(self):
+        for fields in [("7 Day Total Orders", "14 Day Total Sales"),
+                       ("14 Day Total Sales", "7 Day Total Sales", "7 Day Total Orders", "14 Day Total Orders")]:
+            for headers in (fields, fields[::-1]):
+                with self.assertRaises(PREPARE.ActionRequired):
+                    PREPARE.rows_to_tables("ads", [headers, (1, 120, 40, 3)], "US")
+
+    def test_purchased_products_are_not_advertised(self):
+        tables = [{"records": [{"Advertised ASIN": "B0EXAMPLE1", "Purchased SKU": "other",
+                                "Gekaufte ASIN": "B0EXAMPLE2", "Beworbene SKU": "own"}]}]
+        result = PREPARE.extract_report_product_identifiers(tables)
+        self.assertEqual(result["asins"], ["B0EXAMPLE1"])
+        self.assertEqual(result["skus"], ["own"])
+
+    def test_filename_cannot_create_an_empty_baseline(self):
+        for dates in ((27, 28), (1, 27, 28)):
+            tables = PREPARE.rows_to_tables("Daily", [
+                ("Date", "Search Term", "Orders", "Spend", "Clicks", "Impressions", "Sales"),
+                *((f"2026-06-{day:02}", "term", 0, 1, 1 if day < 28 else 1000, 2000, 0) for day in dates),
+            ], "US")
+            ctx = PREPARE.daily_report_context(Path("daily_2026-06-01_2026-06-28.csv"), tables, "US")
+            self.assertEqual(ctx["coverage_start"], f"2026-06-{dates[0]:02}")
+            choice = PREPARE.select_daily_analysis_windows(tables, ctx)
+            self.assertEqual(choice["status"], "single_period")
+
     def test_json_product_file_explains_product_db_flag(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "products.json"

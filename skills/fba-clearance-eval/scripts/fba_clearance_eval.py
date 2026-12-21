@@ -455,7 +455,7 @@ def parse_volume_input(
     """Parse scalar volume or LxWxH dimensions; return (val, vol_unit, dims_or_none)."""
     if isinstance(raw, (int, float)):
         val = float(raw)
-        if val <= 0:
+        if not math.isfinite(val) or val <= 0:
             raise ValueError("体积必须大于 0")
         return val, default_unit, None
 
@@ -471,15 +471,17 @@ def parse_volume_input(
 
     if "x" in text:
         parts = [float(p.strip()) for p in text.split("x")]
-        if len(parts) != 3 or any(p <= 0 for p in parts):
+        if len(parts) != 3 or any(not math.isfinite(p) or p <= 0 for p in parts):
             raise ValueError("尺寸格式需为 3 个正数，例如 20x15x5 或 10x8x2in")
         prod = parts[0] * parts[1] * parts[2]
+        if not math.isfinite(prod):
+            raise ValueError("尺寸乘积超出范围")
         if is_inch:
             return prod * IN3_TO_FT3, "ft3", (parts[0], parts[1], parts[2], "in")
         return prod / 1_000_000.0, "m3", (parts[0], parts[1], parts[2], "cm")
 
     val = float(text)
-    if val <= 0:
+    if not math.isfinite(val) or val <= 0:
         raise ValueError("体积必须大于 0")
     return val, default_unit, None
 
@@ -608,6 +610,13 @@ def evaluate_clearance(
 ) -> dict[str, Any]:
     """Run full clearance vs. removal evaluation and return structured results."""
     code = normalize_site(site_code)
+    for name, value in (("cost_rmb", cost_rmb), ("volume", volume_val), ("weight_g", weight_g),
+                        ("threshold_ratio", threshold_ratio), ("threshold_usd_equiv", threshold_usd_equiv),
+                        ("qty", qty), ("age_days", age_days), ("months", months)):
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"{name} 必须为有限数值")
+    if volume_val <= 0 or (dims and any(not math.isfinite(v) or v <= 0 for v in dims[:3])):
+        raise ValueError("体积和尺寸应为正有限数值")
     category = normalize_category(category)
     if size_tier is None or str(size_tier).strip().lower() == "auto":
         size_tier, detected_size_label = detect_size_tier(code, dims, weight_g)
@@ -1026,6 +1035,9 @@ def _read_xlsx_rows(path: Path) -> list[list[str]]:
                         if ctype == "s" and raw_v.isdigit():
                             s_idx = int(raw_v)
                             val = shared_strings[s_idx] if s_idx < len(shared_strings) else raw_v
+                        elif ctype in ("", "n") and re.fullmatch(r"[+-]?\d+\.\d{3}", raw_v):
+                            # XLSX numeric XML always uses decimal points, even on DE.
+                            val = raw_v + "0"
                         else:
                             val = raw_v
                 row_map[col_idx] = val.strip()
@@ -1081,10 +1093,23 @@ def _pick_col(row_norm: dict[str, str], candidates: tuple[str, ...]) -> Optional
     return None
 
 
-def _parse_float_cell(raw: Optional[str], site: str = "US") -> Optional[float]:
+def _parse_float_cell(raw: Optional[str], site: str = "US", currency: str = "") -> Optional[float]:
     if raw is None or raw.strip() in ("", "-", "--", "N/A"):
         return None
-    text = raw.strip().strip("¥$€£元").strip()
+    text = raw.strip()
+    symbols = {"CNY": ("¥", "￥", "元", "RMB", "CNY"), "USD": ("$", "USD"),
+               "EUR": ("€", "EUR"), "GBP": ("£", "GBP")}
+    for symbol in symbols.get(currency, ()):
+        if text.upper().startswith(symbol):
+            text = text[len(symbol):].strip()
+            break
+        if text.upper().endswith(symbol):
+            text = text[:-len(symbol)].strip()
+            break
+    if re.search(r"[¥￥$€£元]|USD|GBP|EUR|RMB|CNY", text, re.I):
+        raise ValueError(f"币种不符，要求 {currency or '无币种'}，收到 {raw!r}")
+    if site == "DE" and re.fullmatch(r"[+-]?[1-9]\d{0,2}(?:\.\d{3})+", text):
+        text = text.replace(".", "")
     if "," in text:
         if site == "DE" and re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", text):
             text = text.replace(".", "").replace(",", ".")
@@ -1198,8 +1223,8 @@ def table_to_batch_items(
             )
             site_code = normalize_site(site_raw) if site_raw else normalize_site(default_site)
 
-            def number(raw):
-                return _parse_float_cell(raw, site_code)
+            def number(raw, currency=""):
+                return _parse_float_cell(raw, site_code, currency)
 
             cost_val = number(
                 _pick_col(
@@ -1216,7 +1241,7 @@ def table_to_batch_items(
                         "成本(rmb)",
                         "成本(元)",
                     ),
-                )
+                ), "CNY"
             )
             if cost_val is None or cost_val <= 0:
                 if skipped is not None:
@@ -1314,7 +1339,7 @@ def table_to_batch_items(
                 cat_raw = "standard"
             size_raw = _pick_col(norm, ("size_tier", "product_size_tier", "尺寸分段"))
             net_pay = _payout(
-                (number(norm.get(key)) for key in ("expected_net_payout", "net_payout", "预期净回款")), idx
+                (number(norm.get(key), SITES[site_code].currency) for key in ("expected_net_payout", "net_payout", "预期净回款")), idx
             )
 
             item: dict[str, Any] = {

@@ -9,6 +9,7 @@ clean Amazon / 1688 URLs.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -703,17 +704,34 @@ def cmd_cache_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+@contextmanager
+def cache_lock(path: Path):
+    """Lock a stable sibling: the cache inode changes on every replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(path.name + ".lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        # Closing the handle releases the lock, including on exceptions.
+        yield
+
+
 def cmd_cache_update(args: argparse.Namespace) -> int:
     data = json.loads(sys.stdin.buffer.read())
     path = resolve_cache_path(args.cache_file)
-    cache_data = load_sync_cache(path)
-    summary = cache_update(
-        cache_data,
-        str(data["database_id"]),
-        list(data.get("cards") or []),
-        list(data.get("prune_pages") or []),
-    )
-    save_sync_cache(path, cache_data)
+    with cache_lock(path):
+        cache_data = load_sync_cache(path)
+        summary = cache_update(
+            cache_data,
+            str(data["database_id"]),
+            list(data.get("cards") or []),
+            list(data.get("prune_pages") or []),
+        )
+        save_sync_cache(path, cache_data)
     print(json.dumps(summary, ensure_ascii=False))
     return 0
 

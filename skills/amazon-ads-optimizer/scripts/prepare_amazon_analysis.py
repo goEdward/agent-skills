@@ -629,27 +629,18 @@ def daily_report_context(
 
     observed_start = distinct_dates[0]
     observed_end = distinct_dates[-1]
-    filename_range = extract_filename_date_range(path)
+    # A date span in a filename does not establish that a missing day had zero traffic.
     coverage_start = observed_start
     coverage_end = observed_end
     coverage_source = "observed_daily_rows"
-    if filename_range:
-        try:
-            filename_start = date.fromisoformat(str(filename_range["start"]))
-            filename_end = date.fromisoformat(str(filename_range["end"]))
-        except (KeyError, TypeError, ValueError):
-            filename_start = observed_start
-            filename_end = observed_end
-        if filename_start <= observed_start and filename_end >= observed_end:
-            coverage_start = filename_start
-            coverage_end = filename_end
-            coverage_source = "filename_confirmed_daily_coverage"
-
     source_coverage_end = coverage_end
     excluded_partial_date = None
     if coverage_end >= date.today():
         excluded_partial_date = coverage_end.isoformat()
-        coverage_end = date.today() - timedelta(days=1)
+        distinct_dates = [day for day in distinct_dates if day < date.today()]
+        if not distinct_dates:
+            return {"status": "not_daily", "reason": "no_completed_daily_period_available"}
+        coverage_end = distinct_dates[-1]
     if coverage_end < coverage_start:
         return {"status": "not_daily", "reason": "no_completed_daily_period_available"}
     total_days = (coverage_end - coverage_start).days + 1
@@ -664,6 +655,7 @@ def daily_report_context(
         "source_coverage_end": source_coverage_end.isoformat(),
         "excluded_partial_date": excluded_partial_date,
         "coverage_days": total_days,
+        "active_dates": [day.isoformat() for day in distinct_dates],
         "coverage_source": coverage_source,
         "calendar_days_without_rows": max(0, total_days - len(distinct_dates)),
         "filename_daily_hint": filename_hint,
@@ -746,6 +738,15 @@ def select_daily_analysis_windows(
     coverage_start = date.fromisoformat(str(context["coverage_start"]))
     coverage_end = date.fromisoformat(str(context["coverage_end"]))
     coverage_days = (coverage_end - coverage_start).days + 1
+    # Compare only periods with daily observations on both sides. A gap
+    # interrupts the continuous history available for a trend.
+    if "active_dates" in context:
+        days = set(context["active_dates"])
+        continuous_start = coverage_end
+        while continuous_start > coverage_start and (continuous_start - timedelta(days=1)).isoformat() in days:
+            continuous_start -= timedelta(days=1)
+        coverage_start = continuous_start
+        coverage_days = (coverage_end - coverage_start).days + 1
     aggregate_cache: dict[tuple[date, date], tuple[list[dict[str, Any]], dict[str, Any]]] = {}
 
     def aggregate_window(start: date, end: date) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -883,7 +884,7 @@ def select_daily_analysis_windows(
             "daily_report_context": context,
         }
 
-    single_days = min(30, coverage_days)
+    single_days = min(30, (coverage_end - date.fromisoformat(context["coverage_start"])).days + 1)
     single_start = coverage_end - timedelta(days=single_days - 1)
     recent_tables = filter_daily_tables(tables, single_start, coverage_end)
     return {
@@ -2085,6 +2086,29 @@ def load_table(path: Path, marketplace: Any = None) -> list[dict[str, Any]]:
     raise ActionRequired("fix_input_file", f"不支持的文件类型：{path}")
 
 
+def attribution_headers(headers: list[str]) -> list[str]:
+    """Resolve orders and sales together, never from independent first matches."""
+    canonical = [canonical_header(h) for h in headers]
+    groups: dict[str, dict[str, list[int]]] = {}
+    for i, metric in enumerate(canonical):
+        if metric not in {"广告订单量", "广告销售额"}:
+            continue
+        match = re.search(r"(\d+)[\s-]*(?:days?|tage[n]?|天)", headers[i], re.I)
+        window = match[1] if match else "unspecified"
+        groups.setdefault(window, {}).setdefault(metric, []).append(i)
+    if not groups:
+        return canonical
+    complete = [window for window, columns in groups.items() if len(columns) == 2]
+    if len(groups) > 1 or any(len(indices) > 1 for group in groups.values() for indices in group.values()):
+        raise ActionRequired(
+            "fix_input_file",
+            "订单与销售额存在不同归因窗口或重复列，请只保留同一窗口的一组指标。",
+            {"reason": "ambiguous_attribution_window", "windows": sorted(groups),
+             "complete_windows": sorted(complete)},
+        )
+    return canonical
+
+
 def rows_to_tables(
     sheet_name: str,
     rows: list[Iterable[Any]],
@@ -2102,7 +2126,7 @@ def rows_to_tables(
         return []
     header_index = detect_header_row(materialized)
     source_headers = [normalize_header(cell) for cell in materialized[header_index]]
-    canonical_headers = [canonical_header(header) for header in source_headers]
+    canonical_headers = attribution_headers(source_headers)
     headers = list(dict.fromkeys([*source_headers, *canonical_headers]))
     records = []
     for source_row_number, row in materialized_with_rows[header_index + 1 :]:
@@ -2234,13 +2258,20 @@ def text_tokens_from_files(paths: list[Path]) -> str:
     return " ".join(path.name.lower() for path in paths if path)
 
 
+def non_advertised_identifier(header: str) -> bool:
+    return any(token in header.casefold() for token in (
+        "purchased", "purchases", "bought", "gekauft", "kaufte", "erworben",
+        "target", "competitor", "matched", "投放", "竞品", "购买", "已购", "购后",
+    ))
+
+
 def text_tokens_from_identifier_columns(tables: list[dict[str, Any]]) -> str:
     tokens: list[str] = []
     for table in tables:
         for record in table.get("records", [])[:200]:
             for column, value in record.items():
                 header = clean_text(column).lower()
-                if any(hint in header for hint in PRODUCT_IDENTIFIER_COLUMN_HINTS):
+                if not non_advertised_identifier(header) and any(hint in header for hint in PRODUCT_IDENTIFIER_COLUMN_HINTS):
                     text = clean_text(value)
                     if text:
                         tokens.append(text.lower())
@@ -2300,16 +2331,10 @@ def extract_report_product_identifiers(tables: list[dict[str, Any]]) -> dict[str
                 kind = header_kind_cache.get(column)
                 if kind is None:
                     header = normalize_product_identifier(column)
-                    if header.startswith("__"):
+                    if header.startswith("__") or non_advertised_identifier(header):
                         kind = "skip"
                     elif "asin" in header:
-                        if any(
-                            token in header
-                            for token in ("purchased", "target", "competitor", "matched", "投放", "竞品", "购买")
-                        ):
-                            kind = "skip"
-                        else:
-                            kind = "asin"
+                        kind = "asin"
                     elif "fnsku" in header:
                         kind = "skip"
                     elif any(token in header for token in ["sku", "msku", "商品编码"]):

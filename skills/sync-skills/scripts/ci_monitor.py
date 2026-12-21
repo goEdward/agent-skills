@@ -47,6 +47,12 @@ def query(gh: str, slug: str, sha: str) -> dict:
     run = runs[0]
     if run["headSha"] != sha:
         raise ValueError("Unexpected commit")
+    if run.get("status") == "completed" and run.get("conclusion") == "success":
+        jobs = github_json(gh, f"repos/{slug}/actions/runs/{run['databaseId']}/jobs")["jobs"]
+        passed = {job["name"] for job in jobs if job.get("conclusion") == "success"}
+        missing = {"Verify on macos-latest", "Verify on windows-latest"} - passed
+        if missing:
+            run.update(status="checks_unverified", missingChecks=sorted(missing), conclusion="")
     return run
 
 
@@ -121,16 +127,24 @@ def monitor(gh: str, slug: str, sha: str, path: Path) -> None:
             if errors >= 4:
                 state["status"] = "query_error"
                 break
+        if state.get("status") == "checks_unverified":
+            break
         if state.get("status") == "completed":
             if state.get("conclusion") == "success":
                 save(path, state)
                 return
+            if state.get("conclusion") in ("skipped", "neutral"):
+                break
             try:
                 retry = retry_runner_failure(gh, slug, state, path)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 retry = "diagnosis_unavailable"
             if retry:
                 state["retry"] = retry
+            if retry == "request_unconfirmed":
+                state["status"] = "retry_unconfirmed"
+                state["conclusion"] = ""
+                break
             if retry == "requested":
                 previous_attempt_until = time.monotonic() + 120
                 state["status"] = "retry_requested"
@@ -143,7 +157,14 @@ def monitor(gh: str, slug: str, sha: str, path: Path) -> None:
         time.sleep(30)
     else:
         state["status"] = "monitor_timeout"
-    label = "CI did not pass" if state["status"] == "completed" else "CI status unavailable"
+    labels = {"checks_unverified": "CI platform checks missing or skipped",
+              "retry_unconfirmed": "CI rerun unconfirmed, check Actions before retrying",
+              "monitor_timeout": "CI monitor timed out", "query_error": "CI query failed"}
+    if state["status"] == "completed":
+        label = {"skipped": "CI skipped", "neutral": "CI neutral", "cancelled": "CI cancelled"}.get(
+            state.get("conclusion"), "CI did not pass")
+    else:
+        label = labels.get(state["status"], "CI status unavailable")
     save(path, state)
     state["notificationSubmitted"] = notify(sha, label)
     save(path, state)

@@ -22,6 +22,13 @@ class ImportRegression(unittest.TestCase):
             f.write_text(data, encoding="utf8")
             return self.cli("--table-file", str(f), *args, success=success)
 
+    def test_currency_thousands_and_finite_inputs(self):
+        data = "site\tcost\tvol\tnet_payout\nDE\t1.234 元\t0.001\t€2,50"
+        self.assertEqual(self.table(data)["items"][0]["cost_rmb"], 1234)
+        self.assertIn("币种", self.table(data.replace("元", "€"), success=False))
+        for cost, volume in (("nan", "1"), ("inf", "1"), ("12", "nanx2x3")):
+            self.cli("--site", "US", "--cost", cost, "--vol", volume, success=False)
+
     def test_units_and_skipped_cost(self):
         data = (
             "site\tcost\tvol\tweight\tweight_unit\tvolume_unit\n"

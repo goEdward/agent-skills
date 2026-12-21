@@ -4,17 +4,17 @@ $ErrorActionPreference = "Stop"
 $SkillRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $MarkerPath = Join-Path $SkillRoot ".agent-skills-managed.json"
 $DefaultRepo = $null
-if (Test-Path $MarkerPath) {
+if (-not $env:SKILLS_REPO_DIR -and (Test-Path -LiteralPath $MarkerPath)) {
     try {
-        $Marker = Get-Content -Path $MarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($Marker.repoRoot -and (Test-Path (Join-Path $Marker.repoRoot ".git"))) {
+        $Marker = Get-Content -LiteralPath $MarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($Marker.managedBy -eq "agent-skills" -and $Marker.repoRoot -and (Test-Path -LiteralPath (Join-Path $Marker.repoRoot ".git"))) {
             $DefaultRepo = $Marker.repoRoot
-        }
+        } else { throw "Invalid repository marker." }
     } catch {
-        # Fallback to relative repo root below
+        throw "Invalid repository marker. Set SKILLS_REPO_DIR."
     }
 }
-if (-not $DefaultRepo) {
+if (-not $DefaultRepo -and -not $env:SKILLS_REPO_DIR) {
     $CandidateRepo = Join-Path $PSScriptRoot "..\..\..\.."
     if (Test-Path $CandidateRepo) {
         $DefaultRepo = (Resolve-Path $CandidateRepo).Path
@@ -24,30 +24,27 @@ if (-not $DefaultRepo) {
 }
 $RepoDir = if ($env:SKILLS_REPO_DIR) { $env:SKILLS_REPO_DIR } else { $DefaultRepo }
 
-$PythonCmd = $null
-if (Get-Command "py" -ErrorAction SilentlyContinue) {
-    & py -3 --version *> $null
-    if ($LASTEXITCODE -eq 0) {
-        $PythonCmd = "py"
+$RepoDir = (Resolve-Path -LiteralPath $RepoDir).Path
+$GitRoot = & git -C $RepoDir rev-parse --show-toplevel
+if ($LASTEXITCODE -ne 0 -or !$GitRoot -or (Resolve-Path -LiteralPath $GitRoot).Path -ne $RepoDir) {
+    throw "Expected an agent-skills Git worktree. Check SKILLS_REPO_DIR."
+}
+foreach ($relative in "bootstrap.ps1", "setup.py", "skills\sync-skills\scripts\sync_tool.py") {
+    if (!(Test-Path -LiteralPath (Join-Path $RepoDir $relative) -PathType Leaf)) {
+        throw "Missing $relative. Check SKILLS_REPO_DIR."
     }
 }
-if (-not $PythonCmd -and (Get-Command "python" -ErrorAction SilentlyContinue)) {
-    & python --version *> $null
-    if ($LASTEXITCODE -eq 0) {
-        $PythonCmd = "python"
-    }
+# Probe the same interpreter as setup before updating the checkout.
+$PythonCmd = & (Join-Path $RepoDir "bootstrap.ps1")
+if (!$PythonCmd -or !(Test-Path -LiteralPath $PythonCmd -PathType Leaf)) {
+    throw "Python 3.10+ required before pulling."
 }
-if (-not $PythonCmd) {
-    throw "Python 3 not found on PATH (tried 'py -3' and 'python')."
-}
-
-Write-Host "==> Pulling latest skills & syncing Windows real directory copies in: $RepoDir"
-if ($PythonCmd -eq "py") {
-    & py -3 "$RepoDir\skills\sync-skills\scripts\sync_tool.py" --repo "$RepoDir" pull --refresh-setup
-} else {
-    & python "$RepoDir\skills\sync-skills\scripts\sync_tool.py" --repo "$RepoDir" pull --refresh-setup
-}
-if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+Write-Host "==> Pulling latest skills in: $RepoDir"
+& $PythonCmd -B -X utf8 "$RepoDir\skills\sync-skills\scripts\sync_tool.py" --repo "$RepoDir" pull --refresh-setup
+$Result = $LASTEXITCODE
+if ($Result -ne 0) {
+    Write-Warning "Check Git status. If Git succeeded but mounts failed, fix the error and retry:"
+    Write-Host "& `"$PythonCmd`" `"$RepoDir\setup.py`" --refresh-installed"
+    exit $Result
 }
 Write-Host "==> Done."
