@@ -1,10 +1,21 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fetchCleanPage, validateFetchUrl } from './fetch-clean.mjs';
+import { defaultCacheDir, prepareCache } from './lib/cache.mjs';
 import { classifyUrlForJina, redactUrl } from './url-safety.mjs';
 import { similar } from './lib/dedupe.mjs';
+
+const REDIRECT_BROKERS = new Set([
+  'vertexaisearch.cloud.google.com',
+  't.co',
+  'bit.ly',
+  'tinyurl.com',
+  'goo.gl',
+  'lnkd.in',
+]);
 
 export async function collectPages(urls, { concurrency = 4, dedupe = true, ...opts } = {}) {
   if (!Array.isArray(urls) || urls.length > 100 || !urls.every((u) => typeof u === 'string'))
@@ -27,12 +38,14 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, ...op
         continue;
       }
       seen.set(u.href, row.id);
-      if (!groups.has(u.hostname)) groups.set(u.hostname, []);
-      groups.get(u.hostname).push({ url: u.href, row });
+      const bucket = REDIRECT_BROKERS.has(u.hostname.toLowerCase()) ? `redirect:${row.id}` : u.hostname.toLowerCase();
+      if (!groups.has(bucket)) groups.set(bucket, []);
+      groups.get(bucket).push({ url: u.href, row });
     } catch (e) {
       row.error = e.code || e.message;
     }
   }
+  const cachePrepared = opts.useCache === false ? false : prepareCache(opts.cacheDir ?? defaultCacheDir());
   const pending = groups.values();
   async function worker() {
     for (const group of pending) {
@@ -45,6 +58,7 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, ...op
         try {
           const { cacheFile, ...page } = await fetchCleanPage(url, {
             ...opts,
+            cachePrepared,
             allowPrivate: false,
             fingerprint: dedupe,
           });
@@ -168,7 +182,15 @@ async function main() {
   }
   if (result.coverage.failedOrSkipped) process.exitCode = 1;
 }
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+if (isDirectRun())
   main().catch((e) => {
     console.error(e instanceof SyntaxError ? 'Invalid JSON input' : e.message);
     process.exitCode = 1;

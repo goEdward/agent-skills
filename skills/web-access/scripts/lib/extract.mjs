@@ -194,12 +194,12 @@ export function pageIssue(status, doc) {
   if (status < 200 || status >= 300) return 'HTTP ' + status;
   const sample = doc.lines.slice(0, 10).join(' ').trim();
   if (!doc.lines.some((l) => l.trim())) return 'empty';
-  if (/^(?:just a moment|verify you are human|access denied|安全验证|人机验证)/i.test(doc.title))
+  if (/^(?:just a moment|verify you are human|access denied|请稍候|安全验证|人机验证)/i.test(doc.title))
     return 'possible_access_wall';
   if (
     doc.lines.length < 20 &&
     sample.length < 1200 &&
-    /^(?:#+\s*)?(?:please (?:enable javascript|sign in|log in)|verify you are human|just a moment|access denied|请先登录|请登录后|人机验证|安全验证)/i.test(
+    /^(?:#+\s*)?(?:please (?:enable javascript|sign in|log in)|verify you are human|just a moment|access denied|请稍候|正在验证您是否是真人|验证您是真人|请先登录|请登录后|人机验证|安全验证)/i.test(
       sample,
     )
   )

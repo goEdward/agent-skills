@@ -1,12 +1,14 @@
 // Node transport and offline Browser MCP / CDP expression generator. No browser state on disk.
 import { evaluatePost, balanced, clipEvidence, boundedReport, survey, discussion } from './seller-evidence.mjs';
+import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache } from './lib/cache.mjs';
 
 const budgets = {
-  quick: [150, 12, 4],
-  normal: [600, 30, 8],
-  deep: [2500, 80, 15],
-  large: [4000, 160, 30],
+  quick: [150, 12, 4, 8000, 16000],
+  normal: [600, 30, 8, 10000, 21000],
+  deep: [2500, 80, 15, 20000, 45000],
+  large: [4000, 160, 30, 30000, 60000],
 };
+const SURVEY_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export function plan(opts) {
   const budget = budgets[opts.mode || 'normal'];
@@ -31,12 +33,15 @@ export function plan(opts) {
   if (exclude.length > 20 || exclude.some(t => t.length > 80) || skip.some(id => !/^\d+$/.test(id)))
     throw Error('Invalid --exclude or --skip');
   const limit = integer('max-items', budget[0], 1, 5000);
+  const totalBudgetMs = integer('budget-ms', budget[4], 5000, 120000);
+  const indexBudgetMs = opts['budget-ms'] ? Math.floor(totalBudgetMs * 0.48) : budget[3];
   return { queries, terms, must, exclude, skip, year: new Date().getFullYear(),
     start: integer('start-page', 1, 1, 200),
     pages: integer('pages', Math.min(20, Math.ceil(limit / (queries.length * 10))), 1, 20),
     limit, depth: integer('max', budget[1], 1, 300),
     top: integer('top', budget[2], 1, 50), concurrency: integer('concurrency', 2, 1, 3),
-    delay: integer('delay', 250, 200, 5000), offset: integer('offset', 0, 0, 10000) };
+    delay: integer('delay', 250, 200, 5000), offset: integer('offset', 0, 0, 10000),
+    indexBudgetMs, totalBudgetMs };
 }
 
 export function browserExpression(options, parsers, comments = false) {
@@ -57,8 +62,31 @@ export async function runSurvey(command, opts, parsers) {
     // Browser MCP preserves backslashes in eval and only unescapes the outer delimiter.
     return 'eval "' + fn.replaceAll('"', '\\"') + '"';
   }
-  const get = path => fetch('https://www.wearesellers.com' + path, {
-    redirect: 'error', signal: AbortSignal.timeout(12000), headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' },
-  });
+  const useCache = !opts['no-cache'];
+  const cacheDir = typeof opts['cache-dir'] === 'string' ? opts['cache-dir'] : defaultCacheDir();
+  const cacheReady = useCache && prepareCache(cacheDir);
+  const refresh = Boolean(opts.refresh);
+  const get = async reqPath => {
+    const url = 'https://www.wearesellers.com' + reqPath;
+    const cacheablePath = cacheReady && /^\/question\/\d+$/.test(reqPath);
+    const cacheFile = cacheablePath ? cachePathFor('wearesellers:' + url, cacheDir) : null;
+    if (cacheFile) {
+      const cached = readCache(cacheFile, SURVEY_CACHE_TTL_MS, refresh);
+      if (cached && cached.url === url && typeof cached.html === 'string') {
+        return { ok: true, status: 200, redirected: false, text: async () => cached.html };
+      }
+    }
+    const res = await fetch(url, {
+      redirect: 'error', signal: AbortSignal.timeout(12000), headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' },
+    });
+    if (cacheFile && res.ok && !res.redirected && typeof res.headers?.get === 'function') {
+      const html = await res.text();
+      if (!/验证码验证|访问过于频繁|正在验证您是否是真人|<title>[^<]*(?:登录|安全验证|请稍候|Just a moment)/i.test(html)) {
+        writeCache(cacheFile, { url, html }, SURVEY_CACHE_TTL_MS);
+      }
+      return { ok: res.ok, status: res.status, redirected: res.redirected, text: async () => html };
+    }
+    return res;
+  };
   return JSON.stringify(await survey(options, get, parsers.at(-2), parsers.at(-1)));
 }

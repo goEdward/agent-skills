@@ -1,6 +1,6 @@
 ---
 scope: amazon-seller-discussions
-updated: 2026-12-16
+updated: 2026-12-22
 ---
 
 # 亚马逊卖家讨论定向检索
@@ -50,7 +50,7 @@ site:reddit.com/r/AmazonSeller OR site:reddit.com/r/FulfillmentByAmazon <English
 site:sellercentral.amazon.com/seller-forums <English topic>
 ```
 
-已知公开入口（截至 2026-08-20 分别验证，之后仍需以实际响应为准）：
+已知公开入口（截至 2026-12-22 复核，实际仍以页面响应为准）：
 
 - 知无不言的搜索入口、主帖筛选与批量检索方式遵循当前客户端的站点流程。
 - 小红书**禁止任何浏览器访问及 curl/Jina 静态抓取**（用户账号已多次被警告），只用公开网页搜索摘要；公开搜索可能返回含 `xsec_token` 的候选 URL，引用前去除签名参数，不得发送给 Jina、写入经验文件或日志。详见 `site-patterns/xiaohongshu.com.md`。

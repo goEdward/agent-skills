@@ -1,6 +1,6 @@
 // Pure functions below are shared by Node and the generated same-origin page function.
 // Keep them self-contained, with explicit semicolons for the single-line browser transport.
-export function evaluatePost(row, terms, year, must = []) {
+export function evaluatePost(row, terms, year, must = [], coreTerms = []) {
   const title = (row.title || '').toLowerCase();
   const body = (row.opBody || '').toLowerCase();
   const text = body ? title + '\n' + body : title;
@@ -19,6 +19,7 @@ export function evaluatePost(row, terms, year, must = []) {
   const titleHits = hits.filter(t => has(title, t)).length;
   const mustAll = must.filter(g => g.some(w => has(text, w))).length;
   const mustPass = !must.length || mustAll === must.length;
+  const coreHit = !coreTerms.length || coreTerms.some(w => has(text, w));
   const denom = Math.min(4, Math.max(1, terms.length));
   const bodyCov = Math.min(1, hits.length / denom);
   const titleCov = Math.min(1, titleHits / Math.min(2, denom));
@@ -30,6 +31,7 @@ export function evaluatePost(row, terms, year, must = []) {
     }
   } else if (hits.length) {
     relevance = Math.min(1, .45 * titleCov + .55 * bodyCov);
+    if (!coreHit) relevance = Math.min(.15, relevance * .2);
   }
   const experience = /我们|我司|亲测|实测|用过|实操|复盘|踩坑|换成|用了|实际/.test(body);
   const dissent = /但是|不过|不推荐|缺点|放弃|改用|踩坑|反而|失败|后来/.test(body);
@@ -40,7 +42,7 @@ export function evaluatePost(row, terms, year, must = []) {
   const promo = /加我微信|私聊报价|扫码进群|招商代理/.test(title + body);
   const score = relevance ? Math.round(50 * relevance + 16 * experience + 10 * recent + 8 * density +
     8 * activity + 8 * dissent - 25 * promo) : 0;
-  return { score, hits, dissent, mustAll, mustPass };
+  return { score, hits, dissent, mustAll, mustPass, coreHit };
 }
 
 export function balanced(rows, count) {
@@ -91,10 +93,33 @@ export function boundedReport(stats, items, offset = 0, bytes = 7500) {
 export async function survey(options, get, parseIndex, parseBody) {
   const { queries, terms, pages, limit, depth, top, concurrency, delay, year } = options;
   const must = options.must || [];
+  const indexBudgetMs = options.indexBudgetMs ?? 10000;
+  const totalBudgetMs = options.totalBudgetMs ?? 21000;
+  const coreTerms = [];
+  if (!must.length && queries.length >= 2) {
+    const qLower = queries.map(q => q.toLowerCase());
+    const cand = new Set();
+    for (const q of qLower) {
+      for (const tok of q.split(/[\s,，]+/).filter(x => x.length >= 2)) cand.add(tok);
+      for (const m of q.matchAll(/[a-z][a-z0-9._-]{1,}/g)) cand.add(m[0]);
+    }
+    const minQ = Math.max(2, Math.ceil(qLower.length * .5));
+    for (const tok of cand) {
+      if (qLower.filter(q => q.includes(tok)).length >= minQ) coreTerms.push(tok);
+    }
+  }
   const seen = new Map();
   const skip = new Set(options.skip);
   const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, stopped: null };
-  const wait = () => new Promise(resolve => setTimeout(resolve, delay));
+  let lastStart = 0;
+  const pace = async () => {
+    if (!delay) return;
+    const now = Date.now();
+    const target = Math.max(now, lastStart + delay);
+    lastStart = target;
+    const waitMs = target - now;
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+  };
   let failures = 0;
   const read = async path => {
     stats.requests++;
@@ -103,7 +128,7 @@ export async function survey(options, get, parseIndex, parseBody) {
       if ([401, 403, 429].includes(response.status)) stats.stopped = 'http_' + response.status;
       if (!response.ok || response.redirected) throw Error('Unavailable');
       const html = await response.text();
-      if (/验证码验证|访问过于频繁|<title>[^<]*(?:登录|安全验证|Just a moment)/i.test(html)) {
+      if (/验证码验证|访问过于频繁|正在验证您是否是真人|验证您是真人|<title>[^<]*(?:登录|安全验证|请稍候|Just a moment)/i.test(html)) {
         stats.stopped = 'access_check';
         throw Error('Access check');
       }
@@ -118,34 +143,49 @@ export async function survey(options, get, parseIndex, parseBody) {
   const active = new Set(queries);
   const started = Date.now();
   const timedOut = () => {
-    if (Date.now() - started < 21000 || stats.stopped) return false;
+    if (Date.now() - started < totalBudgetMs || stats.stopped) return false;
     stats.stopped = 'time_budget';
     return true;
+  };
+  const runPool = async (items, fn, stopEarly = () => false) => {
+    let idx = 0;
+    const out = new Array(items.length);
+    const worker = async () => {
+      while (!stats.stopped && !timedOut() && !stopEarly()) {
+        const i = idx++;
+        if (i >= items.length) return;
+        if (delay && stats.requests > 0) await pace();
+        if (stats.stopped || timedOut() || stopEarly()) return;
+        out[i] = await fn(items[i], i);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+    return out;
   };
   let stale = 0;
   const start = options.start || 1;
   for (let page = start; page < start + pages && active.size && !stats.stopped; page++) {
-    if (seen.size && Date.now() - started >= 10000) {
+    if (seen.size && Date.now() - started >= indexBudgetMs) {
       stats.indexStop = 'reserve_body_time';
       break;
     }
     stats.lastIndexPage = page;
     const before = seen.size;
     const keys = [...active];
-    for (let i = 0; i < keys.length && !stats.stopped && seen.size < limit; i += concurrency) {
-      if (timedOut()) break;
-      if (stats.requests) await wait();
-      const group = keys.slice(i, i + concurrency);
-      const results = await Promise.all(group.map(q => read('/esearch/ajax/search_result_v2/?q=' +
-        encodeURIComponent(q) + '&search_type=questions&time_filter=all&page=' + page)));
-      for (const [j, html] of results.entries()) {
-        const list = parseIndex(html, group[j]);
-        if (!list.length) active.delete(group[j]);
-        for (const row of list) {
-          if (seen.size >= limit) break;
-          if (skip.has(row.id) || options.exclude.some(term => row.title.toLowerCase().includes(term))) continue;
-          if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year, must) });
-        }
+    const results = await runPool(
+      keys,
+      q => read('/esearch/ajax/search_result_v2/?q=' + encodeURIComponent(q) + '&search_type=questions&time_filter=all&page=' + page),
+      () => seen.size >= limit,
+    );
+    for (let j = 0; j < keys.length; j++) {
+      const html = results[j];
+      if (html === undefined) continue;
+      const list = parseIndex(html, keys[j]);
+      if (!list.length) active.delete(keys[j]);
+      for (const row of list) {
+        if (seen.size >= limit) break;
+        if (skip.has(row.id) || options.exclude.some(term => row.title.toLowerCase().includes(term))) continue;
+        if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year, must, coreTerms) });
       }
     }
     stale = seen.size === before ? stale + 1 : 0;
@@ -162,23 +202,25 @@ export async function survey(options, get, parseIndex, parseBody) {
     const partial = allRows.filter(r => !r.mustPass && r.mustAll > 0);
     const picked = full.length >= depth ? balanced(full, depth) : [...balanced(full, full.length), ...balanced(partial, depth - full.length)];
     candidates = picked.length ? picked : balanced(allRows, Math.min(depth, 10));
+  } else if (coreTerms.length) {
+    const core = allRows.filter(r => r.coreHit);
+    const rest = allRows.filter(r => !r.coreHit);
+    candidates = core.length >= depth ? balanced(core, depth) : [...balanced(core, core.length), ...balanced(rest, depth - core.length)];
   } else {
     candidates = balanced(allRows, depth);
   }
+  const bodies = await runPool(candidates, row => read('/question/' + row.id));
   const screened = [];
-  for (let i = 0; i < candidates.length && !stats.stopped; i += concurrency) {
-    if (timedOut()) break;
-    await wait();
-    const batch = candidates.slice(i, i + concurrency);
-    const bodies = await Promise.all(batch.map(row => read('/question/' + row.id)));
-    for (const [j, row] of batch.entries()) {
-      const parsed = parseBody(bodies[j]);
-      if (parsed.reason === 'login_wall') stats.stopped = 'login_wall';
-      if (!parsed.opBody) continue;
-      stats.screened++;
-      const opBody = parsed.opBody;
-      screened.push({ ...row, ...evaluatePost({ ...row, opBody }, terms, year, must), excerpt: clipEvidence(opBody, terms) });
-    }
+  for (let j = 0; j < candidates.length; j++) {
+    if (bodies[j] === undefined) continue;
+    const row = candidates[j];
+    const parsed = parseBody(bodies[j]);
+    if (parsed.reason === 'login_wall') stats.stopped = 'login_wall';
+    if (!parsed.ok) continue;
+    const opBody = parsed.opBody || '';
+    if (!opBody && !row.replies && (row.followers || 0) < 10) continue;
+    stats.screened++;
+    screened.push({ ...row, ...evaluatePost({ ...row, opBody }, terms, year, must, coreTerms), excerpt: opBody ? clipEvidence(opBody, terms) : '' });
   }
   stats.unreadBodies = candidates.length - screened.length;
   const source = screened.length ? screened : candidates;
@@ -187,6 +229,9 @@ export async function survey(options, get, parseIndex, parseBody) {
     const matched = source.filter(r => r.mustPass);
     stats.mustMatched = matched.length;
     finalPool = matched;
+  } else if (coreTerms.length) {
+    const matched = source.filter(r => r.coreHit);
+    if (matched.length) finalPool = matched;
   }
   const selected = balanced(finalPool, top);
   const width = Math.max(32, Math.min(220, Math.floor(1550 / Math.max(1, selected.length))));
@@ -226,9 +271,18 @@ export function discussion(doc, path, terms, offset) {
     const score = evaluatePost({ opBody: text }, terms, 0).score;
     groups.set(text, { score, excerpt: clipEvidence(text, terms), copies: 1, refs: [ref] });
   };
+  let unexpandedComments = 0;
   for (const row of doc.querySelectorAll('div.aw-item[id^="answer_list_"]')) {
     const id = row.id.replace('answer_list_', '');
     add(row.querySelector('.markitup-box'), 'answer', post, id);
+    const btn = row.querySelector('.aw-add-comment');
+    const txt = btn?.textContent || '';
+    if (btn && (/评论/.test(txt) || btn.classList?.contains?.('aw-add-comment'))) {
+      const n = Number(/(\d+)/.exec(txt)?.[1] || 0);
+      const box = row.querySelector('.aw-comment-list');
+      const loaded = box && box.querySelectorAll ? box.querySelectorAll('li').length : 0;
+      if (n > loaded) unexpandedComments += n - loaded;
+    }
   }
   for (const li of doc.querySelectorAll('.aw-comment-list li')) {
     const parent = li.closest('[id^="answer_list_"]')?.id.replace('answer_list_', '') || 'question:' + post;
@@ -237,5 +291,7 @@ export function discussion(doc, path, terms, offset) {
   const items = [...groups.values()].sort((a, b) => b.score - a.score);
   const comment = items.findIndex(r => r.refs.some(ref => ref.kind === 'comment'));
   if (comment > 1) items.splice(1, 0, ...items.splice(comment, 1));
-  return boundedReport({ post, ...counts, scope: 'loaded DOM only' }, items, offset);
+  const meta = { post, ...counts, scope: 'loaded DOM only' };
+  if (unexpandedComments > 0) meta.unexpandedComments = unexpandedComments;
+  return boundedReport(meta, items, offset);
 }

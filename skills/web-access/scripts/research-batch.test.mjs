@@ -70,3 +70,41 @@ test('research-batch CLI help and empty input error', () => {
     (err) => err.status === 1 && /Expected at least one/.test(err.stderr),
   );
 });
+
+test('formatResearchBatchText redistributes unused channel budget and forwards since/sort to HN', async (t) => {
+  const seenUrls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    seenUrls.push(String(url));
+    if (url.includes('hn.algolia.com/api/v1/search_by_date')) {
+      return Response.json({
+        hits: [
+          { objectID: '1', title: 'Long HN Thread', points: 100, num_comments: 2 },
+        ],
+      });
+    }
+    if (url.includes('hn.algolia.com/api/v1/items/1')) {
+      return Response.json({
+        children: [
+          { id: 10, author: 'a', text: 'Detailed technical comment '.repeat(25) },
+          { id: 11, author: 'b', text: 'Second detailed comment '.repeat(25) },
+        ],
+      });
+    }
+    if (url.startsWith('https://short.example.org/')) {
+      return new Response('<title>Short</title><main><p>Hi</p></main>', {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  });
+
+  const result = await runResearchBatch(
+    { hn: ['muse'], urls: ['https://short.example.org/'] },
+    { useCache: false, since: '2026-09-01', sort: 'date', comments: 2, previewChars: 800 },
+  );
+  assert.ok(seenUrls.some((u) => u.includes('search_by_date') && u.includes('numericFilters=created_at_i%3E')));
+  const text = formatResearchBatchText(result, 2400);
+  // Because short.example.org uses <150 chars, HN gets the remaining budget instead of being capped at ~1000 chars
+  assert.match(text, /Second detailed comment/);
+  assert.doesNotMatch(text, /truncated by --max-chars/);
+});

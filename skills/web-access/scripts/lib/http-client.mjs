@@ -5,7 +5,7 @@ import { DEFAULT_CACHE_TTL_MS } from './cache.mjs';
 export const DEFAULT_TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 5;
 const USER_AGENT =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
 export async function safeFetch(rawUrl, options = {}) {
   let {

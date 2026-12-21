@@ -102,9 +102,10 @@ export function selectReplies(rows, reported, budget, author, options, key) {
       (_, i) => rows[Math.round((i * (rows.length - 1)) / (budget - 1))],
     );
   } else if (!['first', 'spread', 'all'].includes(mode)) throw Error('Unknown selection mode');
+  const replyPreview = options.previewChars || (key === 'content' ? 240 : 260);
   const selected = chosen
     .slice(0, budget)
-    .map((r) => ({ ...r, ...preview(key, r[key], key === 'content' ? 240 : 260, options) }));
+    .map((r) => ({ ...r, ...preview(key, r[key], replyPreview, options) }));
   const missing = options.replyId && !selected.length;
   return {
     selected,

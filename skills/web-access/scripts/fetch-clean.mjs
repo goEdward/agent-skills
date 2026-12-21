@@ -34,7 +34,8 @@ export async function fetchCleanPage(rawUrl, options = {}) {
 
   const validated = validateFetchUrl(rawUrl, { allowPrivate }).href;
   const cacheFile = cachePathFor((options.whole ? 'whole:' : '') + validated, cacheDir);
-  const eligible = useCache && prepareCache(cacheDir) && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
+  const cacheReady = typeof options.cachePrepared === 'boolean' ? options.cachePrepared : prepareCache(cacheDir);
+  const eligible = useCache && cacheReady && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
   let record = eligible ? readCache(cacheFile, cacheTtlMs, options.refresh) : null;
   const fromCache = Boolean(record);
   let cached = fromCache;
@@ -194,11 +195,11 @@ function printUsage() {
       '  node fetch-clean.mjs <url> [--max-chars 8000] [--match REGEX] [--context 1] [--cache-dir DIR] [--no-cache]',
       '  node fetch-clean.mjs v2ex <query> [--q <query2> ...] [--limit 8] [--since YYYY-MM-DD] [--min-replies 10] [--replies 15] [--concurrency 2] [--max-chars N] [--sort sumup|created]',
       '  node fetch-clean.mjs v2ex-topic <id> [--replies 20]',
-      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--comments 6] [--concurrency 4] [--max-chars N]',
+      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--since YYYY-MM-DD] [--sort relevance|date] [--comments 6] [--concurrency 4] [--max-chars N]',
       '  node fetch-clean.mjs hn-item <id> [--comments 6]',
       '  node fetch-clean.mjs file <local.html> [--base URL] (offline)',
       '  Page: --outline | [--section N] [--tables] [--match REGEX] [--context 1] [--whole] [--offset N]',
-      '  Discussion: --mode first|last|spread|author|keyword|all [--keyword TEXT] [--reply-id ID] [--full]',
+      '  Discussion: --mode first|last|spread|author|keyword|all [--keyword TEXT] [--reply-id ID] [--preview-chars N] [--full]',
       '  Sampling respects --replies or --comments. V2EX search: --verify-counts with --replies N.',
       '  Network: --timeout 15000 --max-bytes 8388608 --retries 1 --cache-dir DIR [--no-cache | --refresh]',
       '  Output: --json. Cache limits: public pages 2 hours, public topic details 30 minutes.',
@@ -221,6 +222,7 @@ async function main() {
     full: Boolean(flags.full),
     keyword: flags.keyword,
     replyId: flags['reply-id'],
+    previewChars: flags['preview-chars'] ? Number(flags['preview-chars']) : undefined,
     maxBytes: Number(flags['max-bytes'] || 8388608),
     retries: Number(flags.retries ?? 1),
     useCache: !flags['no-cache'],
@@ -236,10 +238,12 @@ async function main() {
     if (flags.mode === 'keyword' && typeof flags.keyword !== 'string') throw Error('Expected --keyword TEXT');
     if (flags['reply-id'] && !/^\d+$/.test(flags['reply-id'])) throw Error('Expected --reply-id ID');
     if (flags.limit === '0') throw Error('Expected positive limit');
-    for (const key of ['limit', 'comments', 'replies', 'min-replies', 'concurrency', 'max-chars']) {
-      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > (key === 'limit' ? 50 : key === 'concurrency' ? 8 : 1000000)))
+    for (const key of ['limit', 'comments', 'replies', 'min-replies', 'concurrency', 'max-chars', 'preview-chars']) {
+      const cap = key === 'limit' ? 50 : key === 'concurrency' ? 8 : key === 'preview-chars' ? 4000 : 1000000;
+      if (key in flags && (!/^\d+$/.test(flags[key]) || Number(flags[key]) > cap))
         throw Error('Invalid --' + key);
     }
+    if ('preview-chars' in flags && Number(flags['preview-chars']) < 80) throw Error('Invalid --preview-chars');
     if ('concurrency' in flags && Number(flags.concurrency) < 1) throw Error('Invalid --concurrency');
     const discussionMaxChars = flags['max-chars'] ? Number(flags['max-chars']) : 0;
     if (cmd === 'v2ex') {
@@ -296,6 +300,8 @@ async function main() {
       if (!queries.length) throw new Error('Missing query for hn');
       const opts = {
         limit: flags.limit ? Number(flags.limit) : 5,
+        since: typeof flags.since === 'string' ? flags.since : '',
+        sort: typeof flags.sort === 'string' ? flags.sort : 'relevance',
         comments: flags.comments ? Number(flags.comments) : 6,
         ...(flags.concurrency ? { concurrency: Number(flags.concurrency) } : {}),
         ...cacheOptions,

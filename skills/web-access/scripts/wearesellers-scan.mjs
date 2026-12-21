@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const BASE_URL = 'https://www.wearesellers.com';
 const DEFAULT_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
 const POSITIVE_SIGNALS = [
   '复盘', '实操', '实盘', '经验', '总结', '踩坑', '避坑', '利润表', '回款',
