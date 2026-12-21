@@ -12,6 +12,10 @@ import seller_intel_helper as helper  # noqa: E402
 
 
 class TestSellerIntelHelper(unittest.TestCase):
+    def test_missing_scale_evidence(self):
+        for count in (None, 0):
+            self.assertIn("未知", helper.estimate_seller_scale("US", count)["baseline_tier"])
+
     def test_parse_us_sp_url(self) -> None:
         res = helper.parse_seller_target("https://amazon.com/sp?seller=A1EXAMPLE00001")
         self.assertEqual(res["site"], "US")

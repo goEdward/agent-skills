@@ -1,5 +1,6 @@
 """Local Codex discovery shared by setup and the standalone doctor."""
 import os
+import sys
 from pathlib import Path
 
 
@@ -24,7 +25,15 @@ def skills_dir(home, managed):
             return 2
         return 1
 
-    return max(roots, key=rank)
+    available = {}
+    for root in roots:
+        try:
+            available[root] = rank(root)
+        except OSError as exc:
+            print(f"Skipping unreadable Codex skills directory {root}: {exc}", file=sys.stderr)
+    if not available:
+        raise OSError("No accessible Codex skills directory")
+    return max(available, key=available.get)
 
 
 def with_web_rule(body: str, skills_root: Path) -> str:

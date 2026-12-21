@@ -16,6 +16,23 @@ sys.path.insert(0, str(SCRIPT_PATH.parent))
 import bookmarks_tool  # noqa: E402
 
 
+class TestCacheLock(unittest.TestCase):
+    def test_concurrent_process_updates(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cache.json"
+
+            def write(i):
+                payload = {"database_id": "demo", "cards": [{"page_url": str(i), "links": []}]}
+                subprocess.run([sys.executable, str(SCRIPT_PATH), "cache-update", "--cache-file", str(path)],
+                               input=json.dumps(payload), text=True, capture_output=True, check=True, timeout=20)
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(write, range(12)))
+            cards = bookmarks_tool.load_sync_cache(path)["databases"]["demo"]["cards"]
+            self.assertEqual(set(cards), set(map(str, range(12))))
+
+
 class TestTabScope(unittest.TestCase):
     def test_no_window_scan_without_scope(self):
         from unittest.mock import patch

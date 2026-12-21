@@ -451,8 +451,6 @@ def list_unpushed_changed_rels(repo: Path) -> list[str]:
     seen: set[str] = set()
     for sha in list_unpushed_commits(repo):
         for status, rel in list_commit_changed_entries(repo, sha):
-            if status.startswith("D"):
-                continue
             if rel not in seen:
                 seen.add(rel)
                 rels.append(rel)
@@ -1629,7 +1627,16 @@ def gate_snapshot(repo: Path) -> str | None:
         return None
     digest = hashlib.sha256()
     try:
-        for args in (["rev-parse", "HEAD", "@{u}"], ["ls-files", "--stage", "-z"],
+        upstream = run_git_bytes(repo, ["rev-parse", "--verify", "@{u}"])
+        if upstream.returncode:
+            # A new branch is compared with all remote refs, as in list_unpushed_commits.
+            refs = run_git_bytes(repo, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"])
+            if refs.returncode:
+                return None
+            digest.update(b"no-upstream\0" + refs.stdout)
+        else:
+            digest.update(upstream.stdout)
+        for args in (["rev-parse", "HEAD"], ["ls-files", "--stage", "-z"],
                      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]):
             response = run_git_bytes(repo, args)
             if response.returncode:
@@ -1789,34 +1796,42 @@ def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
                 "Review the templates above if new fields were added."
             )
 
+    print(f"Git pull complete: {old_head} -> {new_head}")
     if refresh_setup:
-        setup_script = repo / "setup.py"
-        if setup_script.is_file():
-            cmd = [sys.executable, str(setup_script), "--refresh-installed"]
-            if user_mode:
-                cmd.append("--no-rules")
-            print("Refreshing local agent mounts via setup.py ...")
-            setup_res = subprocess.run(cmd, env={**os.environ, "PYTHONUTF8": "1"})
-            if setup_res.returncode != 0:
-                return setup_res.returncode
+        cmd = [sys.executable, str(repo / "setup.py"), "--refresh-installed"]
+        if user_mode:
+            cmd.append("--no-rules")
+        print("Refreshing local agent mounts via setup.py ...")
+        try:
+            rc = subprocess.run(cmd, env={**os.environ, "PYTHONUTF8": "1"}).returncode
+        except OSError as exc:
+            print(exc, file=sys.stderr)
+            rc = 1
+        if rc:
+            print(f"Partial completion: Git pull succeeded, mount refresh failed. "
+                  f"Fix the error and retry {subprocess.list2cmdline(cmd)}", file=sys.stderr)
+            return rc
+        print("Mount refresh complete.")
+    else:
+        print("Mount refresh not requested.")
     return 0
 
 
-def start_ci_monitor(repo: Path, remote: str, sha: str) -> None:
+def start_ci_monitor(repo: Path, remote: str, sha: str) -> bool:
     match = re.fullmatch(r"(?:https://github[.]com/|git@github[.]com:)([\w.-]+/[\w.-]+)", remote)
     if not match:
         print("CI monitor unavailable for this remote.")
-        return
+        return False
     slug = match[1].removesuffix(".git")
     print(f"GitHub Actions: https://github.com/{slug}/actions")
     gh = find_gh_cli()
     if not gh:
         print("Background CI unavailable: gh not installed.")
-        return
+        return False
     git_dir = run_git(repo, ["rev-parse", "--absolute-git-dir"])
     if git_dir.returncode or not re.fullmatch("[a-f0-9]{40}", sha):
         print("Background CI unavailable: missing Git metadata.")
-        return
+        return False
     path = Path(git_dir.stdout.strip()) / f"sync-ci-{sha}.json"
     worker = Path(__file__).resolve().with_name("ci_monitor.py")
     options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -1828,8 +1843,10 @@ def start_ci_monitor(repo: Path, remote: str, sha: str) -> None:
                          cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, **options)
         print(f"Background CI started for {sha[:8]}. Status: {path}")
+        return True
     except OSError as exc:
         print(f"Push succeeded. Could not start CI monitor: {exc}")
+        return False
 
 
 def cmd_commit_push(
@@ -1898,17 +1915,21 @@ def cmd_commit_push(
             return 0
         print("No local file changes to commit.")
 
+    local_sha = run_git(repo, ["rev-parse", "HEAD"], check=True).stdout.strip()
+    print(f"Local commit ready: {local_sha}")
     if no_push:
+        print("Push and CI not requested.")
         return 0
 
     remote_res = run_git(repo, ["remote", "get-url", "origin"])
     if remote_res.returncode != 0 or not remote_res.stdout.strip():
-        print("WARNING: Commit succeeded locally, but no 'origin' remote is configured yet.")
-        return 0
+        print("Local commit retained. No origin remote, push and CI not started.", file=sys.stderr)
+        return 1
 
     upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     if upstream_res.returncode == 0 and upstream_res.stdout.strip():
         if preflight(repo):
+            print("Local commit retained. Push blocked by preflight, CI not started.", file=sys.stderr)
             return 1
         push_args = ["push"]
     else:
@@ -1925,17 +1946,22 @@ def cmd_commit_push(
     if push_res.stderr.strip():
         print(push_res.stderr.strip())
     if push_res.returncode:
+        print("Local commit retained. Push unconfirmed, CI not started. Check upstream before retrying.", file=sys.stderr)
         return push_res.returncode
     upstream = run_git(repo, ["rev-parse", "@{u}"])
     if upstream.returncode or upstream.stdout.strip() != sha:
-        print("Cannot confirm pushed SHA against tracking branch.", file=sys.stderr)
+        print("Git push returned success but upstream SHA is unverified. CI not started.", file=sys.stderr)
         return 1
     print(f"Confirmed upstream {sha}")
     if changes and not files_need_ci_watch(changes):
+        print("CI watch skipped (root README only).")
         return 0
     if wait_ci:
         return cmd_watch_ci(repo, sha, True, False, wait_until_complete=True)
-    start_ci_monitor(repo, remote_res.stdout.strip(), sha)
+    if not start_ci_monitor(repo, remote_res.stdout.strip(), sha):
+        print("Push confirmed, CI unverified. Check Actions or run watch-ci --force --commit " + sha, file=sys.stderr)
+        return 2
+    print("CI pending. Background monitor started, results not yet verified.")
     return 0
 
 
@@ -1996,7 +2022,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
     if not gh_bin:
         payload = {
             "status": "gh_unavailable",
-            "ok": True,
+            "ok": False,
             "commit": short_sha,
             "actionsUrl": actions_url,
             "note": "gh CLI not installed; inspect CI manually at actionsUrl",
@@ -2007,7 +2033,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             print("gh CLI not found; skipping live CI watch.")
             if actions_url:
                 print(f"Check CI manually: {actions_url}")
-        return 0
+        return 2
 
     def gh_run(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -2036,7 +2062,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
     while time.time() < deadline:
         try:
             res = gh_run(
-                ["run", "list", "--commit", sha, "--limit", "1", "--json", "databaseId,url,status,conclusion"],
+                ["run", "list", "--commit", sha, "--workflow", "ci.yml", "--event", "push", "--limit", "1", "--json", "databaseId,url,status,conclusion"],
                 timeout=15,
             )
             if res.returncode == 0 and res.stdout.strip():
@@ -2075,7 +2101,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
 
         payload = {
             "status": "run_not_found",
-            "ok": True,
+            "ok": False,
             "commit": short_sha,
             "actionsUrl": actions_url,
             "note": "No GitHub Actions run appeared within 25s; check actionsUrl manually.",
@@ -2086,7 +2112,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             print(f"No Actions run detected for {short_sha} within 25s.")
             if actions_url:
                 print(f"Check manually: {actions_url}")
-        return 0
+        return 2
 
     run_id = str(run_info["databaseId"])
     run_url = run_info.get("url") or actions_url
@@ -2190,9 +2216,11 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             )
         return 1
 
-    ok = conclusion == "success"
+    required = {"Verify on macos-latest", "Verify on windows-latest"}
+    passed = {j["name"] for j in jobs if j["conclusion"] == "success"}
+    ok = conclusion == "success" and required <= passed
     failed_log_tail = ""
-    if not ok:
+    if not ok and conclusion == "failure":
         try:
             lres = gh_run(["run", "view", run_id, "--log-failed"], timeout=30)
             raw_log = (lres.stdout or lres.stderr or "").strip().splitlines()
@@ -2223,6 +2251,8 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             print(f"  {mark}  {j['name']} ({j['conclusion'] or j['status']})")
         if ok:
             print(f"CI PASSED on all platforms ({payload['url']}).")
+        elif conclusion in ("skipped", "neutral", "success"):
+            print("CI unverified: missing or skipped platform checks", payload["url"])
         else:
             print(f"CI FAILED ({conclusion}): {payload['url']}")
             if failed_log_tail:

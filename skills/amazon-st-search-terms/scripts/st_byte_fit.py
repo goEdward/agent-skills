@@ -13,6 +13,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from typing import Iterable
 
 
@@ -24,7 +25,7 @@ def byte_len(text: str) -> int:
 
 
 def normalize_term(raw: str) -> list[str]:
-    text = raw.strip().lower()
+    text = unicodedata.normalize("NFC", raw.strip().lower())
     text = re.sub(r"_+", " ", text)
     text = re.sub(r"[^\w\s-]", " ", text, flags=re.UNICODE)
     text = text.replace("-", " ")
@@ -94,8 +95,9 @@ def main() -> None:
         nargs=argparse.REMAINDER,
         help=(
             "Candidate terms in priority order. This must be the final option; "
-            "all following arguments are treated literally, including values that "
-            "begin with '-'. Multi-word phrases are split into words."
+            "leading dashes are allowed except reserved -h, --help, --stdin, "
+            "--terms, --limit and --limit=... . Use --stdin for those values. "
+            "Multi-word phrases are split into words."
         ),
     )
     parser.add_argument(

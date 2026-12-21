@@ -883,9 +883,13 @@ def cleanup_legacy_antigravity_skills_json(dry_run: bool, quiet: bool) -> list[s
         return []
     try:
         config = load_json_or_empty(ANTIGRAVITY_SKILLS_JSON)
-    except Exception:
+        entries = config.get("entries", [])
+        if not isinstance(entries, list):
+            raise ValueError("entries must be a list")
+    except (OSError, ValueError) as exc:
+        print(f"Warning: skipped legacy cleanup. Repair {ANTIGRAVITY_SKILLS_JSON} "
+              f"and retry. Original file preserved ({exc}).", file=sys.stderr)
         return []
-    entries = list(config.get("entries", []))
     preserved: list[Any] = []
     removed_paths: list[str] = []
     for entry in entries:
@@ -2026,17 +2030,38 @@ def rule_preference(client, save=None):
 def refresh_installed(args, skills, parser):
     requested = {n.strip() for n in args.update.split(",")} if args.update is not None else None
     plans = {}
+    warnings = []
     for client, (root, _) in CLIENTS.items():
         if args.agent not in ("all", client):
             continue
         installed = [s for s in skills if is_managed_mount(root / s["name"])]
         chosen = [s for s in installed if requested is None or s["name"] in requested]
         if chosen:
-            plans[client] = (installed, chosen, rule_preference(client))
+            try:
+                preference = rule_preference(client)
+            except (OSError, ValueError) as exc:
+                path = CLIENTS[client][1] / ".agent-skills-install.json"
+                message = (f"Cannot read rule preferences for {client}. Repair or restore {path} "
+                           f"and retry. Original file preserved ({exc}).")
+                if not args.no_rules:
+                    if args.json:
+                        print(json.dumps({"ok": False, "error": message, "refreshed": {},
+                                          "dryRun": args.dry_run}, ensure_ascii=False))
+                    else:
+                        print(message, file=sys.stderr)
+                    return 1
+                warnings.append(message)
+                preference = (False, False)
+            plans[client] = (installed, chosen, preference)
     found = {s["name"] for _, chosen, _ in plans.values() for s in chosen}
     if requested and requested - found:
         parser.error("Unknown or not mounted: " + ", ".join(sorted(requested - found)))
     result = {"dryRun": args.dry_run, "refreshed": {}}
+    if warnings:
+        result["warnings"] = warnings
+        if not args.json:
+            for message in warnings:
+                print(message, file=sys.stderr)
     report_dependencies(result, found, args.json)
     failed = False
     for client, (installed, chosen, (rules, maintainer)) in plans.items():
