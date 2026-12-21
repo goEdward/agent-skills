@@ -577,14 +577,13 @@ def save_sync_cache(path: Path, data: dict[str, Any]) -> None:
 
 def normalize_cached_links(raw_links: list[str]) -> list[str]:
     seen: dict[tuple[str, ...], str] = {}
+    if not isinstance(raw_links, list):
+        raise ValueError("links must be an array")
     for raw in raw_links:
-        url = str(raw or "").strip()
-        if not url:
-            continue
-        try:
-            key = link_identity(url)
-        except ValueError:
-            continue
+        if not isinstance(raw, str):
+            raise ValueError("links must be strings")
+        url = raw.strip()
+        key = link_identity(url)
         cleaned = clean_product_url(url)["clean_url"]
         seen.setdefault(key, cleaned)
     return list(seen.values())
@@ -620,7 +619,7 @@ def cache_diff(
             and isinstance(cached.get("links"), list)
         ):
             try:
-                matches = [link for link in cached["links"] if wanted is None or link_identity(link) in wanted]
+                matches = [link for link in normalize_cached_links(cached["links"]) if wanted is None or link_identity(link) in wanted]
             except (AttributeError, TypeError, ValueError):
                 # An unreadable link makes the whole card unverified.
                 pass
@@ -653,14 +652,21 @@ def cache_update(
     stored_cards = db_entry.setdefault("cards", {})
 
     updated = 0
+    stale = []
     for card in cards:
         page_url = str(card.get("page_url") or card.get("url") or "").strip()
         if not page_url:
             continue
+        try:
+            links = normalize_cached_links(card.get("links"))
+        except ValueError:
+            stored_cards.pop(page_url, None)
+            stale.append(page_url)
+            continue
         stored_cards[page_url] = {
             "title": str(card.get("title") or ""),
             "last_edited": str(card.get("last_edited") or ""),
-            "links": normalize_cached_links(list(card.get("links") or [])),
+            "links": links,
         }
         updated += 1
 
@@ -674,6 +680,7 @@ def cache_update(
     return {
         "database_id": database_id,
         "updated_cards": updated,
+        "stale_pages": stale,
         "pruned_cards": pruned,
         "total_cached_cards": len(stored_cards),
     }

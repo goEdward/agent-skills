@@ -1,3 +1,4 @@
+import json
 import runpy
 import tempfile
 import unittest
@@ -11,6 +12,22 @@ class EntryContract(unittest.TestCase):
     def test_entries(self):
         for skill in SKILLS.glob("*/skill.manifest.json"):
             root = skill.parent
+            data = json.loads(skill.read_text(encoding="utf-8"))
+            self.assertEqual(data["name"], root.name)
+            self.assertEqual(data["entry"], "SKILL.md")
+            self.assertEqual(data.get("agentOverrides", {}), {
+                p.parent.name: p.relative_to(root).as_posix() for p in root.glob("agents/*/SKILL.md")
+            })
+            for client, directory in data.get("agentRules", {}).items():
+                self.assertIn(client, data["agents"])
+                self.assertTrue(list((root / directory).glob("*.md")))
+            if data.get("localSecretsTemplate"):
+                self.assertTrue((root / data["localSecretsTemplate"]).is_file())
+            if data.get("manualInvocationOnly"):
+                self.assertIn("allow_implicit_invocation: false",
+                              (root / "agents/openai.yaml").read_text(encoding="utf-8"))
+            if root.name in {"sync-skills", "skill-auditor"}:
+                self.assertIs(data.get("maintainerOnly"), True)
             for entry in [root / "SKILL.md", *root.glob("agents/*/SKILL.md")]:
                 with self.subTest(entry=entry):
                     text = entry.read_text(encoding="utf-8")

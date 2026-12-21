@@ -34,6 +34,12 @@ Instead, always extract the raw inputs from the user and run `scripts/fba_cleara
   - When only scalar volume (`0.142`) is given without dimensions, it defaults to `standard` unless `--size-tier oversize` is specified.
 - Category supports `--category standard` (general), `--category apparel` (clothing/shoes/bags), and `--category hazmat` (dangerous goods). Both English and Chinese aliases are accepted directly by the script. See `references/fee-schedules-2026.md`.
 
+## Batch checks
+
+- Row values take priority over CLI defaults such as `--fx`, `--month` and `--months`. Report skipped cost rows. Confirm missing or conflicting measurement units before retrying.
+- Use the quantities in each inventory age bucket. If the result is `NEEDS_AGE_CONFIRMATION`, show the batch storage range and ask for a more precise age breakdown before recommending a decision.
+- A USD threshold stays in USD. For other currencies the script uses paired live rates when available or the paired reference rates. A manual settlement rate changes the cost conversion only.
+
 ## Workflow
 
 ### 1. Extract Required Inputs (Do Not Guess Missing Costs or Sizes)

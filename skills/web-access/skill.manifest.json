@@ -15,8 +15,7 @@
   "entry": "SKILL.md",
   "agentOverrides": {
     "antigravity": "agents/antigravity/SKILL.md",
-    "codex": "agents/codex/SKILL.md",
-    "claude": "agents/claude/SKILL.md"
+    "codex": "agents/codex/SKILL.md"
   },
   "agentRules": {
     "antigravity": "agents/antigravity/rules",

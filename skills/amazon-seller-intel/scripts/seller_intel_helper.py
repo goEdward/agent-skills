@@ -313,10 +313,12 @@ def estimate_seller_scale(
         "feedback_used": fb,
         "feedback_rate_range": [rate_low, rate_high],
         "sku_count": sku_count,
-        "est_annual_orders": [est_orders_low, est_orders_high],
-        "est_monthly_orders": [est_monthly_low, est_monthly_high],
+        "est_annual_orders": [est_orders_low, est_orders_high] if basis == "12m" else None,
+        "est_lifetime_orders": [est_orders_low, est_orders_high] if basis == "lifetime_fallback" else None,
+        "est_lifetime_gmv": [est_gmv_low, est_gmv_high] if basis == "lifetime_fallback" and est_gmv_low is not None else None,
+        "est_monthly_orders": [est_monthly_low, est_monthly_high] if basis == "12m" else None,
         "midpoint_price": avg_price,
-        "est_annual_gmv": [est_gmv_low, est_gmv_high] if avg_price is not None else None,
+        "est_annual_gmv": [est_gmv_low, est_gmv_high] if basis == "12m" and est_gmv_low is not None else None,
         "baseline_tier": tier,
     }
 
@@ -372,9 +374,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
-                lo, hi = res["est_annual_orders"]
+                key = "est_lifetime_orders" if res["feedback_basis"] == "lifetime_fallback" else "est_annual_orders"
+                span = "-".join(map(str, res[key])) if res[key] is not None else "unknown"
                 print(
-                    f"{res['site']} | tier={res['baseline_tier']} | est_annual_orders={lo}-{hi}"
+                    f"{res['site']} | tier={res['baseline_tier']} | {key}={span}"
                 )
             return 0
     except ValueError as exc:

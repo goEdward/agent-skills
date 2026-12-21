@@ -604,6 +604,7 @@ def evaluate_clearance(
     threshold_usd_equiv: float = 1.0,
     threshold_ratio: float = 0.70,
     fx_cache: Optional[dict[str, tuple[float, str]]] = None,
+    age_buckets: Optional[list[dict[str, int]]] = None,
 ) -> dict[str, Any]:
     """Run full clearance vs. removal evaluation and return structured results."""
     code = normalize_site(site_code)
@@ -624,6 +625,13 @@ def evaluate_clearance(
     site = SITES[code]
     fx_source = "default"
     fx = site.fx_to_cny
+    if start_month is not None and not 1 <= start_month <= 12:
+        raise ValueError("起始月份应为 1–12")
+    if fx_override is not None and (not math.isfinite(fx_override) or fx_override <= 0):
+        raise ValueError("汇率应为正数")
+    if age_buckets and (not qty or any(b["qty"] <= 0 or b["low"] < 0 or not b["low"] <= b["age"] <= b["high"] for b in age_buckets)
+                        or sum(b["qty"] for b in age_buckets) != qty):
+        raise ValueError("库龄桶数量或日期无效，请核对库存")
     if fx_override and fx_override > 0:
         fx = float(fx_override)
         fx_source = "override"
@@ -638,12 +646,14 @@ def evaluate_clearance(
             if fx_cache is not None:
                 fx_cache[site.currency] = (fx, fx_source)
 
+    usd_source = "default"
     usd_fx = SITES["US"].fx_to_cny
-    if use_live_fx and site.currency != "USD":
+    if fx_source == "live" and site.currency != "USD":
         if fx_cache is not None and "USD" in fx_cache:
-            usd_fx = fx_cache["USD"][0]
+            usd_fx, usd_source = fx_cache["USD"]
         else:
             live_usd = fetch_live_fx_to_cny("USD")
+            usd_source = "live" if live_usd else "default"
             if live_usd:
                 usd_fx = live_usd
             if fx_cache is not None:
@@ -682,6 +692,7 @@ def evaluate_clearance(
     total_base = 0.0
     total_aged = 0.0
 
+    low_storage = high_storage = 0.0
     for i in range(months):
         m_num = ((cur_month - 1 + i) % 12) + 1
         eff_age = age_days + i * 30
@@ -694,6 +705,30 @@ def evaluate_clearance(
             category=category,
             size_tier=size_tier,
         )
+        bucket_fees = []
+        if age_buckets:
+            aged_f = 0.0
+            min_trig = False
+            for bucket in age_buckets:
+
+                def fee_at(days):
+                    return compute_month_fees(
+                        site, vol_site, days + i * 30, m_num, season_override, category, size_tier
+                    )
+
+                _, fee, minimum, _ = fee_at(bucket["age"])
+                units = bucket["qty"]
+                aged_f += fee * units / qty
+                min_trig |= minimum
+                low_storage += (base_f + fee_at(bucket["low"])[1]) * units
+                high_storage += (base_f + fee_at(bucket["high"])[1]) * units
+                bucket_fees.append(
+                    {
+                        **bucket,
+                        "age_days": bucket["age"] + i * 30,
+                        "storage_local": round((base_f + fee) * units, 6),
+                    }
+                )
         total_base += base_f
         total_aged += aged_f
         is_pk = (
@@ -706,8 +741,9 @@ def evaluate_clearance(
                 "calendar_month": m_num,
                 "season": "peak" if is_pk else "offpeak",
                 "season_zh": "旺季" if is_pk else "淡季",
-                "age_days": eff_age,
-                "tier_range": (
+                "age_days": eff_age if not age_buckets else None,
+                "age_buckets": bucket_fees,
+                "tier_range": "按库龄桶数量加权" if age_buckets else (
                     f"{tier.min_days}-{tier.max_days}d"
                     if tier.max_days is not None
                     else f"{tier.min_days}+d"
@@ -723,7 +759,13 @@ def evaluate_clearance(
     remaining_half_local = half_cost_local - total_storage
     remaining_half_rmb = remaining_half_local * fx
     retention_ratio = (remaining_half_local / half_cost_local) if half_cost_local > 0 else 0.0
-    threshold_local = threshold_usd_equiv * (usd_fx / fx)
+    # A single manual CNY quote does not define a cross-currency rate.
+    cross = SITES["US"].fx_to_cny / site.fx_to_cny
+    if site.currency == "USD":
+        cross = 1.0
+    elif fx_source == "live" and usd_source == "live":
+        cross = usd_fx / fx
+    threshold_local = threshold_usd_equiv * cross
 
     disposal_fee = None
     removal_fee = None
@@ -798,6 +840,11 @@ def evaluate_clearance(
             "total_removal_rmb": round(removal_fee * qty * fx, 2) if removal_fee is not None else None,
         }
 
+    if age_buckets:
+        batch_totals["storage_range_local"] = [round(low_storage, 2), round(high_storage, 2)]
+        if not math.isclose(low_storage, high_storage):
+            status = "NEEDS_AGE_CONFIRMATION"
+            verdict = "库龄区间跨收费档，请确认各档实际天数后决策。"
     return {
         "sku": sku,
         "category": category,
@@ -832,6 +879,8 @@ def evaluate_clearance(
         "retention_ratio": round(retention_ratio, 4),
         "retention_pct": round(retention_ratio * 100.0, 2),
         "threshold_local": round(threshold_local, 4),
+        "threshold_fx_source": "USD" if site.currency == "USD" else (
+            "live" if fx_source == usd_source == "live" else "default_pair"),
         "threshold_ratio": threshold_ratio,
         "weight_g": round(weight_g, 2) if weight_g else None,
         "disposal_fee": disposal_fee,
@@ -891,11 +940,13 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             size_tier=str(item.get("size_tier") or "auto").lower(),
             dims=dims,
             fx_cache=fx_cache,
+            age_buckets=item.get("age_buckets"),
         )
         results.append(res)
 
     summary_rmb = {
         "count": len(results),
+        "needs_age_confirmation": sum(r["status"] == "NEEDS_AGE_CONFIRMATION" for r in results),
         "needs_horizon": sum(r["status"] == "NEEDS_HORIZON" for r in results),
         "keep_clearing": sum(1 for r in results if r["status"] == "KEEP_CLEARING"),
         "borderline": sum(1 for r in results if r["status"] == "BORDERLINE"),
@@ -992,8 +1043,8 @@ def _read_table_dicts(path: Path) -> list[dict[str, str]]:
             return []
         headers = [h.strip() for h in raw_rows[0]]
         return [
-            {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
-            for r in raw_rows[1:]
+            {"__line__": str(n), **{headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}}
+            for n, r in enumerate(raw_rows[1:], 2)
             if any(cell.strip() for cell in r)
         ]
 
@@ -1008,14 +1059,17 @@ def _read_table_dicts(path: Path) -> list[dict[str, str]]:
     if text is None:
         raise ValueError(f"无法解码表格文件: {path}")
 
-    sample = "\n".join(text.splitlines()[:5])
-    delimiter = "\t" if ("\t" in sample and sample.count("\t") >= sample.count(",")) else ","
+    sample = text.splitlines()[0] if text else ""
+    delimiter = "\t" if "\t" in sample else ";" if ";" in sample else ","
     reader = csv.DictReader(text.splitlines(), delimiter=delimiter)
-    return [
-        {str(k).strip(): str(v).strip() for k, v in row.items() if k is not None}
-        for row in reader
-        if any(str(v or "").strip() for v in row.values())
-    ]
+    rows = []
+    for row in reader:
+        if None in row:
+            raise ValueError(f"第 {reader.line_num} 行列数过多，请核对分隔符和小数逗号")
+        rows.append(
+            {"__line__": str(reader.line_num), **{k.strip(): (v or "").strip() for k, v in row.items()}}
+        )
+    return rows
 
 
 def _pick_col(row_norm: dict[str, str], candidates: tuple[str, ...]) -> Optional[str]:
@@ -1027,14 +1081,99 @@ def _pick_col(row_norm: dict[str, str], candidates: tuple[str, ...]) -> Optional
     return None
 
 
-def _parse_float_cell(raw: Optional[str]) -> Optional[float]:
-    """Parse numeric string stripping currency symbols and commas."""
-    if raw is None:
+def _parse_float_cell(raw: Optional[str], site: str = "US") -> Optional[float]:
+    if raw is None or raw.strip() in ("", "-", "--", "N/A"):
         return None
-    cleaned = re.sub(r"[¥$€£,\s]", "", raw)
-    if not cleaned or cleaned in ("-", "--", "N/A", "nan"):
-        return None
-    return float(cleaned)
+    text = raw.strip().strip("¥$€£元").strip()
+    if "," in text:
+        if site == "DE" and re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", text):
+            text = text.replace(".", "").replace(",", ".")
+        elif site != "DE" and re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", text):
+            text = text.replace(",", "")
+        else:
+            raise ValueError(f"数字格式不明 {raw!r}，请核对站点和小数点")
+    if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?", text) or not math.isfinite(
+        float(text)
+    ):
+        raise ValueError(f"无效数字 {raw!r}")
+    return float(text)
+
+
+WEIGHTS = {
+    "g": 1,
+    "gram": 1,
+    "grams": 1,
+    "克": 1,
+    "kg": 1000,
+    "kilogram": 1000,
+    "kilograms": 1000,
+    "千克": 1000,
+    "lb": LB_TO_G,
+    "lbs": LB_TO_G,
+    "磅": LB_TO_G,
+    "pound": LB_TO_G,
+    "pounds": LB_TO_G,
+    "oz": LB_TO_G / 16,
+    "ounce": LB_TO_G / 16,
+    "ounces": LB_TO_G / 16,
+    "盎司": LB_TO_G / 16,
+}
+LENGTHS = {
+    "cm": 1,
+    "厘米": 1,
+    "centimeters": 1,
+    "centimetres": 1,
+    "mm": 0.1,
+    "毫米": 0.1,
+    "m": 100,
+    "米": 100,
+    "in": 2.54,
+    "inch": 2.54,
+    "inches": 2.54,
+    "英寸": 2.54,
+}
+VOLUMES = {
+    **{k: (v, 1) for k, v in UNIT_ALIASES.items()},
+    "cm3": ("m3", 1e-6),
+    "立方厘米": ("m3", 1e-6),
+    "mm3": ("m3", 1e-9),
+    "in3": ("ft3", IN3_TO_FT3),
+    "cubic feet": ("ft3", 1),
+    "cubic meters": ("m3", 1),
+}
+
+
+def measurement(text, column, units, number):
+    match = re.fullmatch(r"([+\-\d.,]+(?:e[+-]?\d+)?)\s*(.*)", text.lower().strip())
+    if not match:
+        raise ValueError(f"无法识别 {text!r}")
+    value = number(match[1])
+    inline, column = (u.strip().lower().replace("³", "3").replace("^3", "3") for u in (match[2], column))
+    if (inline or column) not in units or (inline and column and units[inline] != units.get(column)):
+        raise ValueError(f"单位缺失、冲突或未知 {text!r} / {column!r}")
+    if value is None or value <= 0:
+        raise ValueError(f"尺寸、重量或体积须为正数 {text!r}")
+    return value, units[inline or column]
+
+
+def table_buckets(norm, number):
+    result = []
+    typical = {456: 460, 366: 370, 271: 275, 181: 200, 91: 120}
+    for key, raw in norm.items():
+        if not key.startswith("inv_age_") or not raw:
+            continue
+        count = number(raw)
+        if not count:
+            continue
+        m = re.fullmatch(r"inv_age_(\d+)_(?:(?:to_)?(\d+)|plus)_days", key)
+        if not m or not count.is_integer() or count < 0:
+            raise ValueError(f"请确认库龄数量 {key}={raw}")
+        lo = int(m[1])
+        hi = int(m[2]) if m[2] else max(1000, lo)
+        if hi < lo or any(lo <= b["high"] and hi >= b["low"] for b in result):
+            raise ValueError("库龄桶重叠或区间错误，请核对")
+        result.append(dict(low=lo, high=hi, age=min(hi, typical.get(lo, lo)), qty=int(count)))
+    return result
 
 
 def table_to_batch_items(
@@ -1042,141 +1181,196 @@ def table_to_batch_items(
     default_site: str = "US",
     default_age_days: int = 0,
     default_months: Optional[int] = None,
+    skipped: Optional[list[int]] = None,
+    default_unit: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Convert Amazon Seller Central CSV/TSV/XLSX (with cost column) to batch items."""
     raw_rows = _read_table_dicts(path)
     items: list[dict[str, Any]] = []
 
-    for idx, row in enumerate(raw_rows, start=1):
-        norm = {
-            re.sub(r"[\s\-]+", "_", k.strip().lower()): v.strip()
-            for k, v in row.items()
-            if k
-        }
+    for idx, row in enumerate(raw_rows, start=2):
+        norm = {re.sub(r"[\s\-]+", "_", k.strip().lower()): v.strip() for k, v in row.items() if k}
 
-        cost_val = _parse_float_cell(
-            _pick_col(
-                norm,
-                (
-                    "cost_rmb",
-                    "cost",
-                    "成本",
-                    "总成本",
-                    "商品总成本",
-                    "采购成本",
-                    "头程+采购",
-                    "cost(rmb)",
-                    "成本(rmb)",
-                    "成本(元)",
-                ),
+        idx = int(row.get("__line__", idx))
+        try:
+            site_raw = _pick_col(
+                norm, ("site", "site_code", "country", "country_code", "marketplace", "站点", "国家")
             )
-        )
-        if cost_val is None or cost_val <= 0:
-            continue
+            site_code = normalize_site(site_raw) if site_raw else normalize_site(default_site)
 
-        site_raw = _pick_col(norm, ("site", "site_code", "country", "country_code", "marketplace", "站点", "国家"))
-        site_code = normalize_site(site_raw) if site_raw else normalize_site(default_site)
+            def number(raw):
+                return _parse_float_cell(raw, site_code)
 
-        sku = _pick_col(norm, ("sku", "seller_sku", "merchant_sku", "asin", "fnsku", "product_name", "品名")) or f"ROW-{idx}"
+            cost_val = number(
+                _pick_col(
+                    norm,
+                    (
+                        "cost_rmb",
+                        "cost",
+                        "成本",
+                        "总成本",
+                        "商品总成本",
+                        "采购成本",
+                        "头程+采购",
+                        "cost(rmb)",
+                        "成本(rmb)",
+                        "成本(元)",
+                    ),
+                )
+            )
+            if cost_val is None or cost_val <= 0:
+                if skipped is not None:
+                    skipped.append(idx)
+                continue
 
-        l_side = _parse_float_cell(_pick_col(norm, ("longest_side", "length", "长")))
-        m_side = _parse_float_cell(_pick_col(norm, ("median_side", "width", "宽")))
-        s_side = _parse_float_cell(_pick_col(norm, ("shortest_side", "height", "高")))
-        dim_unit = (_pick_col(norm, ("measurement_units", "dimension_unit", "unit_of_dimension", "尺寸单位")) or "").lower()
-        vol_unit_col = (_pick_col(norm, ("volume_units", "volume_unit", "unit", "体积单位")) or "").lower()
+            sku = (
+                _pick_col(
+                    norm, ("sku", "seller_sku", "merchant_sku", "asin", "fnsku", "product_name", "品名")
+                )
+                or f"ROW-{idx}"
+            )
 
-        vol_field: Any = None
-        unit_field: Optional[str] = None
-        if l_side and m_side and s_side:
-            is_in = "in" in dim_unit or (dim_unit == "" and site_code in ("US", "UK") and "cm" not in dim_unit)
-            vol_field = f"{l_side}x{m_side}x{s_side}{'in' if is_in else ''}"
-        else:
-            vol_raw = _pick_col(norm, ("vol", "volume", "item_volume", "体积", "尺寸", "长宽高"))
-            if vol_raw is None:
-                raise ValueError(f"第 {idx} 行 ({sku}) 缺少体积或长宽高列")
-            vol_field = vol_raw
-            if "ft" in vol_unit_col or "立方英尺" in vol_unit_col or "feet" in vol_unit_col:
-                unit_field = "ft3"
-            elif "m" in vol_unit_col or "立方米" in vol_unit_col or "meter" in vol_unit_col:
+            sides = [
+                _pick_col(norm, keys)
+                for keys in (
+                    ("longest_side", "length", "长"),
+                    ("median_side", "width", "宽"),
+                    ("shortest_side", "height", "高"),
+                )
+            ]
+            dim = _pick_col(norm, ("measurement_units", "dimension_unit", "unit_of_dimension", "尺寸单位"))
+            unit = _pick_col(norm, ("volume_units", "volume_unit", "unit", "体积单位"))
+            raw = _pick_col(norm, ("vol", "volume", "item_volume", "体积", "尺寸", "长宽高"))
+            if not any(sides) and raw and re.search(r"[x×*]", raw.lower()):
+                sides = re.split(r"[x×*]", raw.lower())
+                suffix = re.search(r"([a-z一-龥]+)$", sides[-1])
+                dim = dim or unit or (suffix[1] if suffix else "cm")
+            if any(sides):
+                if len(sides) != 3 or not all(sides):
+                    raise ValueError("请提供完整长宽高")
+                lengths = [measurement(v, dim or unit or "", LENGTHS, number) for v in sides]
+                vol_field = "x".join(str(n * factor) for n, factor in lengths) + "cm"
                 unit_field = "m3"
+            elif raw:
+                inline = re.search(r"[^0-9.,+\-eE]", raw.strip())
+                fallback = "" if inline else (default_unit or SITES[site_code].vol_unit)
+                val, (unit_field, factor) = measurement(raw, unit or fallback, VOLUMES, number)
+                vol_field = val * factor
+            else:
+                raise ValueError("缺少体积或长宽高列")
 
-        age_val = _parse_float_cell(_pick_col(norm, ("age_days", "age", "库龄", "库龄天数")))
-        if age_val is None:
-            # Infer from Amazon FBA Inventory age-bucket columns if present
-            bucket_map = (
-                ("inv_age_456_plus_days", 460),
-                ("inv_age_366_to_455_days", 370),
-                ("inv_age_271_to_365_days", 275),
-                ("inv_age_181_to_270_days", 200),
-                ("inv_age_91_to_180_days", 120),
+            age_val = number(_pick_col(norm, ("age_days", "age", "库龄", "库龄天数")))
+            buckets = table_buckets(norm, number)
+            if age_val is not None and (age_val < 0 or int(age_val) != age_val):
+                raise ValueError("库龄应为非负整数")
+            if buckets:
+                if age_val is not None:
+                    if len(buckets) != 1 or not buckets[0]["low"] <= age_val <= buckets[0]["high"]:
+                        raise ValueError("明确库龄与库龄桶冲突，请核对")
+                    buckets[0].update(low=age_val, high=age_val, age=age_val)
+                age_val = buckets[0]["age"]
+
+            w_g = None
+            w_unit = _pick_col(norm, ("weight_unit", "weight_units", "重量单位"))
+            for default, names in (
+                ("g", ("weight_g", "克重", "重量(g)", "重量g")),
+                ("lb", ("weight_lb", "重量(lb)")),
+                ("oz", ("weight_oz", "重量(oz)")),
+                ("kg", ("weight_kg", "重量(kg)")),
+                ("", ("weight", "item_weight", "重量")),
+            ):
+                raw = _pick_col(norm, names)
+                if raw:
+                    if default and w_unit and WEIGHTS.get(w_unit.lower()) != WEIGHTS[default]:
+                        raise ValueError("重量列单位冲突")
+                    n, factor = measurement(raw, default or w_unit or "", WEIGHTS, number)
+                    if w_g is not None and not math.isclose(w_g, n * factor, rel_tol=0.001):
+                        raise ValueError("重量列数值冲突")
+                    w_g = n * factor
+
+            qty_val = number(
+                _pick_col(
+                    norm,
+                    (
+                        "qty",
+                        "quantity",
+                        "available",
+                        "afn_fulfillable_quantity",
+                        "average_quantity_on_hand",
+                        "库存",
+                        "数量",
+                    ),
+                )
             )
-            for b_col, b_days in bucket_map:
-                b_qty = _parse_float_cell(norm.get(b_col))
-                if b_qty and b_qty > 0:
-                    age_val = float(b_days)
-                    break
+            daily_val = number(_pick_col(norm, ("daily_sales", "日销", "日均销量")))
+            if daily_val is None:
+                t30 = number(_pick_col(norm, ("units_shipped_t30", "30天销量")))
+                if t30 is not None:
+                    daily_val = t30 / 30.0
+            months_val = number(_pick_col(norm, ("months", "预计月数", "清库月数")))
 
-        w_g = _parse_float_cell(_pick_col(norm, ("weight_g", "克重", "重量(g)", "重量g")))
-        w_lb = _parse_float_cell(_pick_col(norm, ("weight_lb", "重量(lb)")))
-        if w_g is None and w_lb is None:
-            w_raw = _parse_float_cell(_pick_col(norm, ("weight", "item_weight", "重量")))
-            w_unit = (_pick_col(norm, ("weight_unit", "重量单位")) or "").lower()
-            if w_raw is not None:
-                if "lb" in w_unit or "pound" in w_unit:
-                    w_lb = w_raw
-                elif "kg" in w_unit:
-                    w_g = w_raw * 1000.0
-                else:
-                    w_g = w_raw
+            cat_raw = _pick_col(norm, ("category", "品类", "dangerous_goods_storage_type"))
+            if cat_raw and "non" in cat_raw.lower():
+                cat_raw = "standard"
+            size_raw = _pick_col(norm, ("size_tier", "product_size_tier", "尺寸分段"))
+            net_pay = _payout(
+                (number(norm.get(key)) for key in ("expected_net_payout", "net_payout", "预期净回款")), idx
+            )
 
-        qty_val = _parse_float_cell(
-            _pick_col(norm, ("qty", "quantity", "available", "afn_fulfillable_quantity", "average_quantity_on_hand", "库存", "数量"))
-        )
-        daily_val = _parse_float_cell(_pick_col(norm, ("daily_sales", "日销", "日均销量")))
-        if daily_val is None:
-            t30 = _parse_float_cell(_pick_col(norm, ("units_shipped_t30", "30天销量")))
-            if t30 is not None:
-                daily_val = t30 / 30.0
-        months_val = _parse_float_cell(_pick_col(norm, ("months", "预计月数", "清库月数")))
-
-        cat_raw = _pick_col(norm, ("category", "品类", "dangerous_goods_storage_type"))
-        if cat_raw and "non" in cat_raw.lower():
-            cat_raw = "standard"
-        size_raw = _pick_col(norm, ("size_tier", "product_size_tier", "尺寸分段"))
-        net_pay = _payout((_parse_float_cell(norm.get(key)) for key in
-                           ("expected_net_payout", "net_payout", "预期净回款")), idx)
-
-        item: dict[str, Any] = {
-            "sku": sku,
-            "site": site_code,
-            "cost_rmb": cost_val,
-            "vol": vol_field,
-            "age_days": int(age_val) if age_val is not None else default_age_days,
-        }
-        if unit_field:
-            item["unit"] = unit_field
-        if months_val is not None:
-            item["months"] = int(months_val)
-        elif default_months is not None:
-            item["months"] = default_months
-        if w_g is not None:
-            item["weight_g"] = w_g
-        if w_lb is not None:
-            item["weight_lb"] = w_lb
-        if qty_val is not None and qty_val > 0:
-            item["qty"] = int(qty_val)
-        if daily_val is not None:
-            item["daily_sales"] = daily_val
-        if cat_raw:
-            item["category"] = cat_raw
-        if size_raw:
-            item["size_tier"] = size_raw
-        if net_pay is not None:
-            item["expected_net_payout"] = net_pay
-        items.append(item)
+            item: dict[str, Any] = {
+                "sku": sku,
+                "site": site_code,
+                "cost_rmb": cost_val,
+                "vol": vol_field,
+                "age_days": int(age_val) if age_val is not None else default_age_days,
+            }
+            if unit_field:
+                item["unit"] = unit_field
+            if months_val is not None:
+                if int(months_val) != months_val or months_val < 1:
+                    raise ValueError("预计月数应为正整数")
+                item["months"] = int(months_val)
+            elif default_months is not None:
+                item["months"] = default_months
+            if w_g is not None:
+                item["weight_g"] = w_g
+            for field, raw in (
+                ("fx", _pick_col(norm, ("fx", "汇率"))),
+                ("start_month", _pick_col(norm, ("start_month", "month", "起始月份"))),
+            ):
+                if raw:
+                    value = number(raw)
+                    if value is None or value <= 0 or (field == "start_month" and value not in range(1, 13)):
+                        raise ValueError(f"{field} 数值错误")
+                    item[field] = value
+            if buckets:
+                count = sum(b["qty"] for b in buckets)
+                if qty_val is not None and count != qty_val:
+                    raise ValueError(f"库龄桶合计 {count} 与库存 {qty_val:g} 不符，请核对")
+                qty_val = count
+                item["age_buckets"] = buckets
+            if qty_val is not None and (qty_val < 0 or int(qty_val) != qty_val):
+                raise ValueError("库存必须为整数")
+            if qty_val is not None and qty_val > 0:
+                item["qty"] = int(qty_val)
+            if daily_val is not None:
+                item["daily_sales"] = daily_val
+            if season := _pick_col(norm, ("season", "季节")):
+                if season not in ("peak", "offpeak"):
+                    raise ValueError("季节应为 peak 或 offpeak")
+                item["season"] = season
+            if cat_raw:
+                item["category"] = cat_raw
+            if size_raw:
+                item["size_tier"] = size_raw
+            if net_pay is not None:
+                item["expected_net_payout"] = net_pay
+            items.append(item)
+        except ValueError as exc:
+            raise ValueError(f"第 {idx} 行：{exc}") from exc
 
     if not items:
-        raise ValueError("表格中未找到包含有效 RMB 成本(cost/成本) 的数据行")
+        raise ValueError(f"表格中未找到有效 RMB 成本，跳过 {len(raw_rows)} 行")
     return items
 
 
@@ -1234,9 +1428,11 @@ def print_report(res: dict[str, Any]) -> None:
     print("-" * 64)
 
     print(
-        f"📅 首月费用 ({m1['calendar_month']}月·{m1['season_zh']} | 库龄 {m1['age_days']} 天, 档位 {m1['tier_range']}):"
+        f"📅 首月费用 ({m1['calendar_month']}月·{m1['season_zh']} | 库龄 {m1['age_days'] if not m1['age_buckets'] else '分桶估算'}, 档位 {m1['tier_range']}):"
     )
     print(f"   • 基础仓储费: {s}{m1['base_fee']:.4f} /件/月 (¥{m1['base_fee']*fx:.2f})")
+    if m1["age_buckets"]:
+        print("   库龄分桶估算，整批全期仓储范围", res["batch_totals"]["storage_range_local"], res["currency"])
     aged_note = " [触发按件最低收费!]" if m1["min_unit_triggered"] else ""
     print(
         f"   • 超龄附加费: {s}{m1['aged_fee']:.4f} /件/月 (¥{m1['aged_fee']*fx:.2f}){aged_note}"
@@ -1252,7 +1448,7 @@ def print_report(res: dict[str, Any]) -> None:
             flag = " [最低按件]" if row["min_unit_triggered"] else ""
             print(
                 f"   第{row['month_index']}月 ({row['calendar_month']}月/{row['season_zh']}, "
-                f"{row['age_days']}天): 基础 {s}{row['base_fee']:.4f} + 超龄 {s}{row['aged_fee']:.4f}{flag}"
+                f"{row['age_days'] if not row['age_buckets'] else '分桶估算'}): 基础 {s}{row['base_fee']:.4f} + 超龄 {s}{row['aged_fee']:.4f}{flag}"
                 f" = {s}{row['month_total']:.4f}"
             )
         print(
@@ -1324,7 +1520,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cost", type=float, help="单件总成本 (采购+头程, RMB)")
     p.add_argument("--vol", type=str, help="单件体积或长x宽x高, 如 0.001, 20x15x5, 10x8x2in")
     p.add_argument("--unit", type=str, help="体积单位 (m3/立方米, ft3/立方英尺; 默认跟随站点)")
-    p.add_argument("--age", type=int, default=0, help="当前库龄天数 (默认 0)")
+    p.add_argument("--age", type=int, help="当前库龄天数 (默认 0)")
     p.add_argument("--months", type=int, help="预计清库月数 (不传且有qty+daily-sales时自动估算)")
     p.add_argument("--month", type=int, choices=range(1, 13), help="起始月份 1-12 (默认当前月)")
     p.add_argument("--season", choices=["peak", "offpeak"], help="强制指定旺季/淡季")
@@ -1368,23 +1564,56 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.table_file or args.batch_file or args.batch_stdin:
+        skipped = []
+        if sum(map(bool, (args.table_file, args.batch_file, args.batch_stdin))) != 1:
+            parser.error("只能选择一个批量入口")
+        if any(
+            v is not None
+            for v in (
+                args.cost,
+                args.vol,
+                args.weight_g,
+                args.weight_lb,
+                args.qty,
+                args.daily_sales,
+                args.net_payout,
+                args.sku,
+            )
+        ):
+            parser.error("批量模式请逐行提供成本、体积、重量、数量、销量、净回款和 SKU")
         if args.table_file:
             items = table_to_batch_items(
                 Path(args.table_file),
-                default_site=args.default_site,
-                default_age_days=args.default_age,
-                default_months=args.default_months,
+                default_site=args.site or args.default_site,
+                default_age_days=args.age if args.age is not None else args.default_age,
+                default_months=args.months if args.months is not None else args.default_months,
+                skipped=skipped,
+                default_unit=args.unit,
             )
         else:
             raw_text = (
-                Path(args.batch_file).read_text(encoding="utf-8")
-                if args.batch_file
-                else sys.stdin.read()
+                Path(args.batch_file).read_text(encoding="utf-8") if args.batch_file else sys.stdin.read()
             )
             items = json.loads(raw_text)
         if not isinstance(items, list) or not items:
             parser.error("批量输入必须是非空数据列表")
+        for row in items:
+            if not row.get("site") and not row.get("site_code"):
+                row["site"] = args.site or args.default_site
+            for k, v in dict(
+                fx=args.fx,
+                start_month=args.month,
+                season=args.season,
+                unit=args.unit,
+                age_days=args.age if args.age is not None else args.default_age,
+                category=args.category,
+                size_tier=args.size_tier,
+                months=args.months if args.months is not None else args.default_months,
+            ).items():
+                if row.get(k) is None and v is not None:
+                    row[k] = v
         batch_res = evaluate_batch(items, use_live_fx=args.live_fx)
+        batch_res["summary"].update(skipped_cost_count=len(skipped), skipped_cost_rows=skipped)
         if args.out_csv:
             export_batch_csv(batch_res, Path(args.out_csv))
         if args.json:
@@ -1410,7 +1639,7 @@ def main() -> int:
         cost_rmb=args.cost,
         volume_val=vol_val,
         volume_unit=parsed_unit,
-        age_days=args.age,
+        age_days=args.age or 0,
         months=args.months,
         start_month=args.month,
         season_override=args.season,
@@ -1433,4 +1662,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except ValueError as exc:
+        sys.exit(str(exc))

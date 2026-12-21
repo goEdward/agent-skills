@@ -13,11 +13,6 @@
     "linux"
   ],
   "entry": "SKILL.md",
-  "agentOverrides": {
-    "antigravity": "agents/antigravity/SKILL.md",
-    "codex": "agents/codex/SKILL.md",
-    "claude": "agents/claude/SKILL.md"
-  },
   "localSecretsTemplate": "templates/products.example.json",
   "localSecretsTarget": "~/.config/agent-secrets/amazon-ads-optimizer/products.json",
   "repository": "https://github.com/goEdward/agent-skills",

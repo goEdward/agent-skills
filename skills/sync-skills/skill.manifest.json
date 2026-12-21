@@ -16,5 +16,6 @@
   "localSecretsTemplate": "templates/config.example.env",
   "localSecretsTarget": "~/.config/agent-secrets/sync-skills.env",
   "repository": "https://github.com/goEdward/agent-skills",
-  "sourcePath": "skills/sync-skills"
+  "sourcePath": "skills/sync-skills",
+  "maintainerOnly": true
 }

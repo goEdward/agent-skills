@@ -245,6 +245,12 @@ class TestBookmarksTool(unittest.TestCase):
         cards["0"]["links"].append(None)
         self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows, [{"url": us}])["stale_count"], 2)
 
+        self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows)["stale_count"], 2)
+        for bad in (us, [None], ["not-a-url"]):
+            result = bookmarks_tool.cache_update(cache, "demo", [{**rows[0], "links": bad}])
+            self.assertEqual(result["stale_pages"], ["0"])
+            self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows)["stale_count"], 2)
+
     def test_filtered_cache_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "example.json"
@@ -303,7 +309,6 @@ class TestBookmarksTool(unittest.TestCase):
                         "links": [
                             "https://www.amazon.com/Item/dp/B0EXAMPLE1/ref=sr_1_1?th=1",
                             "https://amazon.com/dp/B0EXAMPLE1?psc=1",
-                            "not-a-url",
                         ],
                     },
                     {
