@@ -96,3 +96,32 @@ class NotificationTests(unittest.TestCase):
                     self.assertTrue(CI.notify(SHA, label))
                     self.assertEqual(run.call_args.args[0][0], tool)
                     self.assertEqual(run.call_args.kwargs["env"]["SYNC_CI_LEVEL"], level)
+
+
+class CrossProjectTests(unittest.TestCase):
+    def test_detached_result_survives_checkout_and_requires_both_checks(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(Path, "home", return_value=Path(home)):
+            run = {"databaseId": 101, "attempt": 1, "headSha": SHA, "headBranch": "main",
+                   "status": "completed", "conclusion": "failure"}
+            with (tempfile.TemporaryDirectory() as checkout,
+                  mock.patch.object(CI, "query", return_value=run),
+                  mock.patch.object(CI, "retry_runner_failure", return_value=None),
+                  mock.patch.object(CI, "notify", return_value=False)):
+                CI.monitor("gh", SLUG, SHA, Path(checkout) / "state.json", "main")
+            self.assertEqual(CI.inbox("pending")[0]["result"], "failure")
+            run.update(databaseId=102, conclusion="success", verifiedChecks=["Verify on macos-latest"])
+            CI.remember(SLUG, "main", SHA, run)
+            self.assertEqual(CI.inbox("pending")[0]["result"], "checks_unverified")
+            run.update(databaseId=103, verifiedChecks=["Verify on macos-latest", "Verify on windows-latest"])
+            CI.remember(SLUG, "dev", SHA, run)
+            CI.remember(SLUG, "main", "b"*40, run)
+            self.assertEqual(len(CI.inbox("pending")), 1)
+            CI.remember(SLUG, "main", SHA, run)
+            self.assertEqual(CI.inbox("pending"), [])
+
+    def test_wrong_branch_rejected_before_job_query(self):
+        payload = [{"headSha": SHA, "headBranch": "other", "status": "completed", "conclusion": "success"}]
+        with mock.patch.object(CI.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(payload))) as run:
+            with self.assertRaises(ValueError):
+                CI.query("gh", SLUG, SHA, "main")
+            run.assert_called_once()

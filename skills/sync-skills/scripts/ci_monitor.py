@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -47,17 +48,44 @@ $icon.Dispose()
         return False
 
 
-def query(gh: str, slug: str, sha: str) -> dict:
+def inbox(action: str, *args):
+    """Optional local integration. Never treat a storage error as a failed push."""
+    script = Path(__file__).resolve().parents[2] / "github-ci-notify" / "scripts" / "ci_inbox.py"
+    try:
+        if script.is_file():
+            return runpy.run_path(str(script))[action](*args)
+    except Exception:
+        print("Local CI reminders unavailable. Push unaffected.", file=sys.stderr)
+    return None
+
+
+def remember(slug, branch, sha, state):
+    if not branch or state.get("headSha") != sha or state.get("headBranch") != branch:
+        return
+    if state["status"] == "checks_unverified":
+        result = "checks_unverified"
+    elif state["status"] == "completed":
+        result = state.get("conclusion")
+        required = {"Verify on macos-latest", "Verify on windows-latest"}
+        if result == "success" and not required.issubset(state.get("verifiedChecks", [])):
+            result = "checks_unverified"
+    else:
+        return
+    inbox("record", slug, branch, sha, "ci.yml", state.get("databaseId"), state.get("attempt"), result)
+
+
+def query(gh: str, slug: str, sha: str, branch=None) -> dict:
     response = subprocess.run(
         [gh, "run", "list", "--repo", slug, "--commit", sha, "--event", "push",
-         "--workflow", "ci.yml", "--limit", "1", "--json", "status,conclusion,url,headSha,databaseId,attempt"],
+         "--workflow", "ci.yml", *(["--branch", branch] if branch else []),
+         "--limit", "1", "--json", "status,conclusion,url,headSha,headBranch,databaseId,attempt"],
         check=True, capture_output=True, timeout=25,
     )
     runs = json.loads(response.stdout)
     if not runs:
         return {"status": "waiting_for_run"}
     run = runs[0]
-    if run["headSha"] != sha:
+    if run["headSha"] != sha or (branch and run.get("headBranch") != branch):
         raise ValueError("Unexpected commit")
     if run.get("status") == "completed" and run.get("conclusion") == "success":
         jobs = github_json(gh, f"repos/{slug}/actions/runs/{run['databaseId']}/jobs")["jobs"]
@@ -117,7 +145,7 @@ def save(path: Path, state: dict) -> None:
     os.replace(temp, path)
 
 
-def monitor(gh: str, slug: str, sha: str, path: Path) -> None:
+def monitor(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
     if not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Invalid SHA")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
@@ -137,10 +165,10 @@ def monitor(gh: str, slug: str, sha: str, path: Path) -> None:
             if exc.errno in (errno.EACCES, errno.EAGAIN):
                 return
             raise
-        observe(gh, slug, sha, path)
+        observe(gh, slug, sha, path, branch)
 
 
-def observe(gh: str, slug: str, sha: str, path: Path) -> None:
+def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
     deadline = time.monotonic() + MAX_WAIT
     errors = 0
     state = {"headSha": sha, "repository": slug, "status": "waiting_for_run"}
@@ -149,7 +177,7 @@ def observe(gh: str, slug: str, sha: str, path: Path) -> None:
     interval = 0
     while time.monotonic() < deadline:
         try:
-            current = query(gh, slug, sha)
+            current = query(gh, slug, sha, branch)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             errors += 1
             if errors >= 4:
@@ -202,9 +230,10 @@ def observe(gh: str, slug: str, sha: str, path: Path) -> None:
     else:
         label = labels.get(state["status"], "CI status unavailable")
     save(path, state)
+    remember(slug, branch, sha, state)
     state["notificationSubmitted"] = notify(sha, label)
     save(path, state)
 
 
 if __name__ == "__main__":
-    monitor(sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]))
+    monitor(sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]), *sys.argv[5:])
