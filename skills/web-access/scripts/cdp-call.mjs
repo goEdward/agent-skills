@@ -114,6 +114,9 @@ async function main() {
     throw new Error(`${command} 缺少请求内容`);
   }
 
+  const envTimeout = Number(process.env.CDP_CALL_TIMEOUT_MS);
+  const defaultTimeoutMs = ['connect', 'new', 'navigate'].includes(command) ? 55000 : 35000;
+  const timeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : defaultTimeoutMs;
   const response = await fetch(`http://127.0.0.1:${PORT}${spec.path}`, {
     method: spec.method,
     headers: {
@@ -121,7 +124,7 @@ async function main() {
       ...(body !== undefined ? { 'Content-Type': contentType } : {}),
     },
     body,
-    signal: AbortSignal.timeout(35000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!response.ok) {

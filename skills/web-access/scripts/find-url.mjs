@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { knownBrowserDataDirs } from './browser-discovery.mjs';
 import { copySqliteSnapshot, removeSqliteSnapshot } from './sqlite-snapshot.mjs';
 import { redactUrl } from './url-safety.mjs';
 
@@ -66,6 +67,17 @@ function parseSince(s) {
     const ms = { d: 86400000, h: 3600000, m: 60000 }[m[2]];
     return new Date(Date.now() - n * ms);
   }
+  const dateOnly = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const mo = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const local = new Date(y, mo - 1, day);
+    if (local.getFullYear() === y && local.getMonth() === mo - 1 && local.getDate() === day) {
+      return local;
+    }
+    die(`无效 --since 值: ${s}（用 1d / 7h / 30m / YYYY-MM-DD）`);
+  }
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) die(`无效 --since 值: ${s}（用 1d / 7h / 30m / YYYY-MM-DD）`);
   return d;
@@ -80,36 +92,6 @@ function printUsage() {
     doc.push(line.replace(/^\/\/ ?/, ''));
   }
   console.error(doc.join('\n'));
-}
-
-// --- 浏览器用户数据目录（跨平台 + 多浏览器） -----------------------------
-// 加新浏览器：只改这里
-function knownBrowserDataDirs() {
-  const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || '';
-  switch (os.platform()) {
-    case 'darwin':
-      return [
-        { id: 'chrome',        label: 'Chrome',        dir: path.join(home, 'Library/Application Support/Google/Chrome') },
-        { id: 'chrome-canary', label: 'Chrome Canary', dir: path.join(home, 'Library/Application Support/Google/Chrome Canary') },
-        { id: 'chromium',      label: 'Chromium',      dir: path.join(home, 'Library/Application Support/Chromium') },
-        { id: 'edge',          label: 'Edge',          dir: path.join(home, 'Library/Application Support/Microsoft Edge') },
-      ];
-    case 'linux':
-      return [
-        { id: 'chrome',   label: 'Chrome',   dir: path.join(home, '.config/google-chrome') },
-        { id: 'chromium', label: 'Chromium', dir: path.join(home, '.config/chromium') },
-        { id: 'edge',     label: 'Edge',     dir: path.join(home, '.config/microsoft-edge') },
-      ];
-    case 'win32':
-      return [
-        { id: 'chrome',   label: 'Chrome',   dir: path.join(localAppData, 'Google/Chrome/User Data') },
-        { id: 'chromium', label: 'Chromium', dir: path.join(localAppData, 'Chromium/User Data') },
-        { id: 'edge',     label: 'Edge',     dir: path.join(localAppData, 'Microsoft/Edge/User Data') },
-      ];
-    default:
-      return [];
-  }
 }
 
 // --- Profile 枚举 -------------------------------------------------------

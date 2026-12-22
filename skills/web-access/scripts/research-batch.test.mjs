@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatResearchBatchText, runResearchBatch } from './research-batch.mjs';
+import { allocateBudgets, formatResearchBatchText, runResearchBatch } from './research-batch.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'research-batch.mjs');
 
@@ -102,9 +104,57 @@ test('formatResearchBatchText redistributes unused channel budget and forwards s
     { hn: ['muse'], urls: ['https://short.example.org/'] },
     { useCache: false, since: '2026-09-01', sort: 'date', comments: 2, previewChars: 800 },
   );
-  assert.ok(seenUrls.some((u) => u.includes('search_by_date') && u.includes('numericFilters=created_at_i%3E')));
+  assert.ok(seenUrls.some((u) => u.includes('search_by_date') && u.includes('numericFilters=created_at_i%3E%3D')));
   const text = formatResearchBatchText(result, 2400);
   // Because short.example.org uses <150 chars, HN gets the remaining budget instead of being capped at ~1000 chars
   assert.match(text, /Second detailed comment/);
   assert.doesNotMatch(text, /truncated by --max-chars/);
+});
+
+test('research-batch validates numeric flags, respects small maxChars budgets, and fails closed on missing/browser_only policy', async (t) => {
+  const help = execFileSync(process.execPath, [SCRIPT, '--help'], { encoding: 'utf8', stdio: 'pipe' });
+  for (const flag of ['--wearesellers-mode', '--wearesellers-must', '--page-max-chars', '--outline', '--tables', '--match', '--refresh', '--cache-dir']) {
+    assert.ok(help.includes(flag), `missing ${flag} in --help`);
+  }
+
+  for (const badArgs of [
+    ['--hn', 'test', '--max-chars', 'abc'],
+    ['--hn', 'test', '--max-chars', '0'],
+    ['--hn', 'test', '--limit=-1'],
+    ['--hn', 'test', '--limit', '0'],
+    ['--hn', 'test', '--concurrency', '0'],
+    ['--hn', 'test', '--replies', '0'],
+    ['--hn', 'test', '--comments', 'NaN'],
+    ['--hn', 'test', '--page-max-chars', '0'],
+  ]) {
+    assert.throws(
+      () => execFileSync(process.execPath, [SCRIPT, ...badArgs], { encoding: 'utf8', stdio: 'pipe' }),
+      (err) => err.status === 1 && /Invalid --/.test(err.stderr),
+      badArgs.join(' '),
+    );
+  }
+
+  // allocateBudgets respects small total budget instead of overshooting via a 600-char floor
+  const smallAlloc = allocateBudgets({ v2ex: 2000, hn: 2000, pages: 2000 }, 600);
+  const sum = Object.values(smallAlloc).reduce((a, b) => a + b, 0);
+  assert.equal(sum, 600);
+
+  // Fail closed on missing or browser_only policy
+  const missingRes = await runResearchBatch(
+    { wearesellers: ['精铺'] },
+    { wearesellersPolicyPath: path.join(os.tmpdir(), 'nonexistent-wearesellers-policy-' + Date.now() + '.md') },
+  );
+  assert.equal(missingRes.coverage.channelErrors, 1);
+  assert.match(missingRes.errors.wearesellers, /Unable to read wearesellers site policy/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rb-policy-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const browserOnlyPolicy = path.join(tmpDir, 'wearesellers.com.md');
+  fs.writeFileSync(browserOnlyPolicy, '---\nbrowser_only: true\n---\n');
+  const blockedRes = await runResearchBatch(
+    { wearesellers: ['精铺'] },
+    { wearesellersPolicyPath: browserOnlyPolicy },
+  );
+  assert.equal(blockedRes.coverage.channelErrors, 1);
+  assert.match(blockedRes.errors.wearesellers, /Browser only/);
 });

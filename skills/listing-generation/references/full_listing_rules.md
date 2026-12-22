@@ -24,8 +24,7 @@ when their buyer question is complete.
 Generate exactly five Bullets with natural lead phrases. No Bullet may end with
 punctuation; use semicolons between clauses.
 
-Keep every Bullet between 10 and 255 characters. Start with a capitalized lead
-and normally use `Lead: description`. Spell out standalone numbers 1-9 except
+Keep every Bullet between 10 and 255 characters. Start with a capitalized opening and use a short `Lead: description` only when the lead adds buyer context without repeating the clause. Spell out standalone numbers 1-9 except
 in names, models, and measurements; keep a space between a measurement number
 and unit when marketplace-native grammar permits it. Treat these style items
 as WARN-level review signals while keeping hard limits and prohibited content

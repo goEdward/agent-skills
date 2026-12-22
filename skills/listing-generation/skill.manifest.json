@@ -13,6 +13,7 @@
     "linux"
   ],
   "entry": "SKILL.md",
+  "manualInvocationOnly": true,
   "repository": "https://github.com/goEdward/agent-skills",
   "sourcePath": "skills/listing-generation"
 }

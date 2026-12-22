@@ -19,29 +19,39 @@ for (const [name, file] of sitePatternFiles(undefined, mountedRoot)) {
   const domain = name.replace(/\.md$/, '');
   const raw = fs.readFileSync(file, 'utf8');
 
-  // 提取 aliases
-  const aliasesLine = raw.split(/\r?\n/).find((l) => l.startsWith('aliases:')) || '';
+  // 仅从 YAML frontmatter 提取 aliases 与日期，避免误匹配正文中的示例文本
+  const frontMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const frontmatter = frontMatch ? frontMatch[1] : '';
+  const body = frontMatch ? raw.slice(frontMatch[0].length) : raw;
+
+  const aliasesLine = frontmatter
+    .split(/\r?\n/)
+    .find((l) => /^aliases\s*:/i.test(l.trim())) || '';
   const aliases = aliasesLine
-    .replace(/^aliases:\s*/, '')
+    .replace(/^\s*aliases\s*:\s*/i, '')
     .replace(/^\[/, '').replace(/\]$/, '')
     .split(',')
     .map((v) => v.trim().replace(/^["']|["']$/g, ''))
     .filter(Boolean);
 
-  // 构建匹配模式
+  // 构建边界感知匹配模式：域名型别名走子域边界，英文词别名走词边界，避免 notv2ex.com / myxhslink.com 误命中
   const escaped = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = [`(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\\.)*${escaped(domain)}(?=$|[^a-z0-9.-])`, ...aliases.map(escaped)].join('|');
+  const aliasPattern = (alias) => {
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(alias)) {
+      return `(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\\.)*${escaped(alias)}(?=$|[^a-z0-9.-])`;
+    }
+    const lead = /^[a-z0-9]/i.test(alias) ? '(?:^|[^a-z0-9])' : '';
+    const trail = /[a-z0-9]$/i.test(alias) ? '(?=$|[^a-z0-9])' : '';
+    return `${lead}${escaped(alias)}${trail}`;
+  };
+  const pattern = [
+    `(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\\.)*${escaped(domain)}(?=$|[^a-z0-9.-])`,
+    ...aliases.map(aliasPattern),
+  ].join('|');
   const matcher = new RegExp(pattern, 'i');
   if (!queries.some(query => matcher.test(query))) continue;
 
-  // 跳过 frontmatter，输出正文
-  const fences = [...raw.matchAll(/^---\s*$/gm)];
-  const body = fences.length >= 2
-    ? raw.slice(fences[1].index + fences[1][0].length).replace(/^\r?\n/, '')
-    : raw;
-
   // 提取 updated / last_verified 日期与过期提醒（>90 天提示先验后用）
-  const frontmatter = fences.length >= 2 ? raw.slice(fences[0].index + fences[0][0].length, fences[1].index) : '';
   const dateLine = frontmatter
     .split(/\r?\n/)
     .find((l) => /^(?:last_verified|updated)\s*:/i.test(l.trim())) || '';

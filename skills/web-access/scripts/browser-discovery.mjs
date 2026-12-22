@@ -17,34 +17,41 @@ import path from 'node:path';
 import { readConfigPreference } from './user-data.mjs';
 
 
-// 已知支持 chrome://inspect#remote-debugging toggle 的浏览器
-// 加新浏览器：只改这里
-export function knownBrowsers() {
-  const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || '';
-  switch (os.platform()) {
+// 已知支持 chrome://inspect#remote-debugging toggle 的浏览器用户数据目录
+// 加新浏览器：只改这里（被 browser-discovery.mjs 与 find-url.mjs 共享）
+export function knownBrowserDataDirs(platform = os.platform(), home = os.homedir(), localAppDataEnv = process.env.LOCALAPPDATA) {
+  const localAppData = localAppDataEnv || path.join(home, 'AppData', 'Local');
+  switch (platform) {
     case 'darwin':
       return [
-        { id: 'chrome',        label: 'Chrome',         devToolsPath: path.join(home, 'Library/Application Support/Google/Chrome/DevToolsActivePort') },
-        { id: 'chrome-canary', label: 'Chrome Canary',  devToolsPath: path.join(home, 'Library/Application Support/Google/Chrome Canary/DevToolsActivePort') },
-        { id: 'chromium',      label: 'Chromium',       devToolsPath: path.join(home, 'Library/Application Support/Chromium/DevToolsActivePort') },
-        { id: 'edge',          label: 'Microsoft Edge', devToolsPath: path.join(home, 'Library/Application Support/Microsoft Edge/DevToolsActivePort') },
+        { id: 'chrome',        label: 'Chrome',         dir: path.join(home, 'Library/Application Support/Google/Chrome') },
+        { id: 'chrome-canary', label: 'Chrome Canary',  dir: path.join(home, 'Library/Application Support/Google/Chrome Canary') },
+        { id: 'chromium',      label: 'Chromium',       dir: path.join(home, 'Library/Application Support/Chromium') },
+        { id: 'edge',          label: 'Microsoft Edge', dir: path.join(home, 'Library/Application Support/Microsoft Edge') },
       ];
     case 'linux':
       return [
-        { id: 'chrome',   label: 'Chrome',         devToolsPath: path.join(home, '.config/google-chrome/DevToolsActivePort') },
-        { id: 'chromium', label: 'Chromium',       devToolsPath: path.join(home, '.config/chromium/DevToolsActivePort') },
-        { id: 'edge',     label: 'Microsoft Edge', devToolsPath: path.join(home, '.config/microsoft-edge/DevToolsActivePort') },
+        { id: 'chrome',   label: 'Chrome',         dir: path.join(home, '.config/google-chrome') },
+        { id: 'chromium', label: 'Chromium',       dir: path.join(home, '.config/chromium') },
+        { id: 'edge',     label: 'Microsoft Edge', dir: path.join(home, '.config/microsoft-edge') },
       ];
     case 'win32':
       return [
-        { id: 'chrome',   label: 'Chrome',         devToolsPath: path.join(localAppData, 'Google/Chrome/User Data/DevToolsActivePort') },
-        { id: 'chromium', label: 'Chromium',       devToolsPath: path.join(localAppData, 'Chromium/User Data/DevToolsActivePort') },
-        { id: 'edge',     label: 'Microsoft Edge', devToolsPath: path.join(localAppData, 'Microsoft/Edge/User Data/DevToolsActivePort') },
+        { id: 'chrome',        label: 'Chrome',         dir: path.join(localAppData, 'Google/Chrome/User Data') },
+        { id: 'chrome-canary', label: 'Chrome Canary',  dir: path.join(localAppData, 'Google/Chrome SxS/User Data') },
+        { id: 'chromium',      label: 'Chromium',       dir: path.join(localAppData, 'Chromium/User Data') },
+        { id: 'edge',          label: 'Microsoft Edge', dir: path.join(localAppData, 'Microsoft/Edge/User Data') },
       ];
     default:
       return [];
   }
+}
+
+export function knownBrowsers(platform = os.platform(), home = os.homedir(), localAppDataEnv = process.env.LOCALAPPDATA) {
+  return knownBrowserDataDirs(platform, home, localAppDataEnv).map(({ dir, ...rest }) => ({
+    ...rest,
+    devToolsPath: path.join(dir, 'DevToolsActivePort'),
+  }));
 }
 
 // TCP 端口监听检测

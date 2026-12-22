@@ -9,6 +9,8 @@ const budgets = {
   large: [4000, 160, 30, 30000, 60000],
 };
 const SURVEY_CACHE_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
 export function plan(opts) {
   const budget = budgets[opts.mode || 'normal'];
@@ -77,11 +79,23 @@ export async function runSurvey(command, opts, parsers) {
       }
     }
     const res = await fetch(url, {
-      redirect: 'error', signal: AbortSignal.timeout(12000), headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+      headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
     });
     if (cacheFile && res.ok && !res.redirected && typeof res.headers?.get === 'function') {
       const html = await res.text();
-      if (!/验证码验证|访问过于频繁|正在验证您是否是真人|<title>[^<]*(?:登录|安全验证|请稍候|Just a moment)/i.test(html)) {
+      const cacheControl = res.headers.get('cache-control') || '';
+      const hasSetCookie = typeof res.headers.has === 'function'
+        ? res.headers.has('set-cookie')
+        : Boolean(res.headers.get('set-cookie'));
+      const privateHeader = /no-store|private/i.test(cacheControl) || hasSetCookie;
+      const isLoginWall =
+        (/account\/login|请先登录/i.test(html) && !html.includes('aw-question-detail') && !html.includes('markitup-box')) ||
+        /\blogin_wall\b/i.test(html);
+      const isChallenge =
+        /验证码验证|访问过于频繁|正在验证您是否是真人|验证您是真人|<title>[^<]*(?:登录|安全验证|请稍候|Just a moment)/i.test(html);
+      if (!privateHeader && !isLoginWall && !isChallenge) {
         writeCache(cacheFile, { url, html }, SURVEY_CACHE_TTL_MS);
       }
       return { ok: res.ok, status: res.status, redirected: res.redirected, text: async () => html };

@@ -1,7 +1,7 @@
 # 本地历史与书签
 
 仅在用户明确查本人访问记录、书签或需要从中定位内部系统时使用，不为普通搜索扫描本地资料。
-定位 Node.js 22+（PATH 优先；Desktop 中可用 workspace dependencies loader 返回的 Node 路径）。本路径无需启动任何浏览器、Proxy 或依赖检查。
+定位 Node.js 22+（`PATH` 中的 `node` 优先；若不在默认 `PATH` 中，使用当前环境依赖加载器或本机实际的 Node 22+ 路径）。本路径无需启动任何浏览器、Proxy 或依赖检查。
 
 ```bash
 "<node-bin>" "<skill-dir>/scripts/find-url.mjs" [关键词...] [--only bookmarks|history] [--browser chrome|chrome-canary|chromium|edge] [--profile "<目录名>"] [--limit N] [--since 1d|7h|YYYY-MM-DD] [--sort recent|visits] [--raw]

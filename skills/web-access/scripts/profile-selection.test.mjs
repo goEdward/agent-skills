@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  createProfileRouter,
   extractProfilePath,
   makeProfileSelectionConfig,
   profilePathMatches,
@@ -47,4 +48,62 @@ test('按正向锚点、排除锚点和页面数排序候选上下文', () => {
     ['other', { positive: 0, negative: 0, pages: 2 }],
   ]);
   assert.deepEqual(rankProfileContexts(['work', 'other', 'target'], stats), ['target', 'other', 'work']);
+});
+
+test('CDP 断开时重置桥接页引用并将桥接页降级为可回收的 profile-probe', async () => {
+  const managedTabs = new Map();
+  let seq = 0;
+  let persisted = 0;
+  const infoChecks = [];
+  const sendCDP = async (method, params = {}) => {
+    if (method === 'Target.getTargets') {
+      return {
+        result: {
+          targetInfos: [
+            { targetId: 'existing-1', type: 'page', url: 'https://target.example/', browserContextId: 'ctx-target' },
+          ],
+        },
+      };
+    }
+    if (method === 'Target.createTarget') {
+      const targetId = `t-${++seq}`;
+      return { result: { targetId } };
+    }
+    if (method === 'Target.getTargetInfo') {
+      infoChecks.push(params.targetId);
+      return { result: { targetInfo: { targetId: params.targetId, type: 'page', browserContextId: 'ctx-target' } } };
+    }
+    if (method === 'Runtime.evaluate') {
+      return { result: { result: { value: 'Profile Path\t/fake/Chrome/Profile 8\n' } } };
+    }
+    return { result: {} };
+  };
+
+  const router = createProfileRouter({
+    sendCDP,
+    ensureSession: async id => `sid-${id}`,
+    managedTabs,
+    registerManagedTarget: (id, owner, kind = 'page') => managedTabs.set(id, { owner, kind, lastAccessed: Date.now() }),
+    closeManagedTargets: async ids => { for (const id of ids) managedTabs.delete(id); },
+    forgetSession: () => {},
+    touchTab: () => {},
+    persistManagedTabs: () => { persisted += 1; },
+    readConfigPreference: key => (key === 'WEB_ACCESS_BROWSER_PROFILE' ? 'Profile 8' : null),
+    getBrowserId: () => 'chrome',
+    internalOwner: '__probe__',
+  });
+
+  await router.createTarget({ url: 'about:blank', background: true });
+  const bridgeEntry = [...managedTabs.entries()].find(([, v]) => v.kind === 'profile-bridge');
+  assert.ok(bridgeEntry, '应保留 profile-bridge');
+  const [bridgeId] = bridgeEntry;
+
+  router.reset('CDP 已断开');
+  assert.equal(managedTabs.get(bridgeId)?.kind, 'profile-probe');
+  assert.ok(persisted >= 1);
+
+  // 重连后的下一次 createTarget 不应再检查旧桥接页，而是重新探测创建新桥接页
+  infoChecks.length = 0;
+  await router.createTarget({ url: 'about:blank', background: true });
+  assert.ok(!infoChecks.includes(bridgeId));
 });

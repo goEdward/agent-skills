@@ -4,7 +4,7 @@
 
 ## 运行时与连接
 
-1. `<skill-dir>` 是本次加载的 `SKILL.md` 所在目录；Node.js 必须 22+，先用 PATH 中的 Node；Desktop 缺少 Node 时使用 workspace dependencies loader 返回的路径。
+1. `<skill-dir>` 是本次加载的 `SKILL.md` 所在目录（不依赖固定安装路径）；Node.js 必须 22+，先用 `PATH` 中的 `node`（不在默认 `PATH` 中时使用当前环境依赖加载器或本机实际的 Node 22+ 路径）。
 2. 本任务首次进入本地浏览器路径时，说明将使用实际选定浏览器的登录态，只操作任务新建的后台页；自动化可能触发站点检测。目标含糊、意外跳转或身份不符时再询问，已有授权不重复确认。
 3. 执行以下快速检查。它只验证实时 CDP，不创建探测页；Profile 验证延迟至首次创建任务 tab。
 

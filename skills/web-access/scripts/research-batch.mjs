@@ -15,17 +15,28 @@ import {
 } from './fetch-clean.mjs';
 import { collectPages } from './collect-pages.mjs';
 import { runSurvey } from './seller-survey.mjs';
+import { isDirectRun } from './user-data.mjs';
 import { parseSearchResultHtml, parseQuestionStaticHtml } from './wearesellers-scan.mjs';
 
-function checkWearesellersBrowserOnly() {
-  const baseDir = process.argv[1] ? path.dirname(path.resolve(process.argv[1])) : path.dirname(fileURLToPath(import.meta.url));
-  const policy = path.resolve(baseDir, '../references/site-patterns/wearesellers.com.md');
-  try {
-    if (/^browser_only: true\s*$/m.test(fs.readFileSync(policy, 'utf8'))) {
+function checkWearesellersBrowserOnly(policyPath) {
+  const candidates = policyPath
+    ? [policyPath]
+    : [
+        path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../references/site-patterns/wearesellers.com.md'),
+        ...(isDirectRun(import.meta.url)
+          ? [path.resolve(path.dirname(path.resolve(process.argv[1])), '../references/site-patterns/wearesellers.com.md')]
+          : []),
+      ];
+  for (const policy of new Set(candidates)) {
+    let text;
+    try {
+      text = fs.readFileSync(policy, 'utf8');
+    } catch (err) {
+      throw new Error(`Unable to read wearesellers site policy (${policy}): ${err.code || err.message}`);
+    }
+    if (/^browser_only: true\s*$/m.test(text)) {
       throw new Error('Browser only: use survey-js or comments-js in the local browser');
     }
-  } catch (err) {
-    if (err?.message?.startsWith('Browser only:')) throw err;
   }
 }
 
@@ -38,7 +49,8 @@ export async function runResearchBatch(spec, options = {}) {
     throw new Error('Expected at least one --v2ex, --hn, --wearesellers, or --url target');
   }
 
-  const concurrency = Math.max(1, Math.min(8, Number(options.concurrency || 4)));
+  const rawConcurrency = options.concurrency === undefined ? 4 : Number(options.concurrency);
+  const concurrency = Math.max(1, Math.min(8, Number.isFinite(rawConcurrency) && rawConcurrency > 0 ? rawConcurrency : 4));
   const tasks = [];
   const keys = [];
 
@@ -89,7 +101,7 @@ export async function runResearchBatch(spec, options = {}) {
     keys.push('wearesellers');
     tasks.push(
       (async () => {
-        checkWearesellersBrowserOnly();
+        checkWearesellersBrowserOnly(options.wearesellersPolicyPath);
         const raw = await runSurvey(
           'survey',
           {
@@ -171,17 +183,21 @@ function formatWearesellersBlock(item) {
   return item.excerpt ? `${head}\nOP: ${item.excerpt}` : head;
 }
 
-function allocateBudgets(needs, totalBudget) {
+export function allocateBudgets(needs, totalBudget) {
   const keys = Object.keys(needs);
   if (!keys.length) return {};
   const alloc = {};
-  let remaining = Math.max(1200, totalBudget);
+  let remaining = Math.max(0, Math.floor(totalBudget));
   let pending = [...keys];
   while (pending.length) {
-    const share = Math.max(600, Math.floor(remaining / pending.length));
+    const share = Math.floor(remaining / pending.length);
     const small = pending.filter((k) => needs[k] <= share);
     if (!small.length) {
-      for (const k of pending) alloc[k] = share;
+      let extra = remaining - share * pending.length;
+      for (const k of pending) {
+        alloc[k] = Math.max(1, share + (extra > 0 ? 1 : 0));
+        if (extra > 0) extra--;
+      }
       break;
     }
     for (const k of small) {
@@ -233,17 +249,22 @@ export function formatResearchBatchText(result, maxChars = 8000) {
   }
 
   const needs = {};
+  const formattedByChannel = new Map();
   for (const ch of channels) {
-    const rawLen = ch.items.map(ch.format).join('\n\n').length;
+    const blocks = ch.items.map(ch.format);
+    formattedByChannel.set(ch.key, blocks);
+    const rawLen = blocks.join('\n\n').length;
     needs[ch.key] = Math.max(120, rawLen);
   }
-  const alloc = allocateBudgets(needs, maxChars - 350);
+  const overhead = Math.min(350, Math.floor(Math.max(0, maxChars) * 0.25));
+  const alloc = allocateBudgets(needs, Math.max(1, maxChars - overhead));
 
   const sections = [];
   for (const key of ['v2ex', 'hn', 'wearesellers', 'pages']) {
     const ch = channels.find((c) => c.key === key);
     if (ch) {
-      const body = formatBudgetedBlocks(ch.items, ch.format, ch.summarize, alloc[key]);
+      const blocks = formattedByChannel.get(key);
+      const body = formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, alloc[key]);
       sections.push(`${ch.header}\n${body}`);
     } else if (result.errors?.[key]) {
       const label =
@@ -254,6 +275,24 @@ export function formatResearchBatchText(result, maxChars = 8000) {
 
   sections.push(`## Coverage\n${JSON.stringify(result.coverage)}`);
   return sections.join('\n\n') + '\n';
+}
+
+function parsePositiveIntFlag(name, raw) {
+  if (raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) throw new Error(`Invalid --${name}: expected positive integer`);
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num <= 0) throw new Error(`Invalid --${name}: expected positive integer`);
+  return num;
+}
+
+function parseNonNegativeIntFlag(name, raw, fallback = 0) {
+  if (raw === undefined) return fallback;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) throw new Error(`Invalid --${name}: expected non-negative integer`);
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 0) throw new Error(`Invalid --${name}: expected non-negative integer`);
+  return num;
 }
 
 async function main() {
@@ -291,28 +330,43 @@ async function main() {
   });
   if (v.help) {
     console.log(
-      'node scripts/research-batch.mjs [--v2ex QUERY ...] [--hn QUERY ...] [--wearesellers QUERY ...] [--url URL ...] [--stdin] [--replies 10] [--comments 6] [--limit 6] [--since YYYY-MM-DD] [--sort relevance|date|sumup|created] [--min-replies 5] [--preview-chars N] [--verify-counts] [--mode spread] [--concurrency 4] [--max-chars 8000] [--no-cache] [--json]',
+      [
+        'Usage: node scripts/research-batch.mjs [targets] [options]',
+        'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--wearesellers QUERY ...] [--url URL ...] [--stdin]',
+        'WeAreSellers: [--wearesellers-mode quick|normal|deep|large] [--wearesellers-must SPEC] [--wearesellers-terms TERMS]',
+        'Discussion: [--limit N] [--since YYYY-MM-DD] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
+        'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
+      ].join('\n'),
     );
     return;
   }
+  const limit = parsePositiveIntFlag('limit', v.limit);
+  const minReplies = parseNonNegativeIntFlag('min-replies', v['min-replies'], 0);
+  const replies = v.replies !== undefined ? parsePositiveIntFlag('replies', v.replies) : 10;
+  const comments = v.comments !== undefined ? parsePositiveIntFlag('comments', v.comments) : 6;
+  const previewChars = parsePositiveIntFlag('preview-chars', v['preview-chars']);
+  const concurrency = parsePositiveIntFlag('concurrency', v.concurrency);
+  const maxChars = parsePositiveIntFlag('max-chars', v['max-chars']);
+  const pageMaxChars = parsePositiveIntFlag('page-max-chars', v['page-max-chars']);
+
   const spec = v.stdin
     ? JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, ''))
     : { v2ex: v.v2ex || [], hn: v.hn || [], wearesellers: v.wearesellers || [], urls: v.url || [] };
   const result = await runResearchBatch(spec, {
-    limit: v.limit ? Number(v.limit) : undefined,
+    limit,
     since: v.since,
     sort: v.sort,
-    minReplies: v['min-replies'] ? Number(v['min-replies']) : 0,
-    replies: v.replies ? Number(v.replies) : 10,
-    comments: v.comments ? Number(v.comments) : 6,
-    previewChars: v['preview-chars'] ? Number(v['preview-chars']) : undefined,
+    minReplies,
+    replies,
+    comments,
+    previewChars,
     wearesellersMode: v['wearesellers-mode'],
     wearesellersMust: v['wearesellers-must'],
     wearesellersTerms: v['wearesellers-terms'],
     mode: v.mode,
     verifyCounts: Boolean(v['verify-counts']),
-    concurrency: Number(v.concurrency),
-    pageMaxChars: Number(v['page-max-chars']),
+    concurrency,
+    pageMaxChars,
     outline: Boolean(v.outline),
     tables: Boolean(v.tables),
     match: v.match,
@@ -323,21 +377,12 @@ async function main() {
   if (v.json) {
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } else {
-    process.stdout.write(formatResearchBatchText(result, Number(v['max-chars'])));
+    process.stdout.write(formatResearchBatchText(result, maxChars));
   }
   if (result.coverage.channelErrors || result.coverage.pagesFailedOrSkipped) process.exitCode = 1;
 }
 
-function isDirectRun() {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-  }
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(`research-batch error: ${err instanceof SyntaxError ? 'Invalid JSON input' : err.message}\n`);
     process.exit(1);

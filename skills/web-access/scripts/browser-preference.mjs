@@ -2,13 +2,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { knownBrowsers } from './browser-discovery.mjs';
-import { migrateLegacyData, readConfigPreference, userDataPaths } from './user-data.mjs';
+import { isDirectRun, migrateLegacyData, readConfigPreference, userDataPaths } from './user-data.mjs';
 
 const mcpKey = 'WEB_ACCESS_MCP_BROWSER';
 const profileKey = 'WEB_ACCESS_BROWSER_PROFILE';
 const legacyKey = 'WEB_ACCESS_CHROME_PROFILE';
+const STALE_LOCK_MS = 30000;
+
+function acquireLock(lockPath) {
+  try {
+    return fs.openSync(lockPath, 'wx', 0o600);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    const stat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+    if (stat && Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
+      try { fs.unlinkSync(lockPath); } catch (unlinkErr) { if (unlinkErr.code !== 'ENOENT') throw unlinkErr; }
+      return fs.openSync(lockPath, 'wx', 0o600);
+    }
+    throw err;
+  }
+}
 
 function validName(name) {
   if (typeof name !== 'string' || !name.trim() || name !== name.trim() ||
@@ -56,7 +70,7 @@ export function save(field, value, home) {
   const { dir, config } = userDataPaths(home);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = config + '.lock';
-  const fd = fs.openSync(lock, 'wx', 0o600);
+  const fd = acquireLock(lock);
   const tmp = config + '.' + randomUUID();
   try {
     if (!fs.existsSync(config)) migrateLegacyData({ home });
@@ -95,7 +109,7 @@ function main([cmd, arg, value, confirm]) {
   throw Error('Use show | mcp JSON | profiles BROWSER | set mcp|cdp VALUE --confirmed');
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isDirectRun(import.meta.url)) {
   try { console.log(JSON.stringify(main(process.argv.slice(2)))); }
   catch (e) { console.error(e.message); process.exitCode = 1; }
 }

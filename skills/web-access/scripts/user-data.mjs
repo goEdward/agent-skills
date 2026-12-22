@@ -19,6 +19,15 @@ import { fileURLToPath } from 'node:url';
 const SKILL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_NAME = 'web-access';
 
+// 判断模块是否作为 CLI 入口直接运行（两侧同时 realpath，兼容挂载符号链接与 macOS /var -> /private/var）
+export function isDirectRun(metaUrl) {
+  if (!process.argv[1]) return false;
+  const resolveReal = (p) => {
+    try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+  };
+  return resolveReal(path.resolve(process.argv[1])) === resolveReal(fileURLToPath(metaUrl));
+}
+
 // 调用时按 HOME 计算（Windows 为 C:\Users\<用户>\.web-access\）
 export function userDataPaths(home = os.homedir()) {
   const dir = path.join(home, '.web-access');

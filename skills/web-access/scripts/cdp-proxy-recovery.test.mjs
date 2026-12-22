@@ -94,3 +94,33 @@ test('重启恢复的旧 profile-bridge 降级为可回收的 profile-probe', as
     try { fs.unlinkSync(managedPath); } catch { /* already removed */ }
   }
 });
+
+test('不可写的 --log-file 回退到标准输出而不触发未捕获异常崩溃', async () => {
+  const port = await freePort();
+  const missingLog = path.join(os.tmpdir(), `cdp-missing-dir-${Date.now()}-${Math.random().toString(36).slice(2)}`, 'proxy.log');
+  const child = spawn(process.execPath, [path.join(SCRIPT_DIR, 'cdp-proxy.mjs'), '--log-file', missingLog], {
+    env: { ...process.env, CDP_PROXY_PORT: String(port) },
+    stdio: 'ignore',
+  });
+
+  try {
+    for (let i = 0; i < 50 && !readRuntimeState(port); i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const state = readRuntimeState(port);
+    assert.ok(state, 'Proxy 在不可写 --log-file 下仍应正常启动');
+
+    const resp = await fetch(`http://127.0.0.1:${port}/health`, {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    assert.equal(resp.status, 200);
+    assert.equal(child.exitCode, null);
+
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    await exited;
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    try { fs.unlinkSync(runtimeStatePath(port)); } catch { /* already removed */ }
+  }
+});

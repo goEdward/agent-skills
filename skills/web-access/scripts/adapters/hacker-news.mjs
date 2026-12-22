@@ -47,10 +47,8 @@ function project(data) {
     created: data.created_at?.slice(0, 10),
   };
 }
-export async function fetchHnItem(id, options = {}, hit = {}) {
-  if (!/^\d+$/.test(String(id))) throw Error('Invalid HN ID');
-  const { comments = 6, hnBase = 'https://hn.algolia.com', readDetail = discussionCache(options) } = options;
-  const item = {
+function baseHnItem(id, hit = {}) {
+  return {
     id,
     title: hit.title || hit.story_title || '(untitled)',
     points: hit.points ?? 0,
@@ -62,6 +60,11 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
     retrieved: 0,
     returned: 0,
   };
+}
+export async function fetchHnItem(id, options = {}, hit = {}) {
+  if (!/^\d+$/.test(String(id))) throw Error('Invalid HN ID');
+  const { comments = 6, hnBase = 'https://hn.algolia.com', readDetail = discussionCache(options) } = options;
+  const item = baseHnItem(id, hit);
   if (!comments) return { ...item, status: 'not_requested' };
   let detail;
   try {
@@ -104,7 +107,7 @@ export async function searchHackerNews(query, options = {}) {
     since && /^\d{4}-\d{2}-\d{2}$/.test(since) ? Math.floor(Date.parse(`${since}T00:00:00Z`) / 1000) : NaN;
   const { results: batches } = await runBounded(queries, Math.min(4, concurrency), async (q) => {
     const params = new URLSearchParams({ query: q, hitsPerPage: String(limit), tags: 'story' });
-    if (Number.isFinite(sinceTs)) params.set('numericFilters', `created_at_i>${sinceTs}`);
+    if (Number.isFinite(sinceTs)) params.set('numericFilters', `created_at_i>=${sinceTs}`);
     const res = await safeFetch(hnBase + endpoint + params, requestOptions(options));
     if (!res.ok) throw Error('HN Algolia HTTP ' + res.status);
     const data = JSON.parse(res.body);
@@ -118,5 +121,5 @@ export async function searchHackerNews(query, options = {}) {
     async (hit) => fetchHnItem(hit.objectID, { ...options, readDetail }, hit),
     (item) => Boolean(item?.error && RATE_LIMIT_RE.test(item.error)),
   );
-  return results.filter(Boolean);
+  return hits.map((hit, idx) => results[idx] || { ...baseHnItem(hit.objectID, hit), status: 'index_only' });
 }

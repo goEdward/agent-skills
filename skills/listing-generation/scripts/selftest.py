@@ -2821,7 +2821,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(priority[0]["reported_used"], 2)
         markdown = pipeline.render_markdown(result)
         self.assertIn("### 用户指定关键词", markdown)
-        self.assertIn("pitcher：Bullet 4、Bullet 5，五点共2次", markdown)
+        self.assertIn("pitcher：Title、Bullet 4、Bullet 5，五点共2次", markdown)
 
     def test_pipeline_counts_declared_priority_variant(self):
         data = self.compact_input()
@@ -4857,6 +4857,355 @@ class PlanBRegressionTests(unittest.TestCase):
         results = validate_final.validate(dup)
         self.assertNotIn("HIGHLIGHTS_DUPLICATE_TITLE", {item.code for item in results if item.level == "FAIL"})
         self.assertIn("HIGHLIGHTS_DUPLICATE_TITLE", {item.code for item in results if item.level == "WARN"})
+
+    def test_allergy_disclaimers_pass_and_unconfirmed_allergy_emits_single_fail(self):
+        for marketplace, source, chinese in (
+            ("US", "Not suitable for allergy sufferers", "不适合过敏人群"),
+            ("US", "Not allergy-friendly", "不适合过敏人群"),
+            ("DE", "Nicht für Allergiker geeignet", "不适合过敏人群"),
+            ("DE", "Nicht allergikergeeignet", "不适合过敏人群"),
+        ):
+            with self.subTest(marketplace=marketplace, source=source):
+                data = valid_us_data() if marketplace == "US" else valid_de_data()
+                data["highlights"] = source
+                data["translations"]["highlights"] = chinese
+                data["claim_audit"][1].update(
+                    phrase=source,
+                    locations={"Product Highlights": source},
+                    translation_locations={"Product Highlights": chinese},
+                )
+                codes = failure_codes(data)
+                self.assertNotIn("FILTER_CLAIM_CONFIRMATION", codes)
+                self.assertNotIn("RISK_CLAIM_CONFIRMATION", codes)
+                self.assertNotIn("TRANSLATION_RISK_CLAIM_CONFIRMATION", codes)
+
+        for marketplace, source, chinese in (
+            ("US", "Allergy-friendly filter", "过敏友好滤芯"),
+            ("DE", "Allergikergeeignet im Alltag", "适合过敏人群日常使用"),
+        ):
+            with self.subTest(unconfirmed=source):
+                data = valid_us_data() if marketplace == "US" else valid_de_data()
+                data["highlights"] = source
+                data["translations"]["highlights"] = chinese
+                data["claim_audit"][1].update(
+                    phrase=source,
+                    locations={"Product Highlights": source},
+                    translation_locations={"Product Highlights": chinese},
+                )
+                source_risk_fails = [
+                    r for r in validate_final.validate(data)
+                    if r.level == "FAIL" and r.code in {"FILTER_CLAIM_CONFIRMATION", "RISK_CLAIM_CONFIRMATION"}
+                ]
+                self.assertEqual(len(source_risk_fails), 1, source_risk_fails)
+                self.assertEqual(source_risk_fails[0].code, "FILTER_CLAIM_CONFIRMATION")
+                self.assertIn("Item Highlights", source_risk_fails[0].message)
+
+    def test_phone_re_exempts_unit_ranges_and_spaced_slashes_while_blocking_phones(self):
+        for bullet, zh in (
+            ("Capacity: Holds 1000-2000 ml for batch brewing", "容量：可容纳1000-2000毫升批量冲泡"),
+            ("Power: Rated 1000 - 2000 W motor output", "功率：额定1000-2000W电机输出"),
+            ("Color tone: Adjustable 3000 - 6500 K light", "色温：可调3000-6500K光线"),
+            ("Size: Extends 12.50 - 15.50 cm smoothly", "尺寸：可伸缩12.50-15.50厘米"),
+            ("Sizes: Available in 100 / 200 / 300 mm options", "尺寸：提供100/200/300毫米规格"),
+            ("Weight: Pack options 100/200/300 g available", "重量：提供100/200/300克规格"),
+            ("Pack: Counts 100 / 200 / 300 pcs per box", "数量：每盒100/200/300件"),
+        ):
+            with self.subTest(good=bullet):
+                data = self.compact_cup_input()
+                data["draft"]["bullets"][0] = bullet
+                data["draft"]["translations"]["bullets"][0] = zh
+                result = pipeline.run(data)
+                self.assertFalse(any(r["code"] == "PHONE" for r in result["validation"]), bullet)
+
+        for bad_bullet, bad_zh in (
+            ("Support: Call 1234-5678 m office hours", "支持：致电1234-5678办公室"),
+            ("Support: Call 123-456-7890 daily", "支持：每天致电123-456-7890"),
+            ("Support: Number 1234-5678 a day", "支持：号码1234-5678"),
+            ("Support: Descending 6500 - 3000 K", "支持：6500-3000K"),
+        ):
+            with self.subTest(bad=bad_bullet):
+                data = self.compact_cup_input()
+                data["draft"]["bullets"][0] = bad_bullet
+                data["draft"]["translations"]["bullets"][0] = bad_zh
+                result = pipeline.run(data)
+                self.assertTrue(any(r["code"] == "PHONE" for r in result["validation"]), bad_bullet)
+
+    def test_package_counts_ignore_specs_alloys_power_inches_and_series(self):
+        for text, term in (
+            ("Includes 304 stainless steel lid", "lid"),
+            ("Includes 1200 W blender", "blender"),
+            ("Includes 24 V adapter", "adapter"),
+            ("Includes 10 inch pan", "pan"),
+            ("Includes Series 5 filter", "filter"),
+            ("Includes 3-in-1 blender", "blender"),
+            ("Includes 18/8 stainless steel lid", "lid"),
+            ("Includes 316L stainless steel lid", "lid"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(validate_final.latin_counts_near_terms(text, [term]), [])
+        self.assertEqual(
+            validate_final.latin_counts_near_terms("Includes 2 lids in black", ["lid", "lids"]),
+            [2],
+        )
+
+    def test_preposition_in_and_zh_non_unit_compounds_do_not_false_positive(self):
+        # DE never uses "in" for inches; US skips "in <color/room>" while keeping real inches.
+        for marketplace, src, zh in (
+            ("DE", "Set mit 2 in Schwarz für 4 in Küche", "2件黑色套装，4件厨房用"),
+            ("US", "Available 2 in black and 4 in kitchen", "提供2件黑色和4件厨房款"),
+            ("US", "2 beige hooks and 3 upgraded filters", "2米色挂钩和3升级版滤芯"),
+            ("US", "Overcomes 2 issues with 3 cloned parts", "2克服问题，3克隆部件"),
+            ("US", "Measures 10 in long and 5.5 in wide", "长10英寸，宽5.5英寸"),
+            ("US", "10 inch pan for cooking", "10英寸平底锅"),
+            ("DE", "Pfanne mit 10 Zoll Durchmesser", "10英寸直径平底锅"),
+        ):
+            with self.subTest(marketplace=marketplace, src=src):
+                res: list[validate_final.Result] = []
+                validate_final.translation_consistency(res, "Bullet 1", src, zh, [], marketplace)
+                self.assertEqual([r.code for r in res if r.level == "FAIL"], [], f"{src!r}/{zh!r}")
+
+        # Real US inch mismatch must still fail.
+        bad: list[validate_final.Result] = []
+        validate_final.translation_consistency(bad, "Bullet 1", "Length 5.5 in", "长5.5厘米", [], "US")
+        self.assertIn("TRANSLATION_UNIT", [r.code for r in bad])
+
+    def test_description_polarity_strips_warm_tips_and_catches_dropped_negation(self):
+        data = valid_us_data()
+        data["description"] = (
+            "Features\n- Copolyester body\n- Side handle for pouring\n- Do not put in dishwasher\n- Care: Hand wash\n\nWarm Tips\n"
+            + validate_final.US_TIP_1 + "\n" + validate_final.US_TIP_2
+        )
+        data["translations"]["description"] = (
+            "产品特点\n- 共聚酯杯体\n- 侧面把手便于倾倒\n- 可放入洗碗机\n- 保养：手洗\n\n温馨提示\n"
+            "1. 由于屏幕和光照条件不同，可能出现轻微色差，这是正常现象。请以实际产品为准。\n"
+            "2. 所有尺寸均为手工测量，仅供参考；可能存在轻微偏差。感谢您的理解。"
+        )
+        self.assertIn("TRANSLATION_POLARITY", failure_codes(data))
+
+        data["translations"]["description"] = data["translations"]["description"].replace(
+            "可放入洗碗机", "请勿放入洗碗机"
+        )
+        self.assertNotIn("TRANSLATION_POLARITY", failure_codes(data))
+
+    def test_package_absence_accepts_idiomatic_de_and_zh_forms(self):
+        self.assertTrue(validate_final.package_absence_covered(
+            "Kaffeemaschine nicht im Lieferumfang enthalten",
+            "Kaffeemaschine nicht im Lieferumfang enthalten",
+            ["Kaffeemaschine"], "DE",
+        ))
+        self.assertTrue(validate_final.package_absence_covered(
+            "Die Kaffeemaschine ist im Lieferumfang nicht enthalten",
+            "Die Kaffeemaschine ist im Lieferumfang nicht enthalten",
+            ["Kaffeemaschine"], "DE",
+        ))
+        self.assertTrue(validate_final.package_absence_covered(
+            "套装含手柄（不含咖啡机）",
+            "不含咖啡机",
+            ["咖啡机"], "ZH",
+        ))
+        self.assertTrue(validate_final.package_absence_covered(
+            "本产品不含咖啡机",
+            "不含咖啡机",
+            ["咖啡机"], "ZH",
+        ))
+        self.assertTrue(validate_final.package_absence_covered(
+            "套装含手柄，本产品不含咖啡机",
+            "本产品不含咖啡机",
+            ["咖啡机"], "ZH",
+        ))
+        # Must still reject positive mention or smuggled positive clause
+        self.assertFalse(validate_final.package_absence_covered(
+            "套装含手柄（不含咖啡机）；附赠咖啡机",
+            "不含咖啡机",
+            ["咖啡机"], "ZH",
+        ))
+        self.assertFalse(validate_final.package_absence_covered(
+            "本产品含手柄不含咖啡机",
+            "不含咖啡机",
+            ["咖啡机"], "ZH",
+        ))
+
+    def test_invalid_b_location_does_not_cover_risk_claim_and_messages_use_item_highlights(self):
+        data = valid_us_data()
+        data["highlights"] = "BPA-free copolyester body"
+        data["translations"]["highlights"] = "不含BPA共聚酯杯体"
+        data["claim_audit"][1].update(
+            phrase="copolyester body",
+            locations={"Product Highlights": "copolyester body"},
+            translation_locations={"Product Highlights": "共聚酯杯体"},
+        )
+        # B1 claims a non-existent phrase in Product Highlights; must NOT cover BPA-free!
+        data["claim_audit"].append({
+            "id": "B1", "status": "confirmed_use", "phrase": "BPA-free",
+            "match": "phrase",
+            "locations": {"Product Highlights": "BPA-free lid not in field"},
+            "translation_locations": {"Product Highlights": "不含BPA"},
+        })
+        data["field_claim_ids"]["Product Highlights"].append("B1")
+        results = validate_final.validate(data)
+        fails = [r for r in results if r.level == "FAIL"]
+        self.assertTrue(any(r.code == "RISK_CLAIM_CONFIRMATION" for r in fails), fails)
+        for item in results:
+            self.assertNotIn("Product Highlights", item.message)
+
+    def test_de_hinweise_requires_standalone_heading_and_case_insensitive_warm_tips(self):
+        inline = valid_de_data()
+        inline["description"] = inline["description"].replace(
+            "\n\nHinweise\n", "\n\nBitte beachten Sie die Hinweise vor Gebrauch.\n"
+        )
+        self.assertIn("LOCALIZED_HEADING", failure_codes(inline))
+
+        lower_tips = valid_de_data()
+        lower_tips["description"] = lower_tips["description"].replace("Hinweise", "warm tips")
+        self.assertIn("LOCALIZED_HEADING", failure_codes(lower_tips))
+
+        colon_heading = valid_de_data()
+        colon_heading["description"] = colon_heading["description"].replace("Hinweise", "Wichtige Hinweise:")
+        self.assertNotIn("LOCALIZED_HEADING", failure_codes(colon_heading))
+
+    def test_expanded_alloy_grades_and_de_non_commercial_disclaimers(self):
+        for marketplace, source, chinese in (
+            ("US", "304L stainless steel lid", "304L不锈钢盖"),
+            ("US", "316L stainless steel lid", "316L不锈钢盖"),
+            ("US", "SUS304L body", "SUS304L杯体"),
+            ("US", "SUS316L body", "SUS316L杯体"),
+            ("US", "18/8 stainless steel wall", "18/8不锈钢壁"),
+            ("DE", "18/10-Edelstahl Wand", "18/10不锈钢壁"),
+        ):
+            with self.subTest(grade=source):
+                review = claim_review.classify({
+                    "marketplace": marketplace,
+                    "claims": [{"claim": source, "claim_zh": chinese, "locations": ["Bullet 3"]}],
+                })
+                self.assertEqual(len(review["b_claims"]), 1, source)
+                data = valid_us_data() if marketplace == "US" else valid_de_data()
+                data["highlights"] = source
+                data["translations"]["highlights"] = chinese
+                data["claim_audit"][1].update(
+                    phrase=source,
+                    locations={"Product Highlights": source},
+                    translation_locations={"Product Highlights": chinese},
+                )
+                codes = failure_codes(data)
+                self.assertIn("RISK_CLAIM_CONFIRMATION", codes)
+                self.assertIn("TRANSLATION_RISK_CLAIM_CONFIRMATION", codes)
+
+        for phrase in ("Für den nicht gewerblichen Gebrauch", "Kein gewerblicher Einsatz", "Keine gewerbliche Nutzung"):
+            with self.subTest(disclaimer=phrase):
+                data = valid_de_data()
+                data["highlights"] = phrase
+                data["translations"]["highlights"] = "非商业用途"
+                data["claim_audit"][1].update(
+                    phrase=phrase,
+                    locations={"Product Highlights": phrase},
+                    translation_locations={"Product Highlights": "非商业用途"},
+                )
+                self.assertNotIn("UNSUPPORTED_MARKETING_CLAIM", failure_codes(data))
+
+    def test_readability_lead_allows_natural_bullets_without_colon(self):
+        data = valid_us_data()
+        data["bullets"][1] = "Use the side handle to pour smoothly"
+        data["claim_audit"][3].update(
+            phrase="Use the side handle to pour smoothly",
+            locations={"Bullet 2": "Use the side handle to pour smoothly", "Description": "Side handle for pouring"},
+        )
+        warnings = [r for r in validate_final.validate(data) if r.code == "READABILITY_LEAD"]
+        self.assertEqual(warnings, [])
+
+        data["bullets"][1] = "This excessively long introductory label before any colon: side handle pours"
+        warnings = [r for r in validate_final.validate(data) if r.code == "READABILITY_LEAD"]
+        self.assertEqual(len(warnings), 1)
+
+    def test_claim_review_blocks_nonrecoverable_and_high_risk_in_classify_and_modify(self):
+        for marketplace, wording in (
+            ("US", "cures headaches"),
+            ("DE", "passt für alle Modelle"),
+            ("DE", "heilt Schmerzen"),
+        ):
+            with self.subTest(wording=wording):
+                review = claim_review.classify({
+                    "marketplace": marketplace,
+                    "claims": [{"claim": wording, "claim_zh": "测试", "locations": ["Bullet 1"]}],
+                })
+                self.assertEqual(review["a_claims"], [])
+                self.assertEqual(review["b_claims"], [])
+                self.assertEqual(len(review["automatic_exclusions"]), 1)
+
+        for bad_mod in ("BPA-free pitcher", "304 stainless steel lid", "cures headaches"):
+            with self.subTest(bad_mod=bad_mod):
+                with self.assertRaises(ValueError):
+                    claim_review.classify({
+                        "marketplace": "US",
+                        "claims": [{"claim": "Glass body", "claim_zh": "玻璃杯身", "locations": ["Bullet 1"]}],
+                        "confirmation_text": f"A修改：A1 = {bad_mod}",
+                    })
+
+        excl = claim_review.classify({
+            "marketplace": "DE",
+            "claims": [{"claim": "Glas", "claim_zh": "玻璃", "locations": ["Title"]}],
+            "automatic_exclusions": [{
+                "display": "[排除词]", "term": "RivalBrand", "variants": ["Rival Brand"],
+                "match": "substring", "reason": "竞品品牌",
+            }],
+        })
+        blocked_terms = {item["term"]: item["match"] for item in excl["validator_blocked_terms"]}
+        self.assertEqual(blocked_terms.get("RivalBrand"), "substring")
+        self.assertEqual(blocked_terms.get("Rival Brand"), "substring")
+
+    def test_pipeline_title_priority_render_benchmark_guard_exclusion_variants_and_json_error(self):
+        # 1. Title-only user_priority keyword renders Title in full_listing
+        data = self.compact_cup_input()
+        data["priority_keywords"] = [{"term": "Coffee Cup", "eligible_locations": ["Title"]}]
+        data["draft"]["highlights"] = data["draft"]["highlights"].replace("Coffee cup", "Vessel").replace("coffee cup", "vessel")
+        data["draft"]["bullets"] = [b.replace("Coffee cup", "Vessel").replace("coffee cup", "vessel") for b in data["draft"]["bullets"]]
+        for fact in data["facts"]:
+            for k, v in list(fact["listing_matches"].items()):
+                if k != "Title" and k != "Description":
+                    fact["listing_matches"][k] = v.replace("Coffee cup", "Vessel").replace("coffee cup", "vessel")
+        res = pipeline.run(data)
+        self.assertTrue(res["hard_pass"], res["validation"])
+        md = pipeline.render_markdown(res)
+        self.assertIn("Coffee Cup：Title，五点共0次", md)
+
+        # 2. draft.keywords cannot silently lower target below recomputed competitor benchmark
+        low_target = self.compact_cup_input()
+        low_target["competitor_bullets"] = [["side handle side handle side handle"]] * 3
+        low_target["keyword_candidates"] = ["side handle"]
+        low_target["draft"]["bullets"][0] = "Design: Coffee cup with side handle for pouring"
+        low_target["draft"]["keywords"] = [{
+            "phrase": "side handle", "source": "competitor", "target": "1",
+        }]
+        low_res = pipeline.run(low_target)
+        self.assertFalse(low_res["hard_pass"])
+        self.assertTrue(any(
+            r["level"] == "FAIL" and r["code"] == "KEYWORD_TARGET" and "lower than recomputed" in r["message"]
+            for r in low_res["validation"]
+        ), low_res["validation"])
+
+        # 3. exclusions[*].variants work for ALL kinds and substring catches German compounds
+        for kind, leak in (("competitor_brand", "RivalBrandSiebträger"), ("unsupported_term", "AltCodeSiebträger")):
+            with self.subTest(kind=kind, leak=leak):
+                comp = self.compact_cup_input()
+                comp["exclusions"] = [{
+                    "display": "[排除]", "term": "RivalBrand", "variants": ["AltCode"],
+                    "reason": "禁止词", "kind": kind,
+                }]
+                comp["draft"]["bullets"][1] = f"Design: {leak} for brewing"
+                comp_res = pipeline.run(comp)
+                self.assertFalse(comp_res["hard_pass"])
+                self.assertTrue(any(r["code"] == "BLOCKED_TERM" for r in comp_res["validation"]))
+
+        # 4. --format json error path emits valid JSON instead of TSV
+        proc = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(HERE / "run_listing_pipeline.py"),
+             "--format", "json", "--file", str(HERE / "nonexistent_payload_xyz.json")],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 1)
+        err_obj = json.loads(proc.stdout)
+        self.assertFalse(err_obj["hard_pass"])
+        self.assertEqual(err_obj["error"]["code"], "INPUT")
+        self.assertEqual(err_obj["validation"][0]["code"], "INPUT")
 
 
 if __name__ == "__main__":

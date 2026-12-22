@@ -162,6 +162,32 @@ class SetupAntigravityMountTests(unittest.TestCase):
                 self.setup.build_agent_override_view(skill, "codex", dry_run=False)
                 self.assertEqual(entrypoint.read_bytes(), source.read_bytes())
 
+    def test_override_view_includes_platforms_directory(self) -> None:
+        skill_root = self.fake_skills_dir / "beta-override"
+        win_dir = skill_root / "platforms" / "win"
+        win_dir.mkdir(parents=True)
+        script_file = win_dir / "start-cdp-proxy.ps1"
+        script_file.write_text("Write-Host 'ok'\n", encoding="utf-8")
+
+        codex_override = skill_root / "agents" / "codex"
+        codex_override.mkdir(exist_ok=True)
+        (codex_override / "SKILL.md").write_text(
+            "---\nname: beta-override\ndescription: Codex override\n---\n",
+            encoding="utf-8",
+        )
+        skill = next(s for s in self.setup.discover_skills() if s["name"] == "beta-override")
+
+        modes = (True,) if self.setup.use_managed_copy_mode() else (False, True)
+        for agent_name in ("antigravity", "codex"):
+            for managed_copy in modes:
+                with self.subTest(agent=agent_name, managed_copy=managed_copy), mock.patch.object(
+                    self.setup, "use_managed_copy_mode", return_value=managed_copy
+                ):
+                    view = self.setup.build_agent_override_view(skill, agent_name, dry_run=False)
+                    mounted_script = view / "platforms" / "win" / "start-cdp-proxy.ps1"
+                    self.assertTrue(mounted_script.is_file(), f"Missing {mounted_script}")
+                    self.assertEqual(mounted_script.read_text(encoding="utf-8"), "Write-Host 'ok'\n")
+
     def test_fresh_mount_uses_direct_links_with_absolute_targets_and_no_skills_json(self) -> None:
         all_skills = self.setup.discover_skills()
         selected, excluded = self.setup.select_skills(all_skills, maintainer_mode=True, only_arg=None)

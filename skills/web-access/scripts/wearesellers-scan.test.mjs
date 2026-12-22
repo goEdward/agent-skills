@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  parseCliArgs,
   parseSearchResultHtml,
   parseQuestionStaticHtml,
   scorePostQuality,
@@ -177,4 +178,19 @@ test('short-question posts with high followers (>=30) are rescued into hidden ge
   );
   assert.equal(sel.hiddenGemTop.length, 1);
   assert.equal(sel.hiddenGemTop[0].id, '30001');
+});
+
+test('parseQuestionStaticHtml supports single-quoted class attributes and parseCliArgs supports --flag=value', () => {
+  const singleQuoted = `
+    <div class='aw-question-detail'>
+      <h1>单引号属性测试</h1>
+      <div class='content markitup-box'><p>正文内容正常提取</p></div>
+    </div>`;
+  const parsed = parseQuestionStaticHtml(singleQuoted);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.opBody, '正文内容正常提取');
+
+  const cli = parseCliArgs(['survey', '--queries=精铺,测款', '--mode=quick', '--no-cache', '--pages', '3']);
+  assert.equal(cli.command, 'survey');
+  assert.deepEqual(cli.opts, { queries: '精铺,测款', mode: 'quick', 'no-cache': true, pages: '3' });
 });
