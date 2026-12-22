@@ -638,26 +638,31 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
                     notify.assert_called_once_with("a"*40, monitor.SUCCESS if result == "success" else "CI did not pass")
                     self.assertEqual(json.loads(path.read_text())["conclusion"], result)
 
-    def test_ci_retries_only_confirmed_runner_failure_once(self):
+    def test_ci_retries_only_confirmed_runner_failure_once_per_attempt(self):
         worker = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("ci_monitor.py")))
         retry = worker["retry_runner_failure"]
         job = {"id": 42, "name": "Verify on macos-latest", "conclusion": "cancelled", "steps": []}
         infra = {"annotation_level": "failure",
                  "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
-        run = {"attempt": 1, "databaseId": 27}
-        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as post:
+        run = {"attempt": 1, "databaseId": 27, "status": "completed", "conclusion": "cancelled",
+               "headSha": "a"*40, "headBranch": "main"}
+        fresh = {"id": 27, "run_attempt": 1, "event": "push", "status": "completed",
+                 "head_sha": run["headSha"], "head_branch": "main", "conclusion": "cancelled"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as post, \
+                mock.patch("time.sleep") as sleep, mock.patch("time.monotonic", return_value=0):
             path = Path(tmp) / "state.json"
             with mock.patch.dict(retry.__globals__, {"github_json": mock.Mock(side_effect=[
                 {"jobs": [job]}, [{"annotation_level": "failure", "message": "Unknown reason"}],
                 {"jobs": [{**job, "steps": [{"name": "Run tests"}]}]},
-                {"jobs": [job]}, [infra],
+                {"jobs": [job]}, [infra], fresh,
             ])}):
-                self.assertIsNone(retry("gh", "a/b", run, path))
-                self.assertIsNone(retry("gh", "a/b", run, path))
+                self.assertIsNone(retry("gh", "a/b", run, path, worker["Budget"](7200)))
+                self.assertIsNone(retry("gh", "a/b", run, path, worker["Budget"](7200)))
                 post.assert_not_called()
-                self.assertEqual(retry("gh", "a/b", run, path), "requested")
-                self.assertIsNone(retry("gh", "a/b", run, path))
-                self.assertIsNone(retry("gh", "a/b", {**run, "attempt": 2}, path))
+                self.assertEqual(retry("gh", "a/b", run, path, worker["Budget"](7200)), "requested")
+                self.assertEqual(retry("gh", "a/b", run, path, worker["Budget"](7200)), "request_unconfirmed")
+                self.assertEqual(retry("gh", "a/b", dict(run, attempt=4), path, worker["Budget"](7200)), "exhausted")
+                sleep.assert_called_once_with(60)
                 post.assert_called_once()
                 self.assertEqual(post.call_args.args[0][-1], "repos/a/b/actions/jobs/42/rerun")
 

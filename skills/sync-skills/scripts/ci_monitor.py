@@ -1,4 +1,4 @@
-"""Bounded local GitHub Actions observer for one pushed SHA. Retry a confirmed hosted runner failure once."""
+"""Bounded local GitHub Actions observer for one pushed SHA. Retry confirmed runner allocation failures."""
 import errno
 import json
 import os
@@ -14,6 +14,8 @@ from pathlib import Path
 SUCCESS = "CI passed on macOS and Windows"
 MAX_WAIT = 7200
 INTERVALS = (30, 60, 120)
+RETRY_DELAYS = (60, 300, 900)
+PLATFORMS = {"Verify on macos-latest", "Verify on windows-latest"}
 
 
 def notify(sha: str, label: str) -> bool:
@@ -66,20 +68,40 @@ def remember(slug, branch, sha, state):
         result = "checks_unverified"
     elif state["status"] == "completed":
         result = state.get("conclusion")
-        required = {"Verify on macos-latest", "Verify on windows-latest"}
-        if result == "success" and not required.issubset(state.get("verifiedChecks", [])):
+        if result == "cancelled" and state.get("retry") in ("exhausted", "deadline_reached"):
+            result = "checks_unverified"
+        if result == "success" and not PLATFORMS.issubset(state.get("verifiedChecks", [])):
             result = "checks_unverified"
     else:
         return
     inbox("record", slug, branch, sha, "ci.yml", state.get("databaseId"), state.get("attempt"), result)
 
 
-def query(gh: str, slug: str, sha: str, branch=None) -> dict:
+class Budget:
+    """Count suspended laptop time even if the monotonic clock pauses."""
+    def __init__(self, seconds):
+        self.end = time.monotonic() + seconds
+        self.wall_end = time.time() + seconds
+
+    def remaining(self):
+        return min(self.end - time.monotonic(), self.wall_end - time.time())
+
+
+def api_timeout(deadline):
+    if deadline is None:
+        return 25
+    remaining = deadline.remaining()
+    if remaining <= 0:
+        raise TimeoutError("CI monitor deadline reached")
+    return min(25, remaining)
+
+
+def query(gh: str, slug: str, sha: str, branch=None, deadline=None) -> dict:
     response = subprocess.run(
         [gh, "run", "list", "--repo", slug, "--commit", sha, "--event", "push",
          "--workflow", "ci.yml", *(["--branch", branch] if branch else []),
          "--limit", "1", "--json", "status,conclusion,url,headSha,headBranch,databaseId,attempt"],
-        check=True, capture_output=True, timeout=25,
+        check=True, capture_output=True, timeout=api_timeout(deadline),
     )
     runs = json.loads(response.stdout)
     if not runs:
@@ -88,55 +110,100 @@ def query(gh: str, slug: str, sha: str, branch=None) -> dict:
     if run["headSha"] != sha or (branch and run.get("headBranch") != branch):
         raise ValueError("Unexpected commit")
     if run.get("status") == "completed" and run.get("conclusion") == "success":
-        jobs = github_json(gh, f"repos/{slug}/actions/runs/{run['databaseId']}/jobs")["jobs"]
+        jobs = github_json(gh, f"repos/{slug}/actions/runs/{run['databaseId']}/jobs", deadline)["jobs"]
         passed = {job["name"] for job in jobs if job.get("conclusion") == "success"}
-        missing = {"Verify on macos-latest", "Verify on windows-latest"} - passed
+        missing = PLATFORMS - passed
         run["verifiedChecks"] = sorted(passed)
         if missing:
             run.update(status="checks_unverified", missingChecks=sorted(missing), conclusion="")
     return run
 
 
-def github_json(gh: str, endpoint: str) -> dict | list:
-    response = subprocess.run([gh, "api", endpoint], check=True, capture_output=True, timeout=25)
+def github_json(gh: str, endpoint: str, deadline=None) -> dict | list:
+    response = subprocess.run([gh, "api", endpoint], check=True, capture_output=True, timeout=api_timeout(deadline))
     return json.loads(response.stdout)
 
 
-def retry_runner_failure(gh: str, slug: str, run: dict, path: Path) -> str | None:
-    """Requeue one macOS job using GitHub's own failure annotation."""
-    run_id = run.get("databaseId")
-    if run.get("attempt") != 1 or not isinstance(run_id, int):
-        return None
-    reservation = path.with_name(f"{path.stem}-{run_id}.retry")
-    if reservation.exists():
-        return None
-    jobs = github_json(gh, f"repos/{slug}/actions/runs/{run_id}/attempts/1/jobs")["jobs"]
+def retry_target(gh, slug, run_id, attempt, deadline):
+    """Never target a job that executed steps or lacks the hosted-runner annotation."""
+    root = f"repos/{slug}/actions/runs/{run_id}"
+    page = github_json(gh, f"{root}/attempts/{attempt}/jobs", deadline)
+    jobs = page["jobs"]
+    candidates = {}
     for job in jobs:
-        if (job.get("name") != "Verify on macos-latest" or job.get("steps")
-                or job.get("conclusion") not in {"failure", "cancelled"}):
+        name = job.get("name")
+        job_id = job.get("id")
+        if (name not in PLATFORMS or job.get("steps") != []
+                or job.get("conclusion") not in {"failure", "cancelled"}
+                or job.get("run_attempt", attempt) != attempt
+                or not isinstance(job_id, int) or job_id <= 0):
             continue
-        job_id = job["id"]
-        if not isinstance(job_id, int):
+        # The check run and Actions job can have different IDs.
+        check = re.search(r"/check-runs/([0-9]+)$", job.get("check_run_url") or "")
+        if job.get("check_run_url") and not check:
             continue
-        annotations = github_json(gh, f"repos/{slug}/check-runs/{job_id}/annotations")
-        if not any(a.get("annotation_level") == "failure" and
-                   "job was not acquired by Runner of type hosted" in a.get("message", "")
-                   for a in annotations):
-            continue
-        # Reserve before writing to GitHub, including when two monitors see the same failure.
-        try:
-            reservation.touch(exist_ok=False)
-        except FileExistsError:
-            return None
-        try:
-            subprocess.run([gh, "api", "--method", "POST",
-                            f"repos/{slug}/actions/jobs/{job_id}/rerun"],
-                           check=True, capture_output=True, timeout=25)
-        except (OSError, subprocess.SubprocessError):
-            # A timeout may hide an accepted rerun. Keep the reservation.
-            return "request_unconfirmed"
-        return "requested"
+        check_id = check[1] if check else job_id
+        annotations = github_json(gh, f"repos/{slug}/check-runs/{check_id}/annotations", deadline)
+        if any(a.get("annotation_level") == "failure" and
+               "job was not acquired by runner of type hosted" in (a.get("message") or "").lower()
+               for a in annotations):
+            candidates[name] = job_id
+    if len(candidates) == 1:
+        return f"repos/{slug}/actions/jobs/{next(iter(candidates.values()))}/rerun"
+    # Only use the batch endpoint for the complete, independently verified matrix.
+    if (candidates.keys() == PLATFORMS and len(jobs) == len(PLATFORMS)
+            and page.get("total_count", len(jobs)) == len(jobs)):
+        return f"{root}/rerun-failed-jobs"
     return None
+
+
+def retry_runner_failure(gh, slug, run, path, deadline):
+    run_id, attempt = run.get("databaseId"), run.get("attempt")
+    if (not isinstance(run_id, int) or run_id <= 0 or not isinstance(attempt, int)
+            or attempt < 1 or run.get("conclusion") not in ("failure", "cancelled")
+            or run.get("status") != "completed"):
+        return None
+    if attempt > len(RETRY_DELAYS):
+        return "exhausted"
+    # Keep the original first-attempt marker across upgrades.
+    suffix = "" if attempt == 1 else f"-{attempt}"
+    reservation = path.with_name(f"{path.stem}-{run_id}{suffix}.retry")
+    if reservation.exists():
+        return "request_unconfirmed"
+    endpoint = retry_target(gh, slug, run_id, attempt, deadline)
+    if not endpoint:
+        return None
+    delay = RETRY_DELAYS[attempt - 1]
+    if deadline.remaining() <= delay:
+        return "deadline_reached"
+    save(path, dict(run, status="retry_wait", retryAt=time.time() + delay,
+                    retryNumber=attempt, conclusion=""))
+    time.sleep(delay)
+    if deadline.remaining() <= 0:
+        return "deadline_reached"
+
+    # Someone may have rerun it manually while we were waiting.
+    fresh = github_json(gh, f"repos/{slug}/actions/runs/{run_id}", deadline)
+    if (fresh.get("id") != run_id or fresh.get("event") != "push"
+            or fresh.get("head_sha") != run["headSha"]
+            or fresh.get("head_branch") != run.get("headBranch")):
+        return "diagnosis_unavailable"
+    if (fresh.get("status") != "completed" or fresh.get("run_attempt") != attempt
+            or fresh.get("conclusion") != run["conclusion"]):
+        return "superseded"
+    if deadline.remaining() <= 0:
+        return "deadline_reached"
+    try:
+        reservation.touch(exist_ok=False)
+    except FileExistsError:
+        return "request_unconfirmed"
+    try:
+        subprocess.run([gh, "api", "--method", "POST", endpoint],
+                       check=True, capture_output=True, timeout=api_timeout(deadline))
+    except (OSError, subprocess.SubprocessError):
+        # The server may have accepted the POST. Do not send it again.
+        return "request_unconfirmed"
+    return "requested"
 
 
 def save(path: Path, state: dict) -> None:
@@ -169,15 +236,15 @@ def monitor(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
 
 
 def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
-    deadline = time.monotonic() + MAX_WAIT
+    deadline = Budget(MAX_WAIT)
     errors = 0
     state = {"headSha": sha, "repository": slug, "status": "waiting_for_run"}
     previous_attempt_until = 0.0
     previous_phase = None
     interval = 0
-    while time.monotonic() < deadline:
+    while deadline.remaining() > 0:
         try:
-            current = query(gh, slug, sha, branch)
+            current = query(gh, slug, sha, branch, deadline)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             errors += 1
             if errors >= 4:
@@ -185,13 +252,17 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
                 break
         else:
             errors = 0
-            if (previous_attempt_until and current.get("attempt") == 1
-                    and current.get("status") == "completed"):
-                # A delayed attempt 2 must not turn attempt 1 into a new failure.
+            if previous_attempt_until and (
+                    current.get("databaseId") != state.get("databaseId")
+                    or current.get("attempt", 0) <= state["attempt"]):
+                # GitHub can keep returning the previous attempt after accepting a POST.
                 if time.monotonic() >= previous_attempt_until:
                     state["status"] = "retry_unconfirmed"
                     break
             else:
+                previous_attempt_until = 0.0
+                if current.get("attempt") != state.get("attempt"):
+                    state.pop("retry", None)
                 state.update(current)
             if state["status"] == "checks_unverified":
                 break
@@ -199,15 +270,17 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
                 if state.get("conclusion") in ("success", "skipped", "neutral"):
                     break
                 try:
-                    retry = retry_runner_failure(gh, slug, state, path)
+                    retry = retry_runner_failure(gh, slug, state, path, deadline)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                     retry = "diagnosis_unavailable"
                 if retry:
                     state["retry"] = retry
+                if retry == "requested":
+                    state["retriesRequested"] = state.get("retriesRequested", 0) + 1
                 if retry == "request_unconfirmed":
                     state.update(status="retry_unconfirmed", conclusion="")
                     break
-                if retry != "requested":
+                if retry not in ("requested", "superseded"):
                     break
                 previous_attempt_until = time.monotonic() + 120
                 state.update(status="retry_requested", conclusion="")
@@ -217,7 +290,7 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
         previous_phase = phase
         save(path, state)
         delay = 30 if state["status"] == "retry_requested" else INTERVALS[interval]
-        time.sleep(max(0, min(delay, deadline - time.monotonic())))
+        time.sleep(max(0, min(delay, deadline.remaining())))
     else:
         state["status"] = "monitor_timeout"
     labels = {"checks_unverified": "CI platform checks missing or skipped",

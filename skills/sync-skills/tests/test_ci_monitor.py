@@ -69,6 +69,118 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.now, 120)
         retry.assert_called_once()
 
+    @staticmethod
+    def failed(attempt):
+        return {"attempt": attempt, "databaseId": 27, "status": "completed",
+                "conclusion": "failure", "headSha": SHA, "headBranch": "main"}
+
+    @staticmethod
+    def evidence(attempt, platforms=("windows",), **changes):
+        jobs = [{"id": 100*attempt+i, "run_attempt": attempt, "name": f"Verify on {os}-latest",
+                 "steps": [], "conclusion": "failure", "check_run_url": f"https://api.github.com/check-runs/{i+400}"}
+                for i, os in enumerate(platforms)]
+        annotation = [{"annotation_level": "failure",
+                       "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}]
+        fresh = dict({"id": 27, "run_attempt": attempt, "event": "push", "status": "completed",
+                      "conclusion": "failure", "head_sha": SHA, "head_branch": "main"}, **changes)
+        return [{"jobs": jobs}, *[annotation for _ in jobs], fresh]
+
+    def test_both_platforms_use_three_delays_then_record_once(self):
+        # Stale responses after *every* POST must never trigger a duplicate.
+        self.query.side_effect = [self.failed(i) for i in (1, 1, 2, 2, 3, 3, 4)]
+        data = self.evidence(1, ("macos",)) + self.evidence(2) + self.evidence(3, ("macos", "windows"))
+        with (mock.patch.object(CI, "github_json", side_effect=data) as api,
+              mock.patch.object(CI.subprocess, "run") as post, mock.patch.object(CI, "inbox") as inbox):
+            CI.monitor("gh", SLUG, SHA, self.path, "main")
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(state["retriesRequested"], 3)
+        self.assertEqual(state["retry"], "exhausted")
+        self.assertEqual(self.delays, [60, 30, 30, 300, 30, 30, 900, 30, 30])
+        self.assertEqual([c.args[0][-1] for c in post.call_args_list], [
+            f"repos/{SLUG}/actions/jobs/100/rerun", f"repos/{SLUG}/actions/jobs/200/rerun",
+            f"repos/{SLUG}/actions/runs/27/rerun-failed-jobs"])
+        self.assertTrue(all(c.args[0][1:4] == ["api", "--method", "POST"] for c in post.call_args_list))
+        self.assertIn("/check-runs/400/annotations", api.call_args_list[1].args[1])
+        self.assertIn("/attempts/2/jobs", api.call_args_list[3].args[1])
+        inbox.assert_called_once_with("record", SLUG, "main", SHA, "ci.yml", 27, 4, "failure")
+        self.notify.assert_called_once()
+
+    def test_mixed_failure_only_retries_eligible_job(self):
+        data = self.evidence(1)
+        data[0]["jobs"].append({"id": 88, "name": "Verify on macos-latest", "conclusion": "failure",
+                                "steps": [{"name": "Unit tests", "conclusion": "failure"}]})
+        self.query.side_effect = [self.failed(1), dict(self.failed(2), conclusion="success")]
+        with (mock.patch.object(CI, "github_json", side_effect=data),
+              mock.patch.object(CI.subprocess, "run") as post):
+            self.assertEqual(self.observe()["conclusion"], "success")
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[0][-1], f"repos/{SLUG}/actions/jobs/100/rerun")
+
+    def test_retry_wait_rechecks_manual_rerun(self):
+        self.query.side_effect = [self.failed(2), dict(self.failed(3), conclusion="success")]
+        def check_wait(gh, endpoint, deadline):
+            waiting = json.loads(self.path.read_text(encoding="utf-8"))
+            self.assertEqual(waiting["status"], "retry_wait")
+            self.assertEqual(waiting["retryAt"], self.now)
+            self.assertEqual(waiting["retryNumber"], 2)
+            return self.evidence(2, run_attempt=3)[-1]
+        data = self.evidence(2)
+        def api(*args):
+            return data.pop(0) if len(data) > 1 else check_wait(*args)
+        with mock.patch.object(CI, "github_json", side_effect=api), mock.patch.object(CI.subprocess, "run") as post:
+            self.assertEqual(self.observe()["conclusion"], "success")
+            post.assert_not_called()
+
+    def test_no_retry_when_remaining_time_too_short(self):
+        self.query.return_value = self.failed(3)
+        with (mock.patch.object(CI, "MAX_WAIT", 899),
+              mock.patch.object(CI, "github_json", side_effect=self.evidence(3)),
+              mock.patch.object(CI.subprocess, "run") as post):
+            state = self.observe()
+            self.assertEqual(state["retry"], "deadline_reached")
+            self.assertEqual(state["conclusion"], "failure")
+            self.assertEqual(self.now, 0)
+            post.assert_not_called()
+
+    def test_laptop_sleep_counts_towards_two_hour_limit(self):
+        self.query.return_value = self.failed(1)
+        def suspend(seconds):
+            self.advance(seconds)
+            CI.time.time = lambda: 7300
+        CI.time.sleep = suspend
+        with (mock.patch.object(CI, "github_json", side_effect=self.evidence(1)),
+              mock.patch.object(CI.subprocess, "run") as post):
+            state = self.observe()
+            self.assertEqual(state["retry"], "deadline_reached")
+            post.assert_not_called()
+
+    def test_no_batch_rerun_if_matrix_is_incomplete(self):
+        data = self.evidence(1, ("macos", "windows"))
+        data[0]["total_count"] = 3
+        self.query.return_value = self.failed(1)
+        with (mock.patch.object(CI, "github_json", side_effect=data),
+              mock.patch.object(CI.subprocess, "run") as post):
+            self.assertEqual(self.observe()["conclusion"], "failure")
+            self.assertFalse(self.delays)
+            post.assert_not_called()
+
+    def test_ambiguous_post_is_never_repeated(self):
+        self.query.return_value = self.failed(2)
+        with (mock.patch.object(CI, "github_json", side_effect=self.evidence(2)),
+              mock.patch.object(CI.subprocess, "run", side_effect=TimeoutError) as post):
+            self.assertEqual(self.observe()["status"], "retry_unconfirmed")
+            self.notify.reset_mock()
+            self.assertEqual(self.observe()["status"], "retry_unconfirmed")
+            post.assert_called_once()
+
+    def test_unrelated_or_changed_run_cannot_be_retried(self):
+        for change in ({"id": 28}, {"head_sha": "b"*40}, {"event": "pull_request"}, {"head_branch": "dev"}):
+            with (self.subTest(change=change), mock.patch.object(CI, "github_json", side_effect=self.evidence(1, **change)),
+                  mock.patch.object(CI.subprocess, "run") as post):
+                self.assertEqual(CI.retry_runner_failure("gh", SLUG, self.failed(1), self.path, CI.Budget(7200)),
+                                 "diagnosis_unavailable")
+                post.assert_not_called()
+
     def test_duplicate_worker_cannot_query_or_notify(self):
         def compete(*args):
             if self.query.call_count == 1:
