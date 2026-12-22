@@ -195,7 +195,8 @@ test('survey auto-focuses shared entity tokens, rescues title-only hot posts, de
   }, parseSearchResultHtml, parseQuestionStaticHtml);
 
   assert.deepEqual(result.items.map(x => x.id).sort(), ['11', '12']);
-  assert.equal(result.screened, 3);
+  assert.equal(result.screened, 2);
+  assert.equal(result.titleOnly, 1);
 
   // Chinese Cloudflare challenge must stop immediately
   const cf = await survey({ ...plan({ queries: 'muse' }), delay: 0 }, async () => reply('<title>请稍候…</title>正在验证您是否是真人'), parseSearchResultHtml, parseQuestionStaticHtml);
@@ -248,4 +249,19 @@ test('runSurvey sends Chrome User-Agent and never caches login walls, verificati
   assert.equal(files.length, 1, `expected only question 101 cached, got ${files.length}`);
   const cached = JSON.parse(fs.readFileSync(path.join(cacheDir, files[0]), 'utf8'));
   assert.equal(cached.url, 'https://www.wearesellers.com/question/101');
+});
+
+test('login walls stop dispatch, title-only candidates stay unread', async () => {
+  const rows = Array.from({ length: 6 }, (_, i) => ({ id: String(i + 1), title: 'muse', replies: 5, followers: 1 }));
+  const opts = { ...plan({ queries: 'muse', pages: 1, concurrency: 1 }), delay: 0 };
+  const run = html => survey(opts, async () => reply(html), () => rows, parseQuestionStaticHtml);
+  const blocked = await run('请先登录');
+  assert.equal(blocked.stopped, 'login_wall');
+  assert.equal(blocked.requests, 2);
+  const titles = await run('<h1>muse</h1><div class="content markitup-box"></div>');
+  assert.equal(titles.layer, 'index');
+  assert.equal(titles.screened, 0);
+  assert.equal(titles.titleOnly, 6);
+  assert.equal(titles.unreadBodies, 6);
+  assert.ok(titles.items.length);
 });

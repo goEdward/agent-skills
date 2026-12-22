@@ -148,34 +148,43 @@ export function formatHnItemText(it) {
   }
   return lines.join('\n');
 }
+export function clipText(text, budget) {
+  const cut = Math.max(0, budget);
+  return text.slice(0, cut).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function formatBudgetedBlocks(items, formatItem, summarizeOmitted, maxChars) {
   const blocks = items.map(formatItem);
-  if (!maxChars || maxChars <= 0) return blocks.join('\n\n');
-  const out = [];
-  let used = 0;
-  let omittedStart = -1;
+  const full = blocks.join('\n\n');
+  if (!maxChars || maxChars <= 0 || full.length <= maxChars) return full;
+  let output = '';
   for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    const sep = out.length ? 2 : 0;
-    if (used + sep + block.length <= maxChars || out.length === 0) {
-      if (out.length === 0 && block.length > maxChars) {
-        out.push(block.slice(0, Math.max(200, maxChars - 40)) + '\n... [truncated by --max-chars]');
-        used = out[0].length;
-        omittedStart = i + 1;
-        break;
-      }
-      out.push(block);
-      used += sep + block.length;
-    } else {
-      omittedStart = i;
-      break;
+    const block = (i ? '\n\n' : '') + blocks[i];
+    const remaining = blocks.length - i - 1;
+    const note = remaining ? '\n\n[omitted ' + remaining + ' item(s)]' : '';
+    if (output.length + block.length + note.length <= maxChars) {
+      output += block;
+      continue;
     }
+    let omitted = i;
+    if (!i) {
+      const marker = '\n... [truncated by --max-chars]';
+      const room = maxChars - note.length - marker.length;
+      if (room < 1) return clipText('[omitted ' + items.length + ' item(s)]', maxChars);
+      output = clipText(block, room) + marker;
+      omitted++;
+    }
+    if (omitted < items.length) {
+      output += '\n\n[omitted ' + (items.length - omitted) + ' item(s)]';
+      for (const item of items.slice(omitted)) {
+        const line = '\n' + summarizeOmitted(item);
+        if (output.length + line.length > maxChars) break;
+        output += line;
+      }
+    }
+    break;
   }
-  if (omittedStart !== -1 && omittedStart < items.length) {
-    const rest = items.slice(omittedStart).map(summarizeOmitted).join('\n');
-    out.push(`[budget ${maxChars} chars reached; omitted ${items.length - omittedStart} item(s)]:\n${rest}`);
-  }
-  return out.join('\n\n');
+  return output;
 }
 
 function collectQueries(positional, flags) {

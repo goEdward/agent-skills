@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  clipText,
   formatBudgetedBlocks,
   formatHnItemText,
   formatV2exTopicText,
@@ -148,7 +149,10 @@ export async function runResearchBatch(spec, options = {}) {
     }
   }
 
+  const details = [...(out.v2ex?.topics || []), ...(out.hn || [])];
   const coverage = {
+    partialItems: details.filter(item => item.status === "partial").length,
+    detailErrors: details.filter(item => item.error).length,
     v2exQueries: v2exQueries.length,
     v2exTopics: out.v2ex?.topics?.length ?? 0,
     v2exRepliesReturned: (out.v2ex?.topics || []).reduce((s, t) => s + (t.returned || 0), 0),
@@ -195,7 +199,7 @@ export function allocateBudgets(needs, totalBudget) {
     if (!small.length) {
       let extra = remaining - share * pending.length;
       for (const k of pending) {
-        alloc[k] = Math.max(1, share + (extra > 0 ? 1 : 0));
+        alloc[k] = share + (extra > 0 ? 1 : 0);
         if (extra > 0) extra--;
       }
       break;
@@ -256,25 +260,28 @@ export function formatResearchBatchText(result, maxChars = 8000) {
     const rawLen = blocks.join('\n\n').length;
     needs[ch.key] = Math.max(120, rawLen);
   }
-  const overhead = Math.min(350, Math.floor(Math.max(0, maxChars) * 0.25));
-  const alloc = allocateBudgets(needs, Math.max(1, maxChars - overhead));
-
-  const sections = [];
-  for (const key of ['v2ex', 'hn', 'wearesellers', 'pages']) {
-    const ch = channels.find((c) => c.key === key);
-    if (ch) {
-      const blocks = formattedByChannel.get(key);
-      const body = formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, alloc[key]);
-      sections.push(`${ch.header}\n${body}`);
-    } else if (result.errors?.[key]) {
-      const label =
-        key === 'v2ex' ? 'V2EX' : key === 'hn' ? 'Hacker News' : key === 'wearesellers' ? 'WeAreSellers' : 'Pages';
-      sections.push(`## ${label} Error\n${result.errors[key]}`);
-    }
+  const labels = { v2ex: 'V2EX', hn: 'Hacker News', wearesellers: 'WeAreSellers', pages: 'Pages' };
+  for (const [key, error] of Object.entries(result.errors || {})) {
+    channels.push({ key, header: '## ' + labels[key] + ' Error', error: String(error) });
+    needs[key] = String(error).length;
   }
-
-  sections.push(`## Coverage\n${JSON.stringify(result.coverage)}`);
-  return sections.join('\n\n') + '\n';
+  const footer = '## Coverage\n' + JSON.stringify(result.coverage) + '\n';
+  const overhead = channels.reduce((sum, ch) => sum + ch.header.length + 3, footer.length);
+  if (overhead >= maxChars) {
+    if (footer.length <= maxChars) return footer;
+    const counts = result.coverage;
+    const errors = (counts.channelErrors || 0) + (counts.detailErrors || 0) + (counts.pagesFailedOrSkipped || 0);
+    return clipText('## Coverage\nerrors=' + errors + ' partial=' + (counts.partialItems || 0) + ' [truncated]\n', maxChars);
+  }
+  const alloc = allocateBudgets(needs, maxChars - overhead);
+  const sections = channels.map(ch => {
+    const blocks = formattedByChannel.get(ch.key);
+    const limit = alloc[ch.key];
+    const body = !limit ? '' : ch.error != null ? clipText(ch.error, limit)
+      : formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, limit);
+    return ch.header + '\n' + body;
+  });
+  return [...sections, footer].join('\n\n');
 }
 
 function parsePositiveIntFlag(name, raw) {
@@ -335,6 +342,7 @@ async function main() {
         'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--wearesellers QUERY ...] [--url URL ...] [--stdin]',
         'WeAreSellers: [--wearesellers-mode quick|normal|deep|large] [--wearesellers-must SPEC] [--wearesellers-terms TERMS]',
         'Discussion: [--limit N] [--since YYYY-MM-DD] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
+        'Text budget includes coverage. Detail errors keep partial output and set exit code 1.',
         'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
       ].join('\n'),
     );
@@ -379,7 +387,7 @@ async function main() {
   } else {
     process.stdout.write(formatResearchBatchText(result, maxChars));
   }
-  if (result.coverage.channelErrors || result.coverage.pagesFailedOrSkipped) process.exitCode = 1;
+  if (result.coverage.channelErrors || result.coverage.detailErrors || result.coverage.pagesFailedOrSkipped) process.exitCode = 1;
 }
 
 if (isDirectRun(import.meta.url)) {

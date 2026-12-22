@@ -83,3 +83,26 @@ test('decodeBytes falls back to utf-8 on unsupported or malformed charset labels
   assert.match(decodeBytes(bytes, 'text/html; charset=bogus-charset-xyz'), /你好世界/);
   assert.match(decodeBytes(bytes, 'text/html'), /你好世界/);
 });
+
+test('concurrent same-key cache replacements always publish complete records', async t => {
+  const { Worker } = await import('node:worker_threads');
+  const { writeCache } = await import('./lib/cache.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-race-'));
+  t.after(() => fs.rm(dir, { force: true, recursive: true }));
+  const file = path.join(dir, 'entry.json');
+  const url = 'https://example.org/cache';
+  assert.ok(writeCache(file, { url }, 60000));
+  const code = [
+    'import { writeCache, readCache } from ' + JSON.stringify(new URL('./lib/cache.mjs', import.meta.url).href),
+    'import { workerData } from "node:worker_threads"',
+    'const {file, url} = workerData',
+    'for (let i = 0; i < 75; i++) {',
+    '  if (!writeCache(file, {url, i}, 60000)) throw Error("write failed")',
+    '  if (!readCache(file, 60000)) throw Error("reader missed published record")',
+    '}',
+  ].join('\n');
+  const results = await Promise.allSettled(Array.from({length: 4}, () =>
+    once(new Worker(new URL('data:text/javascript,' + encodeURIComponent(code)), { workerData: { file, url } }), 'exit')));
+  for (const result of results) assert.deepEqual(result.value, [0], result.reason?.message);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+});

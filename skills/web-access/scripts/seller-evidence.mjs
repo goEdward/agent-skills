@@ -110,7 +110,7 @@ export async function survey(options, get, parseIndex, parseBody) {
   }
   const seen = new Map();
   const skip = new Set(options.skip);
-  const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, stopped: null };
+  const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, titleOnly: 0, stopped: null };
   let lastStart = 0;
   const pace = async () => {
     if (!delay) return;
@@ -209,20 +209,26 @@ export async function survey(options, get, parseIndex, parseBody) {
   } else {
     candidates = balanced(allRows, depth);
   }
-  const bodies = await runPool(candidates, row => read('/question/' + row.id));
+  const bodies = await runPool(candidates, async row => {
+    const parsed = parseBody(await read('/question/' + row.id));
+    if (parsed.reason === 'login_wall') stats.stopped = 'login_wall';
+    return parsed;
+  });
   const screened = [];
   for (let j = 0; j < candidates.length; j++) {
     if (bodies[j] === undefined) continue;
     const row = candidates[j];
-    const parsed = parseBody(bodies[j]);
-    if (parsed.reason === 'login_wall') stats.stopped = 'login_wall';
+    const parsed = bodies[j];
     if (!parsed.ok) continue;
     const opBody = parsed.opBody || '';
-    if (!opBody && !row.replies && (row.followers || 0) < 10) continue;
-    stats.screened++;
+    if (opBody) stats.screened++;
+    else {
+      stats.titleOnly++;
+      if (!row.replies && (row.followers || 0) < 10) continue;
+    }
     screened.push({ ...row, ...evaluatePost({ ...row, opBody }, terms, year, must, coreTerms), excerpt: opBody ? clipEvidence(opBody, terms) : '' });
   }
-  stats.unreadBodies = candidates.length - screened.length;
+  stats.unreadBodies = candidates.length - stats.screened;
   const source = screened.length ? screened : candidates;
   let finalPool = source;
   if (must.length) {
@@ -235,8 +241,8 @@ export async function survey(options, get, parseIndex, parseBody) {
   }
   const selected = balanced(finalPool, top);
   const width = Math.max(32, Math.min(220, Math.floor(1550 / Math.max(1, selected.length))));
-  const coverage = '去重候选 ' + stats.indexed + ' 篇 → 预筛正文 ' + stats.screened + ' 篇 → 脚本推荐 ' + selected.length + ' 篇';
-  const result = boundedReport({ ...stats, coverage, layer: screened.length ? 'op' : 'index' },
+  const coverage = '去重候选 ' + stats.indexed + ' 篇 → 预筛正文 ' + stats.screened + ' 篇' + (stats.titleOnly ? '，另有仅标题 ' + stats.titleOnly + ' 篇' : '') + ' → 脚本推荐 ' + selected.length + ' 篇';
+  const result = boundedReport({ ...stats, coverage, layer: stats.screened ? 'op' : 'index' },
     selected.map(r => ({ id: r.id, title: r.title.slice(0, 55), date: r.date, replies: r.replies,
       score: r.score, dissent: r.dissent, excerpt: r.excerpt ? clipEvidence(r.excerpt, terms, width) : undefined })), 0, 7040);
   if (result.next !== null) {

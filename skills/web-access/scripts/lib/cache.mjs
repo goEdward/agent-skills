@@ -72,30 +72,20 @@ export function readCache(file, ttlMs, refresh = false) {
 }
 
 export function writeCache(file, payload, ttlMs) {
+  const temp = file + '.' + crypto.randomUUID() + '.tmp';
   try {
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false) return false;
     const data = {
       webAccessCache: 2,
       expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS),
       ...payload,
     };
-    fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(temp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, file);
     return true;
   } catch (err) {
-    if (err?.code === 'EEXIST') {
-      try {
-        if (fs.lstatSync(file).isFile()) {
-          fs.unlinkSync(file);
-          const data = {
-            webAccessCache: 2,
-            expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS),
-            ...payload,
-          };
-          fs.writeFileSync(file, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-          return true;
-        }
-      } catch {
-        return false;
-      }
+    if (err.code !== 'EEXIST') {
+      try { fs.unlinkSync(temp); } catch { /* nothing to clean up */ }
     }
     return false;
   }

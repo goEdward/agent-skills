@@ -158,3 +158,29 @@ test('research-batch validates numeric flags, respects small maxChars budgets, a
   assert.equal(blockedRes.coverage.channelErrors, 1);
   assert.match(blockedRes.errors.wearesellers, /Browser only/);
 });
+
+test('failed details are counted independently of channel errors', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    const topic = { id: 501, title: 'muse', replies: 8 };
+    if (url.includes('sov2ex.com/api/search')) return Response.json({ total: 1, hits: [{ _source: topic }] });
+    if (url.includes('/topics/show')) return Response.json([topic]);
+    if (url.includes('/api/v1/search')) return Response.json({ hits: [{ objectID: '21', title: 'muse', num_comments: 8 }] });
+    return new Response('unavailable', { status: 503 });
+  });
+  const result = await runResearchBatch({ v2ex: ['muse'], hn: ['muse'] }, { useCache: false });
+  assert.equal(result.coverage.channelErrors, 0);
+  assert.equal(result.coverage.partialItems, 2);
+  assert.equal(result.coverage.detailErrors, 2);
+});
+
+test('total text budget includes headers, summaries, errors, coverage and newline', () => {
+  const pages = Array.from({ length: 20 }, (_, id) => ({ id, title: 'a'.repeat(180), text: '🌲'.repeat(1000) }));
+  const result = { coverage: { channelErrors: 1 }, errors: { hn: 'bad'.repeat(1000) },
+    pages: { pages, coverage: { inputs: 20, returned: 20 } } };
+  for (const budget of [1, 8, 30, 91, 400, 800, 1201, 8000]) {
+    const text = formatResearchBatchText(result, budget);
+    assert.ok(text.length <= budget, String(text.length));
+    assert.doesNotMatch(text, /[\uD800-\uDFFF]/u);
+    if (budget >= 400) assert.match(text, /## Coverage/);
+  }
+});
