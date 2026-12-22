@@ -540,6 +540,28 @@ def build_agent_override_view(skill: dict[str, Any], agent_name: str, dry_run: b
     return view_skill_dir
 
 
+def matches_override_view(skill: dict[str, Any], agent: str, dst: Path) -> bool:
+    """Check the merged view without rebuilding the installed mount or traversing foreign links."""
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = build_agent_override_view(skill, agent, False, base=Path(tmp))
+            for entry in expected.rglob("*"):
+                actual = dst / entry.relative_to(expected)
+                if entry.is_symlink():
+                    if not actual.is_symlink() or actual.resolve(strict=True) != entry.resolve(strict=True):
+                        return False
+                elif actual.is_symlink():
+                    return False
+                elif entry.is_dir():
+                    if not actual.is_dir():
+                        return False
+                elif not actual.is_file() or actual.read_bytes() != entry.read_bytes():
+                    return False
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
 def mount_link_based_agent(
     agent_name: str,
     target_dir: Path,
@@ -1733,8 +1755,7 @@ def run_verify(
             return "missing"
 
         if points_into_repo(dst) and (dst / "SKILL.md").is_file():
-            if dst.resolve() != expected.resolve() or (override and
-                    (dst / "SKILL.md").read_bytes() != (override / "SKILL.md").read_bytes()):
+            if dst.resolve() != expected.resolve() or (override and not matches_override_view(skill_obj, agent_label, dst)):
                 errors.append(f"[{agent_label}] {sname}: wrong mount target or override")
                 return "wrong_target"
             md_err = validate_skill_md_visibility(dst / "SKILL.md")
@@ -2345,12 +2366,15 @@ def main() -> int:
         report_dependencies(summary, selected_names, quiet)
     if web and not args.uninstall and not args.rules_only:
         add_browser_mcp_report(summary, (c for c in CLIENTS if args.agent in ("all", c)))
-    summary["ok"] = not any(isinstance(v, dict) and v.get("skippedConflicts") for v in summary.values())
+    summary["ok"] = not any(
+        isinstance(v, dict) and (v.get("skippedConflicts") or v.get("conflicts"))
+        for v in summary.values()
+    )
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
         print_browser_mcp_report(summary)
-        print("\nDone." if summary["ok"] else "\nMount conflicts. Back up and move conflicting directories before retrying.")
+        print("\nDone." if summary["ok"] else "\nMount or rule conflicts. Review and back up conflicting paths before retrying.")
     return 0 if summary["ok"] else 1
 
 

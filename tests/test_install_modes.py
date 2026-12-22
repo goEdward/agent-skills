@@ -26,13 +26,37 @@ class InstallModes(unittest.TestCase):
         self.config = self.codex / "config.toml"
         self.agy = self.home / ".gemini/config/rules/web-access-routing.md"
 
-    def install(self, *opts):
+    def install(self, *opts, expected=0):
         env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
                    CODEX_HOME=str(self.codex), PYTHONUTF8="1")
         result = subprocess.run([sys.executable, str(self.repo / "setup.py"), "--json", *opts],
                                 cwd=self.repo, capture_output=True, encoding="utf-8", env=env)
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return json.loads(result.stdout)
+
+    def test_unmanaged_rule_conflict_fails_and_preserves_file(self):
+        self.agy.parent.mkdir(parents=True)
+        self.agy.write_bytes(b"personal")
+        report = self.install("--agent", "antigravity", "--only", "web-access", expected=1)
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.agy.read_bytes(), b"personal")
+
+    @unittest.skipIf(os.name == "nt", "link views only")
+    def test_verify_requires_merged_policy_and_script_targets(self):
+        opts = ("--agent", "codex", "--only", "web-access", "--no-rules")
+        mount = Path(self.install(*opts)["codexSkills"]["targetDir"]) / "web-access"
+        policy = mount / "references/site-patterns/wearesellers.com.md"
+        target = policy.resolve()
+        self.assertTrue(policy.is_symlink())
+        policy.unlink()
+        self.assertFalse(self.install(*opts, "--verify", expected=1)["ok"])
+        policy.symlink_to(target)
+        self.install(*opts, "--verify")
+        scripts = mount / "scripts"
+        self.assertTrue(scripts.is_symlink())
+        scripts.unlink()
+        scripts.symlink_to(self.repo / "skills/sync-skills/scripts", target_is_directory=True)
+        self.assertFalse(self.install(*opts, "--verify", expected=1)["ok"])
 
     def test_refresh_respects_per_client_rules_and_selection(self):
         self.agents.write_bytes(b"personal")
@@ -374,7 +398,7 @@ class InstallModes(unittest.TestCase):
         self.install("--update", "web-access")
         self.assertEqual(self.agy.read_bytes(), rule.read_bytes())
         self.agy.write_bytes(b"personal changes")
-        self.install(*opts)
+        self.assertFalse(self.install(*opts, expected=1)["ok"])
         self.assertEqual(self.agy.read_bytes(), b"personal changes")
 
     def test_non_web_and_personal_rule(self):
@@ -385,7 +409,7 @@ class InstallModes(unittest.TestCase):
         self.agy.write_bytes(b"personal")
         with self.assertRaisesRegex(AssertionError, "would prune"):
             self.install("--agent", "antigravity", "--only", "web-access")
-        report = self.install("--agent", "antigravity", "--only", "listing-generation,web-access")
+        report = self.install("--agent", "antigravity", "--only", "listing-generation,web-access", expected=1)
         self.assertIn(self.agy.name, report["antigravityRules"]["conflicts"])
         self.assertEqual(self.agy.read_bytes(), b"personal")
         self.assertFalse(self.agents.exists())
