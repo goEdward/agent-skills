@@ -1819,7 +1819,11 @@ def cmd_pull(repo: Path, refresh_setup: bool, user_mode: bool) -> int:
     return 0
 
 
-def start_ci_monitor(repo: Path, remote: str, sha: str) -> bool:
+def ci_helpers():
+    return runpy.run_path(str(Path(__file__).resolve().with_name("ci_monitor.py")))
+
+
+def start_ci_monitor(repo: Path, remote: str, sha: str, branch: str) -> bool:
     match = re.fullmatch(r"(?:https://github[.]com/|git@github[.]com:)([\w.-]+/[\w.-]+)", remote)
     if not match:
         print("CI monitor unavailable for this remote.")
@@ -1841,7 +1845,7 @@ def start_ci_monitor(repo: Path, remote: str, sha: str) -> bool:
     try:
         if not worker.is_file():
             raise FileNotFoundError(worker.name)
-        subprocess.Popen([sys.executable, str(worker), gh, slug, sha, str(path)],
+        subprocess.Popen([sys.executable, str(worker), gh, slug, sha, str(path), branch],
                          cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, **options)
         print(f"Background CI started for {sha[:8]}. Status: {path}")
@@ -1955,12 +1959,13 @@ def cmd_commit_push(
         print("Git push returned success but upstream SHA is unverified. CI not started.", file=sys.stderr)
         return 1
     print(f"Confirmed upstream {sha}")
+    ci_helpers()["inbox"]("remind")
     if changes and not files_need_ci_watch(changes):
         print("CI watch skipped (root README only).")
         return 0
     if wait_ci:
         return cmd_watch_ci(repo, sha, True, False, wait_until_complete=True)
-    if not start_ci_monitor(repo, remote_res.stdout.strip(), sha):
+    if not start_ci_monitor(repo, remote_res.stdout.strip(), sha, status["branch"]):
         print("Push confirmed, CI unverified. Check Actions or run watch-ci --force --commit " + sha, file=sys.stderr)
         return 2
     print("CI pending. Local monitor will notify on completion. No further polling needed.")
@@ -2169,7 +2174,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             time.sleep(2)
 
     try:
-        final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs"], timeout=20)
+        final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs,headBranch,headSha,attempt"], timeout=20)
         if final_res.returncode != 0 or not final_res.stdout.strip():
             err_detail = (final_res.stderr or last_watch_error or "empty response").strip()
             raise RuntimeError(err_detail)
@@ -2222,6 +2227,10 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
     passed = {j["name"] for j in jobs if j["conclusion"] == "success"}
     ok = conclusion == "success" and required <= passed
     failed_log_tail = ""
+    slug = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+)/actions", actions_url)
+    if slug and final.get("headSha") == sha and final.get("attempt") and run_id.isdigit():
+        ci_helpers()["remember"](slug[1], final.get("headBranch"), sha,
+                                 dict(final, databaseId=int(run_id), verifiedChecks=sorted(passed)))
     if not ok and conclusion == "failure":
         try:
             lres = gh_run(["run", "view", run_id, "--log-failed"], timeout=30)

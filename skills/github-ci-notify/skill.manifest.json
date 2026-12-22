@@ -1,0 +1,11 @@
+{
+  "name": "github-ci-notify",
+  "version": "1.0.0",
+  "description": "Track GitHub push workflows in the background and surface unresolved CI failures across local projects.",
+  "agents": ["antigravity", "codex", "claude"],
+  "platforms": ["mac", "win", "linux"],
+  "entry": "SKILL.md",
+  "repository": "https://github.com/goEdward/agent-skills",
+  "sourcePath": "skills/github-ci-notify",
+  "optInOnly": true
+}

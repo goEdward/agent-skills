@@ -595,6 +595,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             (repo / "setup.py").write_text("# change\n", encoding="utf-8")
             with (mock.patch.object(SYNC, "run_skill_tests", return_value={"ok": True, "results": []}) as tests,
                   mock.patch.object(SYNC, "run_audit", wraps=SYNC.run_audit) as audits,
+                  mock.patch.object(SYNC, "ci_helpers", return_value={"inbox": mock.Mock()}) as helpers,
                   mock.patch.object(SYNC, "start_ci_monitor", return_value=True) as background,
                   mock.patch.object(SYNC, "cmd_watch_ci") as foreground):
                 self.assertEqual(SYNC.cmd_audit(repo, {}, True, True, False), 0)
@@ -604,6 +605,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
                 tests.assert_called_once_with(repo, run_all=True, base=None)
                 self.assertEqual(audits.call_count, 2)
                 self.assertFalse(SYNC.consume_gate(repo, snapshot))
+                helpers.return_value["inbox"].assert_called_once_with("remind")
                 background.assert_called_once()
                 foreground.assert_not_called()
                 self.assertEqual(background.call_args.args[2], SYNC.run_git(repo, ["rev-parse", "@{u}"]).stdout.strip())
