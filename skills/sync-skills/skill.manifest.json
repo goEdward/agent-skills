@@ -1,6 +1,6 @@
 {
   "name": "sync-skills",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Audit, sanitize, and sync multi-platform agent skills with GitHub.",
   "agents": [
     "antigravity",
