@@ -74,7 +74,8 @@ Stop without a partial report when stdout contains `action_required`. Relay `act
 - Daily mode has only semantic product matching and lacks an ASIN/product key.
 - Target ACoS, CVR, AOV, or margin input is malformed.
 - Rebuild mode lacks the AOV or margin needed for monetary stop lines.
-- A supplied placement report fails schema, shop, campaign, date-overlap, or usable-row validation.
+- Search-term reports and comparison periods identify different stores or attribution windows.
+- A supplied placement report fails schema, shop, campaign, attribution-window, date-overlap, or usable-row validation. Only rows for the single verified search-term store contribute to placement analysis. Report excluded stores from `excluded_placement_shops` when present.
 
 Never invent product attributes, compatibility, economics, identifiers, column mappings, or missing metrics.
 

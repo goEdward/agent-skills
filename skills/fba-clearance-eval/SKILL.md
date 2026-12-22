@@ -99,3 +99,8 @@ Using only the exact numbers from the JSON output:
 - Show a compact breakdown: exchange rate used, converted total cost & 50% benchmark, monthly base storage + aged surcharge (explicitly highlight if `min_unit_triggered` is `true` at 366+ days), and cumulative cost over the clearance window.
 - If `weight_g` was provided, show disposal vs. local removal vs. liquidation fee reference.
 - Remind about key operational dates when relevant: aged inventory snapshots occur on the **15th of each month**, and Amazon US has announced consolidating aged/utilization fees into age-based storage rates starting **February 1, 2027**.
+
+德站文本表格的 1.250 可能表示小数或千位。确认文件格式后，点小数用 `--number-format decimal-dot`，德式千位用 `--number-format de`。XLSX 数值单元格按原始数值读取。大件退回、弃置和清算分别计费，超重清算的取整按估算说明。
+
+- 同一份德站表格混用德式金额与点小数重量时，确认重量格式后单独加 `--weight-number-format decimal-dot`。例如 `€2,50` 和 `1.250 kg` 可一起读取。多列重量若跨计费档位，先核对原始重量。
+- 批量结果的 `skipped_zero_qty_rows` 列出跳过的零库存行（表格行号或从 1 开始的 JSON 序号）。负库存和库龄桶合计冲突需要核对。只提供体积时，重量超过标准件上限按大件计，其他商品仍需长宽高确认尺寸档。

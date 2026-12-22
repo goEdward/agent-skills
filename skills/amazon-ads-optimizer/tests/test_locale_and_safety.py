@@ -31,6 +31,21 @@ RENDERER = load_module("render_amazon_report_locale", "scripts/render_amazon_rep
 
 
 class LocaleInputTests(unittest.TestCase):
+    def test_windows_across_sheets_and_baselines(self):
+        def sheet(days):
+            headers = ["用户搜索词", "广告花费", "广告点击量",
+                       f"{days} Day Total Orders", f"{days} Day Total Sales"]
+            return PREPARE.rows_to_tables(str(days), [headers, ["sample", 2, 4, 1, 20]], "US")
+        self.assertEqual(PREPARE.aggregate_ad_data(sheet(7) + sheet(7))["source_rows"], 2)
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_ad_data(sheet(7) + sheet(14))
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.validated_ad_tables(sheet(14) + sheet(7))
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_terms_by_scope(sheet(7) + sheet(14))
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_terms_by_dimension(sheet(14) + sheet(7), [], "test")
+
     def test_mixed_attribution_is_never_order_dependent(self):
         for fields in [("7 Day Total Orders", "14 Day Total Sales"),
                        ("14 Day Total Sales", "7 Day Total Sales", "7 Day Total Orders", "14 Day Total Orders")]:
@@ -425,6 +440,61 @@ class LocaleInputTests(unittest.TestCase):
         result = PREPARE.aggregate_ad_data(tables)
         self.assertEqual(result["all_terms"][0]["source_bid"], 2.0)
         self.assertEqual(result["all_terms"][0]["source_bid_date"], "7/10/2026")
+
+    def test_placement_evidence_requires_matching_shop_and_window(self):
+        def search(shop):
+            return PREPARE.rows_to_tables("Search", [
+                ("Search Term", "7 Day Total Orders", "Spend", "Clicks", "Date", "Bid", "Campaign", "Store"),
+                ("term", 1, 1, 1, "7/10/2026", 1, "C", shop)], "US")
+        def placement(days, shop, count):
+            return PREPARE.rows_to_tables(str(days), [
+                ("Date", "Store", "Campaign Name", "Placement", "Impressions", "Clicks", "Spend",
+                 f"{days} Day Total Orders", f"{days} Day Total Sales"),
+                ("7/10/2026", shop, "C", "Top of search", 125, 25, 12, count, 20 * count)], "US")
+        def analyze(tables, source=None):
+            return PREPARE.build_placement_analysis(
+                tables, source or search("A"), {"start": "2026-07-10", "end": "2026-07-10"},
+                None, "US", {"profit_acos_cap": 0.3})
+        good = placement(7, "A", 1)
+        for other in (placement(14, "A", 4), good + placement(14, "A", 4)):
+            with self.subTest(size=len(other)):
+                self.assertFalse(analyze(other)["enabled"])
+        self.assertFalse(analyze(good, search("A") + search("B"))["enabled"])
+        mixed = good + placement(7, "B", 4)
+        result = analyze(mixed)
+        self.assertTrue(result["enabled"])
+        self.assertFalse(result["placement_actions"][0]["recent_profitable"])
+        self.assertEqual(result["recent_metrics"][0]["orders"], 1)
+        self.assertFalse(analyze(placement(7, "B", 4))["enabled"])
+
+    def test_search_and_baseline_cannot_pool_different_shops(self):
+        def sheet(shop):
+            return PREPARE.rows_to_tables("Search", [
+                ("Search Term", "Orders", "Spend", "Clicks", "Campaign", "Store"),
+                ("term", 1, 1, 1, "C", shop)], "US")
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.validated_ad_tables(sheet("A") + sheet("B"))
+        self.assertEqual(len(PREPARE.validated_ad_tables(sheet("A") + sheet("A"))), 2)
+
+    def test_placement_rows_use_one_unambiguous_shop(self):
+        source = PREPARE.rows_to_tables("Search", [
+            ("Search Term", "Orders", "Spend", "Clicks", "Date", "Bid", "Campaign", "Store"),
+            ("term", 1, 1, 1, "7/10/2026", 1, "C", "A")], "US")
+        def analyze(other):
+            tables = PREPARE.rows_to_tables("Placement", [
+                ("Date", "Store", "Shop", "Campaign Name", "Placement", "Impressions", "Clicks",
+                 "Spend", "Orders", "Sales"),
+                ("7/10/2026", "A", "A", "C", "Top of search", 125, 25, 12, 1, 20),
+                ("7/10/2026", *other, "C", "Top of search", 125, 25, 12, 4, 80)], "US")
+            return PREPARE.build_placement_analysis(
+                tables, source, {"start": "2026-07-10", "end": "2026-07-10"},
+                None, "US", {"profit_acos_cap": .3})
+        self.assertFalse(analyze(("A", "B"))["enabled"])
+        self.assertFalse(analyze(("", ""))["enabled"])
+        mixed = analyze(("B", "B"))
+        self.assertEqual(mixed["excluded_placement_shops"], ["B"])
+        self.assertEqual(mixed["recent_metrics"][0]["acos"], .6)
+        self.assertFalse(mixed["placement_actions"][0]["recent_profitable"])
 
     def test_placement_source_bid_dates_use_parsed_dates(self) -> None:
         source_tables = PREPARE.rows_to_tables(

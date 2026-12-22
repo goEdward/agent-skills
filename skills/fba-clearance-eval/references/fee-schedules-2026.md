@@ -49,3 +49,17 @@ Stacks on top of the monthly base storage fee (`max(volume_fee, min_per_unit)` w
 ## 4. Upcoming Policy Note
 
 - Effective **February 1, 2027**, Amazon US plans to consolidate the separate aged inventory surcharge and storage utilization surcharge into a single age-based monthly storage table.
+
+## 5. EU oversize exits and boundaries
+
+Use [Amazon Europe 2026, pp. 17 and 19](https://m.media-amazon.com/images/G/02/sell/images/260114-FBA-Rate-Card-EN.pdf#page=19) and [Seller Central inventory age bands](https://sellercentral.amazon.de/gp/help/external/200684750). The first per-unit minimum in Germany starts on day 366. The higher minimum starts on day 456.
+
+| Weight | DE return / disposal / liquidation (€) | UK return / disposal / liquidation (£) |
+| --- | --- | --- |
+| ≤500 g | 2.46 / 3.74 / 0.83 | 2.13 / 3.06 / 0.85 |
+| >500 g to 1 kg | 4.80 / 7.67 / 1.67 | 4.10 / 6.56 / 1.73 |
+| >1 to 2 kg | 6.15 / 10.66 / 2.51 | 5.27 / 9.68 / 2.59 |
+| >2 to 5 kg | 8.55 / 14.59 / 4.19 | 7.33 / 12.26 / 4.32 |
+| >5 kg | 10.49 + 0.86/kg / 15.23 + 1.55/kg / 5.02 + 0.52/kg | 10.49 + 0.80/kg / 16.06 + 0.88/kg / 5.18 + 0.52/kg |
+
+[Removal and disposal](https://sellercentral.amazon.de/gp/help/external/200685050) use each started kg above the threshold. The German help table lists €3.73 for the standard disposal base above 1 kg, while the PDF lists €3.74. The calculator uses the help value. UK standard liquidation processing is £0.37 / £0.49 / £0.80 / £1.06 + £0.53 per extra kg. For liquidation the same rounding is an estimate. Add 15% of gross recovery separately.

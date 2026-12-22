@@ -267,13 +267,6 @@ NUMBER_RE = re.compile(
     r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)"
     r"(?![A-Za-z0-9])(?![.,]\d)"
 )
-UNIT_RE = re.compile(
-    r"(?<![A-Za-z0-9])"
-    r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)\s*-?\s*(?:°\s*)?"
-    r"(mm|cm|km|kg|mg|ml|cl|oz|lbs?|inch(?:es)?|zoll|in|ft|µm|μm|m|g|l|c|f)"
-    r"(?![A-Za-zµμ])",
-    re.IGNORECASE,
-)
 IN_PREPOSITION_FOLLOW_RE = re.compile(
     r"^(?:\s*-\s*(?:\d+|one\b)|"
     r"\s+(?:\d+|one|a|an|the|each|every|total|stock|"
@@ -297,48 +290,54 @@ PACKAGE_SPEC_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+# Source and translation use the same vocabulary so adding an alias cannot
+# accidentally enable a unit on only one side of the comparison.
 UNIT_ALIASES = {
-    "um": ("µm", "μm", "微米"), "mm": ("mm", "毫米"),
-    "cm": ("cm", "厘米"), "m": ("m", "米"), "km": ("km", "千米", "公里"),
-    "mg": ("mg", "毫克"), "g": ("g", "克"), "kg": ("kg", "千克", "公斤"),
-    "ml": ("ml", "毫升"), "cl": ("cl", "厘升"), "l": ("l", "升"),
-    "oz": ("oz", "盎司"), "lb": ("lb", "lbs", "磅"),
-    "in": ("in", "inch", "inches", "zoll", "英寸"), "ft": ("ft", "英尺"),
+    "um": ("µm", "μm", "微米"),
+    "mm": ("mm", "millimeter", "millimeters", "millimetre", "millimetres", "毫米"),
+    "cm": ("cm", "centimeter", "centimeters", "centimetre", "centimetres", "zentimeter", "厘米"),
+    "m": ("m", "meter", "meters", "metre", "metres", "米"),
+    "km": ("km", "kilometer", "kilometers", "kilometre", "kilometres", "千米", "公里"),
+    "mg": ("mg", "milligram", "milligrams", "milligramm", "毫克"),
+    "g": ("g", "gram", "grams", "gramm", "克"),
+    "kg": ("kg", "kilogram", "kilograms", "kilogramm", "千克", "公斤"),
+    "ml": ("ml", "milliliter", "milliliters", "millilitre", "millilitres", "毫升"),
+    "cl": ("cl", "centiliter", "centiliters", "厘升"),
+    "l": ("l", "liter", "liters", "litre", "litres", "升"),
+    "oz": ("oz", "ounce", "ounces", "unze", "unzen", "盎司"),
+    "lb": ("lb", "lbs", "pound", "pounds", "pfund", "磅"),
+    "in": ("in", "inch", "inches", "zoll", "英寸"),
+    "ft": ("ft", "foot", "feet", "fuß", "英尺"),
     "c": ("c", "°c", "℃", "摄氏"), "f": ("f", "°f", "℉", "华氏"),
+    "w": ("w", "watt", "watts", "瓦", "瓦特"),
+    "kw": ("kw", "kilowatt", "kilowatts", "千瓦"),
+    "v": ("v", "volt", "volts", "伏", "伏特"),
+    "a": ("A", "amp", "amps", "ampere", "amperes", "安培", "安"),
+    "ma": ("ma", "milliamp", "milliamps", "毫安"),
+    "ah": ("ah", "安时"), "mah": ("mah", "毫安时"),
+    "wh": ("wh", "瓦时"), "kwh": ("kwh", "千瓦时", "度电"),
+    "hz": ("hz", "hertz", "赫兹"), "khz": ("khz", "千赫兹"),
+    "mhz": ("mhz", "兆赫兹"), "ghz": ("ghz", "吉赫兹"),
 }
 UNIT_CANONICAL = {
-    "µm": "um", "μm": "um", "lbs": "lb",
-    "inch": "in", "inches": "in", "zoll": "in",
+    alias.casefold(): name for name, aliases in UNIT_ALIASES.items() for alias in aliases
 }
-TRANSLATED_UNIT_ALIASES = {
-    "um": ("µm", "μm", "微米"),
-    "mm": ("mm", "毫米"),
-    "cm": ("cm", "厘米"),
-    "m": ("m", "米"),
-    "km": ("km", "千米", "公里"),
-    "mg": ("mg", "毫克"),
-    "g": ("g", "克"),
-    "kg": ("kg", "千克", "公斤"),
-    "ml": ("ml", "毫升"),
-    "cl": ("cl", "厘升"),
-    "l": ("l", "升"),
-    "oz": ("oz", "盎司"),
-    "lb": ("lb", "lbs", "磅"),
-    "in": ("in", "inch", "inches", "zoll", "英寸"),
-    "ft": ("ft", "英尺"),
-    "c": ("c", "°c", "℃", "摄氏"),
-    "f": ("f", "°f", "℉", "华氏"),
-}
-TRANSLATED_UNIT_PATTERN = "|".join(
-    sorted(
-        {
-            alias
-            for aliases in TRANSLATED_UNIT_ALIASES.values()
-            for alias in aliases
-        },
-        key=len,
-        reverse=True,
-    )
+
+
+def _unit_pattern(names, *, latin_only=False):
+    aliases = {alias for key in names for alias in UNIT_ALIASES[key]
+               if not latin_only or re.fullmatch(r"[a-zA-Zµμß]+", alias)}
+    # Uppercase A denotes amperes. Lowercase a is also an English article.
+    return "|".join("(?-i:A)" if alias == "A" else re.escape(alias)
+                    for alias in sorted(aliases, key=lambda a: (-len(a), a)))
+
+
+TRANSLATED_UNIT_PATTERN = _unit_pattern(UNIT_ALIASES)
+UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)\s*-?\s*(?:°\s*)?"
+    rf"({_unit_pattern(UNIT_ALIASES, latin_only=True)})(?![A-Za-zµμ])",
+    re.IGNORECASE,
 )
 ZH_NUMERAL_CHARS = "零一二两三四五六七八九十百千万亿〇"
 NUMBER_NEIGHBORS = rf"\d{ZH_NUMERAL_CHARS}"
@@ -348,11 +347,13 @@ ZH_NUMBER_RIGHT = rf"(?![{NUMBER_NEIGHBORS}点]|分之[{NUMBER_NEIGHBORS}])"
 TRANSLATED_MEASUREMENT_RE = re.compile(
     ZH_NUMBER_LEFT
     + rf"(?P<number>\d+(?:,\d{{3}})*(?:[.,]\d+)?|[零一二两三四五六七八九十])"
-    + ZH_NUMBER_RIGHT + r"\s*-?\s*(?:°\s*)?"
+    + rf"(?:(?=千(?:克|米|瓦|赫兹))|{ZH_NUMBER_RIGHT})\s*-?\s*(?:°\s*)?"
     rf"(?P<unit>{TRANSLATED_UNIT_PATTERN})(?![A-Za-zµμ])",
     re.IGNORECASE,
 )
 ZH_NON_UNIT_FOLLOW = {
+    "安": "装全静心放排定置防稳",
+    "瓦": "片砖罐盆房",
     "米": "色白黄灰饭粥糊酒醋粒糕",
     "升": "级高温压降空华起腾值迁学班格职任旗堂帆",
     "克": "服隆制星扣勤己期日敌劳莱",
@@ -924,10 +925,12 @@ def compatible_target_ok(marketplace: str, text: str, target: str) -> bool:
 
 def normalize_numeric_token(value: str, marketplace: str = "US") -> str:
     if marketplace == "DE" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?", value):
-        return value.replace(".", "").replace(",", ".")
-    if marketplace != "DE" and re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
-        return value.replace(",", "")
-    return value.replace(",", ".")
+        value = value.replace(".", "").replace(",", ".")
+    elif marketplace != "DE" and re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
+        value = value.replace(",", "")
+    else:
+        value = value.replace(",", ".")
+    return value.rstrip("0").rstrip(".") if "." in value else value
 
 
 def _non_measurement(
@@ -1016,11 +1019,6 @@ def translated_unit_present(translated: str, unit: str) -> bool:
 def translated_measurement_pairs(
     text: str, marketplace: str = "US",
 ) -> list[tuple[str, str]]:
-    reverse_units = {
-        alias.casefold(): canonical
-        for canonical, aliases in TRANSLATED_UNIT_ALIASES.items()
-        for alias in aliases
-    }
     reverse_digits = {value: key for key, value in ZH_DIGITS.items()}
     reverse_digits["两"] = "2"
     reverse_digits["十"] = "10"
@@ -1032,7 +1030,7 @@ def translated_measurement_pairs(
             continue
         raw_number = normalize_numeric_token(match.group("number"), "US")
         number = reverse_digits.get(raw_number, raw_number)
-        unit = reverse_units[match.group("unit").casefold()]
+        unit = canonical_unit(match.group("unit"))
         pairs.append((number, unit))
     return pairs
 
@@ -1139,6 +1137,36 @@ def _is_unit_spec_not_phone(field_text: str, match: re.Match[str]) -> bool:
     return False
 
 
+DIMENSIONS_RE = re.compile(
+    r"(?<![a-z0-9.,])((?:\d+(?:[.,]\d+)?\s*[x×*]\s*){1,3}\d+(?:[.,]\d+)?)"
+    rf"\s*({_unit_pattern(('mm', 'cm', 'in', 'ft', 'm'))})(?![a-z])", re.I
+)
+
+
+# A pack count does not share the volume/weight of the item that follows.
+PACK_MULTIPLIER_RE = re.compile(
+    r"(?<![a-z0-9.,])(\d+)\s*[x×*]\s*"
+    rf"(?=\d+(?:[.,]\d+)?\s*(?:{_unit_pattern(('mg','g','kg','oz','lb','ml','cl','l'))})(?![a-z]))",
+    re.I,
+)
+VERSION_RE = re.compile(
+    r"\b(?:version|ver\.?|usb|bluetooth|firmware|v|modell?(?:nummer)?|teilenummer|"
+    r"(?:model|part)\s+(?:number|no\.?))\s*[:#-]?\s*(\d+(?:[.,]\d+)+)(?![a-z0-9]|[.,]\d)",
+    re.I,
+)
+DECIMAL_ID_RE = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)+(?!\d|[.,]\d)")
+
+
+def expand_dimensions(text: str, marketplace: str = "US") -> str:
+    """Treat a trailing unit as shared by the dimensions in e.g. 10x20 cm."""
+    def expand(match: re.Match[str]) -> str:
+        values = re.split(r"\s*[xX×*]\s*", match[1])
+        if _non_measurement(text, match, 1, 2, marketplace):
+            return " × ".join(values) + " " + match[2]
+        return " × ".join(f"{value} {match[2]}" for value in values)
+    return PACK_MULTIPLIER_RE.sub(r"\1 × ", DIMENSIONS_RE.sub(expand, text))
+
+
 def translation_consistency(
     results: list[Result], field: str, source: str, translated: str,
     compatibility_targets: list[str], marketplace: str = "US",
@@ -1147,8 +1175,32 @@ def translation_consistency(
     if not translated.strip():
         add(results, "FAIL", "TRANSLATION_EMPTY", f"{label} Chinese translation is blank", location=field)
         return
+    # A version suffix is significant even when the same number occurs as a measurement.
+    # Remove measurements before matching versions so the V in "24 V 1.0 A"
+    # cannot introduce a version, and adjacent capacities stay separate.
+    versions = VERSION_RE.findall(_strip_translated_measurements(source, marketplace))
+    pack_counts = PACK_MULTIPLIER_RE.findall(source)
+    raw_source, raw_translation = source, translated
+    source = expand_dimensions(source, marketplace)
+    translated = expand_dimensions(translated, marketplace)
+    if versions or pack_counts:
+        non_measures = _strip_translated_measurements(translated, marketplace)
+        identifiers = DECIMAL_ID_RE.findall(non_measures)
+        for token in Counter(versions) - Counter(identifiers):
+            add(results, "FAIL", "TRANSLATION_NUMBER",
+                f"{label} translation is missing model or version {token}", location=field)
+        if pack_counts:
+            counts = normalized_numbers(non_measures)
+            for count in pack_counts:
+                if not translated_number_present(count, non_measures, counts):
+                    add(results, "FAIL", "TRANSLATION_NUMBER",
+                        f"{label} translation is missing pack count {count}", location=field)
     source_numbers = normalized_numbers(source, marketplace)
     translated_numbers = normalized_numbers(translated, "US")
+    translated_pairs = translated_measurement_pairs(translated, marketplace)
+    translated_numbers.extend(number for number, _ in translated_pairs)
+    if versions:
+        translated_numbers.extend(normalize_numeric_token(value) for value in identifiers)
     for number in source_numbers:
         if not translated_number_present(number, translated, translated_numbers):
             add(results, "FAIL", "TRANSLATION_NUMBER", f"{label} translation is missing number {number}", location=field)
@@ -1165,8 +1217,7 @@ def translation_consistency(
         (normalize_numeric_token(match.group(1), marketplace), canonical_unit(match.group(2)))
         for match in measurement_matches
     ]
-    translated_pairs = translated_measurement_pairs(translated, marketplace)
-    if source_pairs and Counter(source_pairs) != Counter(translated_pairs):
+    if Counter(source_pairs) != Counter(translated_pairs):
         add(
             results,
             "FAIL",
@@ -1174,6 +1225,7 @@ def translation_consistency(
             f"{label} translation does not preserve number-unit pairs",
             location=field,
         )
+    source, translated = raw_source, raw_translation
     for target in compatibility_targets:
         if target.casefold() in source.casefold() and target.casefold() not in translated.casefold():
             add(results, "FAIL", "TRANSLATION_TARGET", f"{label} translation is missing compatibility target {target!r}", location=field)
