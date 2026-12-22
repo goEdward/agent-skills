@@ -1,6 +1,7 @@
 """Bounded local GitHub Actions observer for one pushed SHA. Retry confirmed runner allocation failures."""
 import errno
 import json
+import math
 import os
 import platform
 import re
@@ -163,8 +164,6 @@ def retry_runner_failure(gh, slug, run, path, deadline):
             or attempt < 1 or run.get("conclusion") not in ("failure", "cancelled")
             or run.get("status") != "completed"):
         return None
-    if attempt > len(RETRY_DELAYS):
-        return "exhausted"
     # Keep the original first-attempt marker across upgrades.
     suffix = "" if attempt == 1 else f"-{attempt}"
     reservation = path.with_name(f"{path.stem}-{run_id}{suffix}.retry")
@@ -173,10 +172,13 @@ def retry_runner_failure(gh, slug, run, path, deadline):
     endpoint = retry_target(gh, slug, run_id, attempt, deadline)
     if not endpoint:
         return None
-    delay = RETRY_DELAYS[attempt - 1]
+    if attempt > len(RETRY_DELAYS):
+        return "exhausted"
+    now = time.time()
+    delay = max(0, run.get("retryAt", now + RETRY_DELAYS[attempt - 1]) - now)
     if deadline.remaining() <= delay:
         return "deadline_reached"
-    save(path, dict(run, status="retry_wait", retryAt=time.time() + delay,
+    save(path, dict(run, status="retry_wait", retryAt=now + delay,
                     retryNumber=attempt, conclusion=""))
     time.sleep(delay)
     if deadline.remaining() <= 0:
@@ -197,6 +199,10 @@ def retry_runner_failure(gh, slug, run, path, deadline):
         reservation.touch(exist_ok=False)
     except FileExistsError:
         return "request_unconfirmed"
+    # Persist the confirmation window before the network call. A crash here
+    # can leave an ambiguous reservation, which is only safe to observe.
+    run["confirmUntil"] = time.time() + 120
+    save(path, dict(run, status="retry_requested", conclusion=""))
     try:
         subprocess.run([gh, "api", "--method", "POST", endpoint],
                        check=True, capture_output=True, timeout=api_timeout(deadline))
@@ -235,11 +241,39 @@ def monitor(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
         observe(gh, slug, sha, path, branch)
 
 
+def resume_state(path, slug, sha, branch):
+    now = time.time()
+    initial = dict(headSha=sha, repository=slug, headBranch=branch, status="waiting_for_run",
+                   started=now, deadline=now + MAX_WAIT)
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return initial
+    if (not isinstance(saved, dict) or saved.get("headSha") != sha or saved.get("repository") != slug
+            or (branch and saved.get("headBranch") != branch)
+            or saved.get("status") not in ("waiting_for_run", "queued", "pending", "waiting",
+                                          "requested", "in_progress", "retry_wait", "retry_requested")):
+        return initial
+    if any(not isinstance(saved[k], (int, float)) or not math.isfinite(saved[k])
+           for k in ("started", "deadline", "retryAt", "confirmUntil", "updated") if k in saved):
+        return initial
+    if saved["status"] in ("retry_wait", "retry_requested") and any(
+            not isinstance(saved.get(k), int) or saved[k] <= 0 for k in ("databaseId", "attempt")):
+        return initial
+    started = saved.setdefault("started", saved.get("updated", now))
+    saved["deadline"] = min(saved.get("deadline", started + MAX_WAIT), started + MAX_WAIT, now + MAX_WAIT)
+    if saved["status"] == "retry_requested":
+        saved.setdefault("confirmUntil", saved.get("updated", now) + 120)
+    return saved
+
+
 def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
-    deadline = Budget(MAX_WAIT)
+    state = resume_state(path, slug, sha, branch)
+    deadline = Budget(state["deadline"] - time.time())
     errors = 0
-    state = {"headSha": sha, "repository": slug, "status": "waiting_for_run"}
-    previous_attempt_until = 0.0
+    confirmation = None
+    if state["status"] == "retry_requested":
+        confirmation = Budget(min(120, state["confirmUntil"] - time.time()))
     previous_phase = None
     interval = 0
     while deadline.remaining() > 0:
@@ -252,17 +286,18 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
                 break
         else:
             errors = 0
-            if previous_attempt_until and (
+            if confirmation and (
                     current.get("databaseId") != state.get("databaseId")
                     or current.get("attempt", 0) <= state["attempt"]):
                 # GitHub can keep returning the previous attempt after accepting a POST.
-                if time.monotonic() >= previous_attempt_until:
+                if confirmation.remaining() <= 0:
                     state["status"] = "retry_unconfirmed"
                     break
-            else:
-                previous_attempt_until = 0.0
-                if current.get("attempt") != state.get("attempt"):
-                    state.pop("retry", None)
+            elif not (state["status"] == "retry_wait" and current["status"] == "waiting_for_run"):
+                confirmation = None
+                if (current.get("databaseId"), current.get("attempt")) != (state.get("databaseId"), state.get("attempt")):
+                    for key in ("retry", "retryAt", "retryNumber", "confirmUntil"):
+                        state.pop(key, None)
                 state.update(current)
             if state["status"] == "checks_unverified":
                 break
@@ -282,7 +317,8 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
                     break
                 if retry not in ("requested", "superseded"):
                     break
-                previous_attempt_until = time.monotonic() + 120
+                state.setdefault("confirmUntil", time.time() + 120)
+                confirmation = Budget(state["confirmUntil"] - time.time())
                 state.update(status="retry_requested", conclusion="")
 
         phase = (state["status"], state.get("attempt"))
@@ -290,6 +326,8 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
         previous_phase = phase
         save(path, state)
         delay = 30 if state["status"] == "retry_requested" else INTERVALS[interval]
+        if confirmation:
+            delay = min(delay, confirmation.remaining())
         time.sleep(max(0, min(delay, deadline.remaining())))
     else:
         state["status"] = "monitor_timeout"

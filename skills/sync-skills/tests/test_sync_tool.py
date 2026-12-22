@@ -392,6 +392,19 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         self.assertFalse(payload2["ok"])
         self.assertIn("interrupted", payload2.get("note", ""))
 
+        for head, expected in [("different", 1), (None, 1), ("1234567890abcdef", 0)]:
+            final = {"headSha": head, "status": "completed", "conclusion": "success",
+                     "jobs": [{"name": "Verify on " + os_name, "conclusion": "success"}
+                              for os_name in ("macos-latest", "windows-latest")]}
+            with (self.subTest(head=head), mock.patch.object(SYNC, "run_git", side_effect=fake_run_git),
+                  mock.patch.object(SYNC, "find_gh_cli", return_value="gh"),
+                  mock.patch.object(SYNC.subprocess, "run", side_effect=[
+                      gh_seq[0], subprocess.CompletedProcess(["gh"], 0, stdout="", stderr=""),
+                      subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(final), stderr="")]),
+                  redirect_stdout(io.StringIO()) as out):
+                self.assertEqual(SYNC.cmd_watch_ci(repo, None, True, True), expected)
+                self.assertEqual(json.loads(out.getvalue())["ok"], expected == 0)
+
     def _init_git_repo_with_origin(self, root: Path) -> tuple[Path, Path, str]:
         bare = root / "origin.git"
         repo = root / "work"
@@ -654,7 +667,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             with mock.patch.dict(retry.__globals__, {"github_json": mock.Mock(side_effect=[
                 {"jobs": [job]}, [{"annotation_level": "failure", "message": "Unknown reason"}],
                 {"jobs": [{**job, "steps": [{"name": "Run tests"}]}]},
-                {"jobs": [job]}, [infra], fresh,
+                {"jobs": [job]}, [infra], fresh, {"jobs": [job]}, [infra],
             ])}):
                 self.assertIsNone(retry("gh", "a/b", run, path, worker["Budget"](7200)))
                 self.assertIsNone(retry("gh", "a/b", run, path, worker["Budget"](7200)))

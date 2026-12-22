@@ -72,7 +72,10 @@ def record(repo, branch, sha, workflow, run, attempt, result):
             ON CONFLICT(repo, branch, workflow) DO UPDATE SET
               run=excluded.run, attempt=excluded.attempt, sha=excluded.sha,
               result=excluded.result, updated=excluded.updated
-            WHERE (excluded.run, excluded.attempt) > (results.run, results.attempt)""",
+            WHERE (excluded.run, excluded.attempt) > (results.run, results.attempt)
+               OR (excluded.run = results.run AND excluded.attempt = results.attempt
+                   AND excluded.sha = results.sha AND results.result = 'checks_unverified'
+                   AND excluded.result = 'success')""",
                              (repo.lower(), branch, str(workflow), run, attempt,
                               sha, result, time.time_ns()))
         return changed.rowcount == 1

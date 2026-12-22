@@ -85,10 +85,57 @@ class MonitorTests(unittest.TestCase):
                       "conclusion": "failure", "head_sha": SHA, "head_branch": "main"}, **changes)
         return [{"jobs": jobs}, *[annotation for _ in jobs], fresh]
 
+    def test_resume_confirmation_and_backoff(self):
+        for phase in ("retry_requested", "retry_wait"):
+            with self.subTest(phase=phase):
+                self.now = 800
+                self.notify.reset_mock()
+                self.delays.clear()
+                CI.save(self.path, dict(self.failed(3), repository=SLUG, status=phase, conclusion="",
+                                        deadline=1100, retryAt=900, confirmUntil=850))
+                self.query.side_effect = [self.failed(3), dict(self.failed(4), conclusion="success")]
+                with (mock.patch.object(CI, "github_json", side_effect=self.evidence(3)),
+                      mock.patch.object(CI.subprocess, "run") as post):
+                    state = self.observe()
+                self.assertEqual(state["conclusion"], "success")
+                self.assertEqual(state["deadline"], 1100)
+                self.assertEqual(post.call_count, int(phase == "retry_wait"))
+                self.assertEqual(self.delays, [30] if phase == "retry_requested" else [100, 30])
+
+    def test_legacy_confirmation_marker_survives_missing_run_and_restart(self):
+        CI.save(self.path, dict(self.failed(1), repository=SLUG, status="retry_requested", conclusion=""))
+        self.path.with_name("state-27.retry").touch()
+        self.now = 70
+        self.query.side_effect = [{"status": "waiting_for_run"}, self.failed(1),
+                                  dict(self.failed(2), conclusion="success")]
+        with mock.patch.object(CI.subprocess, "run") as post:
+            self.assertEqual(self.observe()["conclusion"], "success")
+            post.assert_not_called()
+        self.assertEqual(self.delays, [30, 20])
+
+    def test_restart_never_extends_confirmation_or_total_deadline(self):
+        CI.save(self.path, dict(self.failed(1), repository=SLUG, status="retry_requested",
+                                conclusion="", deadline=300, confirmUntil=12))
+        self.query.return_value = self.failed(1)
+        with mock.patch.object(CI, "github_json", side_effect=AssertionError("must only poll")):
+            self.assertEqual(self.observe()["status"], "retry_unconfirmed")
+        self.assertEqual(self.now, 12)
+        self.notify.reset_mock()
+        CI.save(self.path, dict(self.failed(2), repository=SLUG, status="queued", deadline=10))
+        self.assertEqual(self.observe()["status"], "monitor_timeout")
+
+    def test_fourth_cancellation_requires_positive_runner_diagnosis(self):
+        self.query.return_value = dict(self.failed(4), conclusion="cancelled")
+        with mock.patch.object(CI, "github_json", return_value={"jobs": []}) as api:
+            state = self.observe()
+        api.assert_called_once()
+        self.assertNotIn("retry", state)
+
     def test_both_platforms_use_three_delays_then_record_once(self):
         # Stale responses after *every* POST must never trigger a duplicate.
         self.query.side_effect = [self.failed(i) for i in (1, 1, 2, 2, 3, 3, 4)]
         data = self.evidence(1, ("macos",)) + self.evidence(2) + self.evidence(3, ("macos", "windows"))
+        data += self.evidence(4)[:-1]
         with (mock.patch.object(CI, "github_json", side_effect=data) as api,
               mock.patch.object(CI.subprocess, "run") as post, mock.patch.object(CI, "inbox") as inbox):
             CI.monitor("gh", SLUG, SHA, self.path, "main")

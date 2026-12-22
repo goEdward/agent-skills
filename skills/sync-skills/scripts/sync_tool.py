@@ -2223,6 +2223,13 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             )
         return 1
 
+    if final.get("headSha") != sha:
+        if as_json:
+            print(json.dumps({"status": "sha_unverified", "ok": False, "commit": short_sha, "runId": run_id}))
+        else:
+            print("CI unverified: missing or mismatched commit SHA.", file=sys.stderr)
+        return 1
+
     required = {"Verify on macos-latest", "Verify on windows-latest"}
     passed = {j["name"] for j in jobs if j["conclusion"] == "success"}
     ok = conclusion == "success" and required <= passed

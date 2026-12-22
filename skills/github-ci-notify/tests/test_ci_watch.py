@@ -59,9 +59,12 @@ class WatchTests(unittest.TestCase):
             spawn.assert_called_once()
             self.assertEqual(spawn.call_args.args[0][-4:-1], list(B))
             self.assertIn("example/first", out.getvalue())
-        with mock.patch("subprocess.run", return_value=response(run(1, 102, "success"))) as gh:
+        now = [0]
+        with (mock.patch("subprocess.run", return_value=response(run(1, 102, "success"))) as gh,
+              mock.patch("time.monotonic", side_effect=lambda: now[0]),
+              mock.patch("time.sleep", side_effect=lambda n: now.__setitem__(0, now[0]+n))):
             self.assertEqual(WATCH["observe"]("gh", *B), "completed")
-            gh.assert_called_once()
+            self.assertEqual(gh.call_count, 3)
             self.assertIn("github.com/example/second", gh.call_args.args[0])
             self.assertNotIn("github.com/example/first", gh.call_args.args[0])
         self.assertEqual([r["repo"] for r in BOX["pending"]()], [A[0]])
@@ -82,15 +85,36 @@ class WatchTests(unittest.TestCase):
         self.assertFalse(record(*A, 1, 11, 4, "failure"))
         self.assertEqual(BOX["pending"](), [])
 
+    def test_confirmation_only_promotes_same_unverified_attempt(self):
+        record = BOX["record"]
+        self.assertTrue(record(*A, 1, 12, 2, "checks_unverified"))
+        self.assertFalse(record(*A[:2], "b"*40, 1, 12, 2, "success"))
+        self.assertTrue(record(*A, 1, 12, 2, "success"))
+        self.assertFalse(record(*A, 1, 12, 2, "checks_unverified"))
+        self.assertEqual(BOX["pending"](), [])
+
+    def test_late_workflow(self):
+        now = [0]
+        good, late = run(1, 12, "success"), run(2, 13)
+        with (mock.patch("subprocess.run", side_effect=lambda *a, **kw:
+                         response(good) if now[0] < 60 else response(good, late)),
+              mock.patch("time.monotonic", side_effect=lambda: now[0]),
+              mock.patch("time.sleep", side_effect=lambda n: now.__setitem__(0, now[0]+n))):
+            self.assertEqual(WATCH["observe"]("gh", *A), "completed")
+        self.assertGreaterEqual(now[0], 90)
+        self.assertEqual([r["run"] for r in BOX["pending"]()], [13])
+
     def test_multiple_workflows_with_mixed_results_and_real_backoff(self):
         fail = run(1, 12)
         waiting = run(2, 13, "", status="in_progress")
         done = run(2, 13, "success")
+        now = [0]
         with (mock.patch("subprocess.run", side_effect=[response(fail, waiting), response(fail, waiting),
-                                                      response(fail, done)]),
-              mock.patch("time.sleep") as sleep):
+                                                      response(fail, done), response(fail, done)]),
+              mock.patch("time.monotonic", side_effect=lambda: now[0]),
+              mock.patch("time.sleep", side_effect=lambda n: now.__setitem__(0, now[0]+n)) as sleep):
             self.assertEqual(WATCH["observe"]("gh", *A), "completed")
-            self.assertEqual(sleep.call_args_list, [mock.call(30), mock.call(60)])
+            self.assertEqual(sleep.call_args_list, [mock.call(30), mock.call(60), mock.call(30)])
         self.assertEqual([r["run"] for r in BOX["pending"]()], [12])
 
     def test_unverified_or_foreign_runs_cannot_clear(self):

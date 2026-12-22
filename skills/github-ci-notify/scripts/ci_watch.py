@@ -59,7 +59,8 @@ def observe(gh, repo, branch, sha):
                 if run["status"] == "completed":
                     INBOX["record"](repo, branch, sha, key, run["databaseId"],
                                     run["attempt"], run.get("conclusion"))
-            if runs and seen == runs.keys() and all(r["status"] == "completed" for r in runs.values()):
+            if (runs and seen == runs.keys() and time.monotonic() >= started + 90
+                    and phase == previous and all(r["status"] == "completed" for r in runs.values())):
                 return "completed"
             if not seen and time.monotonic() >= started + 90:
                 return "no_run"
