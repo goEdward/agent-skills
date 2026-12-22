@@ -47,7 +47,7 @@ On PACKAGE_LOCATION or PACKAGE_TRANSLATION, map every field containing the compo
 
 After changing the skill or its scripts, run:
 
-- macOS/Linux: `<python-launcher> "<SKILL_DIR>/scripts/selftest.py"`
-- Windows PowerShell: `<python-launcher> -X utf8 "<SKILL_DIR>\scripts\selftest.py"`
+- macOS/Linux: `<python-launcher> -B -X utf8 "<SKILL_DIR>/scripts/selftest.py"`
+- Windows PowerShell: `<python-launcher> -B -X utf8 "<SKILL_DIR>\scripts\selftest.py"`
 
 Follow with Python compilation (`py_compile`) before using the skill for production output.

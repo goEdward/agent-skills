@@ -76,3 +76,10 @@ test('explicit navigation guards operate without any request', async () => {
   assert.equal(blockedNavigation('https://r.jina.ai/https://www.xiaohongshu.com/'), true);
   assert.throws(() => validateFetchUrl('https://r.jina.ai/https://linux.do/'), { code: 'SITE_POLICY' });
 });
+
+test('decodeBytes falls back to utf-8 on unsupported or malformed charset labels', async () => {
+  const { decodeBytes } = await import('./lib/http-client.mjs');
+  const bytes = Buffer.from('<meta charset="bogus-enc-999"><p>你好世界</p>', 'utf8');
+  assert.match(decodeBytes(bytes, 'text/html; charset=bogus-charset-xyz'), /你好世界/);
+  assert.match(decodeBytes(bytes, 'text/html'), /你好世界/);
+});

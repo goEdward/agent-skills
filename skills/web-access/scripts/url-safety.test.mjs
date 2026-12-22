@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyUrlForJina, hostnameIsPrivate, redactUrl } from './url-safety.mjs';
+import { blockedNavigation, classifyUrlForJina, hostnameIsPrivate, redactUrl } from './url-safety.mjs';
 
 test('allows ordinary public URLs', () => {
   assert.equal(classifyUrlForJina('https://example.com/article?a=1').ok, true);
@@ -21,13 +21,37 @@ test('rejects credentials, sensitive query, private hosts, and sensitive paths',
 
 test('recognizes local host forms', () => {
   assert.equal(hostnameIsPrivate('localhost'), true);
+  assert.equal(hostnameIsPrivate('localhost..'), true);
+  assert.equal(hostnameIsPrivate('127.0.0.1...'), true);
+  assert.equal(hostnameIsPrivate('foo.local..'), true);
   assert.equal(hostnameIsPrivate('192.168.1.2'), true);
   assert.equal(hostnameIsPrivate('[fe90::1]'), true); // fe80::/10 link-local
+  assert.equal(hostnameIsPrivate('[fec0::1]'), true); // fec0::/10 site-local
+  assert.equal(hostnameIsPrivate('[ff02::1]'), true); // ff00::/8 multicast
   assert.equal(hostnameIsPrivate('[::]'), true); // unspecified
   assert.equal(hostnameIsPrivate('[::1]'), true); // loopback
+  assert.equal(hostnameIsPrivate('[::127.0.0.1]'), true); // deprecated IPv4-compatible ::/96
+  assert.equal(hostnameIsPrivate('[64:ff9b::127.0.0.1]'), true); // NAT64 well-known prefix
+  assert.equal(hostnameIsPrivate('[2002:7f00:0001::1]'), true); // 6to4
   assert.equal(hostnameIsPrivate('[::ffff:192.168.1.2]'), true); // IPv4-mapped private
   assert.equal(hostnameIsPrivate('[::ffff:8.8.8.8]'), false);
+  assert.equal(hostnameIsPrivate('[2606:4700:4700::1111]'), false);
   assert.equal(hostnameIsPrivate('example.com'), false);
+});
+
+test('blockedNavigation unwraps view-source and nested r.jina.ai fail-closed', () => {
+  assert.equal(blockedNavigation('view-source:https://www.xiaohongshu.com/explore/123'), true);
+  assert.equal(blockedNavigation('VIEW-SOURCE:view-source:https://xhslink.com/abc'), true);
+  assert.equal(blockedNavigation('https://r.jina.ai/https://r.jina.ai/https://www.xiaohongshu.com/explore/1'), true);
+  assert.equal(blockedNavigation('https://r.jina.ai/view-source:https://www.xiaohongshu.com/'), true);
+  assert.equal(blockedNavigation('view-source:https://r.jina.ai/https://xhslink.com/a'), true);
+  assert.equal(blockedNavigation('view-source:not-a-valid-url'), true);
+  assert.equal(blockedNavigation('https://r.jina.ai/'), true);
+  assert.equal(blockedNavigation('view-source:https://example.com/article'), false);
+  assert.equal(blockedNavigation('https://r.jina.ai/https://example.com/article'), false);
+  // Deep nesting past depth limit fails closed
+  const deep = 'https://r.jina.ai/'.repeat(7) + 'https://example.com/';
+  assert.equal(blockedNavigation(deep), true);
 });
 
 test('redacts sensitive query values while preserving ordinary parameters', () => {

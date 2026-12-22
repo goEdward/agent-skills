@@ -221,5 +221,32 @@ test('V2EX reranks promo spam below substantive discussions, supports previewCha
   assert.equal(hn[0].id, '99');
   const hnSearchUrl = requestedUrls.find((u) => u.includes('search_by_date'));
   assert.ok(hnSearchUrl, 'expected search_by_date endpoint');
-  assert.match(hnSearchUrl, /numericFilters=created_at_i%3E\d+/);
+  assert.match(hnSearchUrl, /numericFilters=created_at_i%3E%3D\d+/);
+});
+
+test('HN preserves unfetched items as index_only when stopping early on rate limit', async (t) => {
+  let detailCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.includes('/api/v1/search?')) {
+      return Response.json({
+        hits: [
+          { objectID: '11', title: 'First', points: 10, num_comments: 1, created_at: '2026-09-01T00:00:00Z' },
+          { objectID: '22', title: 'Rate Limited', points: 20, num_comments: 2, created_at: '2026-09-02T00:00:00Z' },
+          { objectID: '33', title: 'Skipped Third', points: 30, num_comments: 3, created_at: '2026-09-03T00:00:00Z' },
+        ],
+      });
+    }
+    detailCalls++;
+    if (url.endsWith('/22')) return new Response('rate limited', { status: 429 });
+    return Response.json({ children: [{ id: 1, author: 'u', text: 'hello' }] });
+  });
+
+  const items = await searchHackerNews('rate-test', { useCache: false, limit: 3, concurrency: 1, comments: 2 });
+  assert.equal(detailCalls, 2);
+  assert.deepEqual(items.map((x) => x.id), ['11', '22', '33']);
+  assert.equal(items[0].status, 'retrieved');
+  assert.equal(items[1].status, 'partial');
+  assert.match(items[1].error, /429/);
+  assert.equal(items[2].status, 'index_only');
+  assert.equal(items[2].title, 'Skipped Third');
 });

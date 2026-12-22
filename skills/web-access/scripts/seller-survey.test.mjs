@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -208,4 +211,41 @@ test('survey auto-focuses shared entity tokens, rescues title-only hot posts, de
   const document = { querySelectorAll: sel => sel.startsWith('div') ? [answer] : [] };
   const discussed = await vm.runInNewContext(generated('comments-js'), { document, location: { origin, pathname: '/question/88' } });
   assert.equal(discussed.unexpandedComments, 3);
+});
+
+test('runSurvey sends Chrome User-Agent and never caches login walls, verification pages, or private/set-cookie responses', async (t) => {
+  const { runSurvey } = await import('./seller-survey.mjs');
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seller-survey-cache-'));
+  t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
+
+  const seenUAs = [];
+  const scenarios = new Map([
+    ['101', new Response(body, { status: 200, headers: { 'Content-Type': 'text/html' } })],
+    ['102', new Response('<html><body>验证您是真人</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
+    ['103', new Response('<html><body><form action="/account/login">请先登录</form></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
+    ['104', new Response('<div class="login_wall">blocked</div>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
+    ['105', new Response(body, { status: 200, headers: { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' } })],
+    ['106', new Response(body, { status: 200, headers: { 'Content-Type': 'text/html', 'Cache-Control': 'private' } })],
+    ['107', new Response(body, { status: 200, headers: { 'Content-Type': 'text/html', 'Set-Cookie': 'sid=abc' } })],
+  ]);
+
+  const indexHtml = [...scenarios.keys()].map(id => index(id)).join('');
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    seenUAs.push(init?.headers?.['User-Agent'] || '');
+    const m = String(url).match(/\/question\/(\d+)$/);
+    if (m) return scenarios.get(m[1]).clone();
+    return new Response(indexHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+  });
+
+  await runSurvey(
+    'survey',
+    { queries: '协同', pages: '1', max: '10', 'cache-dir': cacheDir, delay: '200' },
+    [parseSearchResultHtml, parseQuestionStaticHtml],
+  );
+  assert.ok(seenUAs.length >= 2 && seenUAs.every(ua => /Chrome\/\d+/.test(ua)), 'expected Chrome User-Agent');
+
+  const files = fs.readdirSync(cacheDir).filter(f => f.endsWith('.json'));
+  assert.equal(files.length, 1, `expected only question 101 cached, got ${files.length}`);
+  const cached = JSON.parse(fs.readFileSync(path.join(cacheDir, files[0]), 'utf8'));
+  assert.equal(cached.url, 'https://www.wearesellers.com/question/101');
 });

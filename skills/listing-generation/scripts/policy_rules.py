@@ -31,11 +31,11 @@ HIGH_RISK_TYPES = {
 }
 
 EXACT_MATERIAL_GRADE_PATTERNS = (
-    r"\b(?:304|316)(?:er)?(?:[\s-]+grade)?[\s-]*"
+    r"\b(?:304L?|316L?|18/8|18/10)(?:er)?(?:[\s-]+grade)?[\s-]*"
     r"(?:stainless[\s-]+steel|edelstahl\w*)\b",
     r"\b(?:stainless[\s-]+steel|edelstahl\w*)[\s-]*"
-    r"(?:(?:grade|type|typ|werkstoff|aisi)[\s:#-]*)?(?:304|316)\b",
-    r"\b(?:aisi|sus|ss)[\s-]?(?:304|316)\b",
+    r"(?:(?:grade|type|typ|werkstoff|aisi)[\s:#-]*)?(?:304L?|316L?|18/8|18/10)\b",
+    r"\b(?:aisi|sus|ss)[\s-]?(?:304L?|316L?)\b",
 )
 
 
@@ -85,7 +85,11 @@ UNSUPPORTED_MARKETING_PATTERNS = (
 )
 
 DE_NON_COMMERCIAL_DISCLAIMER_RE = re.compile(
-    r"\bnicht\s+für\s+(?:den\s+)?gewerblich\w*",
+    r"\b(?:"
+    r"nicht\s+für\s+(?:den\s+)?gewerblich\w*|"
+    r"nicht[\s-]+gewerblich\w*|"
+    r"kein(?:e|en|er|es|em)?\s+gewerblich\w*"
+    r")",
     re.IGNORECASE,
 )
 
@@ -96,7 +100,8 @@ NEGATIVE_RISK_DISCLAIMER_RE = re.compile(
     r"water[\s-]?(?:proof|resistant)|leak[\s-]?proof|heat[\s-]?resistant|"
     r"(?:flame|fire)[\s-]?resistant|scratch[\s-]?resistant|shatter[\s-]?proof|"
     r"food[\s-]?(?:grade|safe|contact)|medical[\s-]?grade|"
-    r"child[\s-]?safe|pet[\s-]?safe|antibacterial|antimicrobial"
+    r"child[\s-]?safe|pet[\s-]?safe|antibacterial|antimicrobial|"
+    r"allergy[\s-]?friendly"
     r")|"
     r"not\s+(?:safe\s+for\s+(?:food|children|pets)|for\s+food\s+contact|"
     r"suitable\s+for\s+allergy\s+sufferers)|"
@@ -198,9 +203,9 @@ HIGH_RISK_PATTERNS += tuple(
 HIGH_RISK_TRANSLATION_PATTERNS = (
     (
         "精确材质等级",
-        r"(?:304|316)\s*(?:(?:级|号|型)\s*)?不锈钢|"
-        r"不锈钢\s*(?:(?:等级|牌号|型号|类型)\s*)?(?:304|316)|"
-        r"(?<![A-Za-z0-9])(?:AISI|SUS|SS)[\s-]?(?:304|316)(?![A-Za-z0-9])",
+        r"(?<!\d)(?:304L?|316L?|18/8|18/10)\s*(?:(?:级|号|型)\s*)?不锈钢|"
+        r"不锈钢\s*(?:(?:等级|牌号|型号|类型)\s*)?(?:304L?|316L?|18/8|18/10)(?![A-Za-z0-9])|"
+        r"(?<![A-Za-z0-9])(?:AISI|SUS|SS)[\s-]?(?:304L?|316L?)(?![A-Za-z0-9])",
     ),
     ("BPA声明", r"(?:不含|无)\s*BPA"),
     ("食品接触声明", r"(?:食品级|食品接触|可接触食品)"),

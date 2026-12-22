@@ -80,3 +80,11 @@ Browser MCP 无偏好时，单实例自动使用，多实例由 AI 列出名称�
   ```bash
   node --test scripts/*.test.mjs
   ```
+
+### 旧版代理迁移（`--legacy-stop`）
+
+若端口上运行的是旧版 `cdp-proxy.mjs`（缺少 `instanceId` 安全维护接口或未启用 Bearer 认证），`check-deps.mjs` / `cdp-call.mjs` / `proxy-maintenance.mjs` 不会自动强停或静默替换：
+
+1. 先确认旧代理处于空闲且无受管任务页：`node scripts/proxy-maintenance.mjs status`（确认 `managedTabs` 为 `0`）。
+2. 若为旧版已认证实例（`legacy: true`），执行一次显式迁移停止：`node scripts/proxy-maintenance.mjs stop --legacy-stop`。
+3. 若为更早的未认证旧服务，先手动结束该旧进程，再执行 `node scripts/check-deps.mjs --quick` 启动新版代理。

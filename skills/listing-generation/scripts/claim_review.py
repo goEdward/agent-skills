@@ -87,6 +87,7 @@ from policy_rules import (
     ALL_HIGH_RISK_SOURCE_PATTERNS as HIGH_RISK_PATTERNS,
     EXACT_MATERIAL_GRADE_PATTERNS,
     HIGH_RISK_TYPES,
+    NONRECOVERABLE_PATTERNS,
     UNSUPPORTED_MARKETING_PATTERNS,
     strip_negative_risk_disclaimers,
     strip_non_commercial_disclaimer,
@@ -219,6 +220,16 @@ def normalize_automatic_exclusion(raw: dict[str, object]) -> dict[str, object]:
         raise ValueError("automatic exclusions require term")
     if match not in {"phrase", "substring"}:
         raise ValueError("automatic exclusion match must be phrase or substring")
+    raw_variants = raw.get("variants", [])
+    if isinstance(raw_variants, str):
+        raw_variants = [raw_variants]
+    if not isinstance(raw_variants, list) or any(not isinstance(item, str) for item in raw_variants):
+        raise ValueError("automatic exclusion variants must be a list of strings")
+    variants = [
+        item.strip()
+        for item in raw_variants
+        if item.strip() and item.strip().casefold() != term.casefold()
+    ]
     return {
         "claim": display,
         "claim_zh": str(raw.get("claim_zh", "")).strip(),
@@ -227,6 +238,7 @@ def normalize_automatic_exclusion(raw: dict[str, object]) -> dict[str, object]:
         "match_text": "",
         "block_term": term,
         "block_match": match,
+        "variants": variants,
         "locations": "未指定",
         "location_matches": {},
         "source_summary": str(raw.get("source_summary", "自动排除")).strip() or "自动排除",
@@ -271,6 +283,10 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
     core_identity = boolean_field(claim, "core_identity")
     support = claim_count(claim, "support_count")
     conflicting = claim_count(claim, "conflicting_count")
+    nonrecoverable_patterns = tuple(
+        pattern for _label, pattern in NONRECOVERABLE_PATTERNS.get(marketplace, ())
+    )
+    proposed_nonrecoverable = contains_any(proposed, nonrecoverable_patterns)
     original_marketing = contains_any(
         strip_non_commercial_disclaimer(original), UNSUPPORTED_MARKETING_PATTERNS
     )
@@ -309,6 +325,14 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
 
     if claim_type in ALWAYS_OMIT_TYPES:
         result.update(group="A", status="omit", reason="竞品品牌、错误形态或错误语言不得进入Listing")
+        return result
+
+    location_nonrecoverable = any(
+        contains_any(text, nonrecoverable_patterns)
+        for text in result["location_matches"].values()
+    )
+    if proposed_nonrecoverable or location_nonrecoverable:
+        result.update(group="A", status="omit", reason="包含不可恢复的禁止声明，不得进入Listing")
         return result
 
     high_risk = (
@@ -359,10 +383,13 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
     return result
 
 
-def expand_claim(raw: dict[str, object]) -> list[dict[str, object]]:
+def expand_claim(raw: dict[str, object], marketplace: str = "US") -> list[dict[str, object]]:
     original = str(raw.get("claim", "")).strip()
     claim_type = str(raw.get("claim_type", "attribute")).strip().lower()
     adjusted = str(raw.get("adjusted_text", "")).strip()
+    nonrecoverable_patterns = tuple(
+        pattern for _label, pattern in NONRECOVERABLE_PATTERNS.get(marketplace, ())
+    )
     high_risk = (
         boolean_field(raw, "high_risk")
         or claim_type in HIGH_RISK_TYPES
@@ -370,6 +397,7 @@ def expand_claim(raw: dict[str, object]) -> list[dict[str, object]]:
     )
     adjusted_is_factual = (
         adjusted
+        and not contains_any(adjusted, nonrecoverable_patterns)
         and not contains_any(strip_negative_risk_disclaimers(adjusted), HIGH_RISK_PATTERNS)
         and not contains_any(
             strip_non_commercial_disclaimer(adjusted), UNSUPPORTED_MARKETING_PATTERNS
@@ -444,7 +472,7 @@ def classify(data: dict[str, object]) -> dict[str, object]:
         conflicting = claim_count(raw, "conflicting_count")
         if eligible and support + conflicting > eligible:
             raise ValueError("claim support_count + conflicting_count exceeds eligible_count")
-        for expanded in expand_claim(raw):
+        for expanded in expand_claim(raw, marketplace):
             result = classify_claim(marketplace, expanded)
             if result["group"] == "A":
                 if result["status"] == "omit":
@@ -515,15 +543,28 @@ def classify(data: dict[str, object]) -> dict[str, object]:
             audit.append(item)
 
     result["validator_claim_audit"] = audit
-    result["validator_blocked_terms"] = [
-        {
-            "term": str(claim.get("block_term", "")),
-            "match": str(claim.get("block_match", "substring")),
-            "reason": str(claim.get("reason", "")),
-        }
-        for claim in automatic_exclusions
-        if str(claim.get("block_term", "")).strip()
-    ]
+    validator_blocked_terms: list[dict[str, str]] = []
+    for claim in automatic_exclusions:
+        term = str(claim.get("block_term", "")).strip()
+        match_mode = str(claim.get("block_match", "substring"))
+        reason = str(claim.get("reason", ""))
+        if term:
+            validator_blocked_terms.append({
+                "term": term,
+                "match": match_mode,
+                "reason": reason,
+            })
+        variants = claim.get("variants", [])
+        if isinstance(variants, list):
+            for variant in variants:
+                variant_term = str(variant).strip()
+                if variant_term:
+                    validator_blocked_terms.append({
+                        "term": variant_term,
+                        "match": match_mode,
+                        "reason": reason,
+                    })
+    result["validator_blocked_terms"] = validator_blocked_terms
     return result
 
 
@@ -652,6 +693,9 @@ def apply_confirmation(result: dict[str, object], raw: object) -> None:
         claim.update(status="hold", seller_confirmed=False, reason="用户暂不使用")
 
     marketplace = str(result["marketplace"])
+    nonrecoverable_patterns = tuple(
+        pattern for _label, pattern in NONRECOVERABLE_PATTERNS.get(marketplace, ())
+    )
     for claim_id, change in modifications.items():
         claim = get_claim(str(claim_id), "A")
         if not isinstance(change, dict):
@@ -662,10 +706,19 @@ def apply_confirmation(result: dict[str, object], raw: object) -> None:
             raise ValueError(f"confirmation.modify.{claim_id} requires use_text and match_text")
         if claim["claim_type"] == "compatibility" and not relationship_ok(marketplace, use_text):
             raise ValueError(f"confirmation.modify.{claim_id} lacks an approved compatibility relationship")
-        if contains_any(
-            strip_non_commercial_disclaimer(use_text), UNSUPPORTED_MARKETING_PATTERNS
-        ):
-            raise ValueError(f"confirmation.modify.{claim_id} retains unsupported marketing wording")
+        for candidate in (use_text, match_text):
+            if contains_any(candidate, nonrecoverable_patterns):
+                raise ValueError(
+                    f"confirmation.modify.{claim_id} contains prohibited nonrecoverable wording"
+                )
+            if contains_any(strip_negative_risk_disclaimers(candidate), HIGH_RISK_PATTERNS):
+                raise ValueError(
+                    f"confirmation.modify.{claim_id} introduces high-risk wording into Group A; move to Group B for verification"
+                )
+            if contains_any(
+                strip_non_commercial_disclaimer(candidate), UNSUPPORTED_MARKETING_PATTERNS
+            ):
+                raise ValueError(f"confirmation.modify.{claim_id} retains unsupported marketing wording")
         claim.update(
             use_text=use_text,
             match_text=match_text,

@@ -57,3 +57,22 @@ test('first save and profile list only return browser labels and directories', t
   assert.deepEqual(profileChoices('chrome', [{ id: 'chrome', devToolsPath: path.join(home, 'port') }]),
     [{ dir: 'Default', name: 'One' }, { dir: 'Profile 3', name: 'Other' }]);
 });
+
+test('save recovers stale lock files older than 30s while still rejecting fresh locks', t => {
+  const home = setup(t);
+  const { dir, config } = userDataPaths(home);
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = config + '.lock';
+
+  // Fresh lock must fail with EEXIST
+  fs.writeFileSync(lock, 'active');
+  assert.throws(() => save('mcp', 'ask', home), { code: 'EEXIST' });
+
+  // Stale lock (>30s old) is automatically unlinked and recovered
+  const staleTime = new Date(Date.now() - 60000);
+  fs.utimesSync(lock, staleTime, staleTime);
+  const res = save('mcp', 'ask', home);
+  assert.equal(res.changed, true);
+  assert.equal(readConfigPreference('WEB_ACCESS_MCP_BROWSER', home), 'ask');
+  assert.equal(fs.existsSync(lock), false);
+});

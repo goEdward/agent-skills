@@ -162,6 +162,110 @@ class Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             l.convert('1','g','in')
 
+    def test_crlf_and_cr_roundtrip_pass_build_and_differences(self):
+        self.row['values']['title'] = 'Line 1\r\nLine 2\rLine 3'
+        edits = l.plan(self.data, self.p)
+        result = l.build(self.data, 'Template', edits)
+        self.assertEqual(l.differences(result, 'Template', edits), {})
+
+    def test_patch_handles_missing_r_attributes_on_rows_and_cells(self):
+        from xml.dom import minidom
+        from zipfile import ZipFile
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<worksheet xmlns="{l.NS}">'
+            '<dimension ref="A1:C3"/>'
+            '<sheetData>'
+            '<row><c><v>1</v></c><c><v>2</v></c></row>'
+            '<row><c t="inlineStr"><is><t>sku</t></is></c><c/><c t="inlineStr"><is><t>title</t></is></c></row>'
+            '<row><c/><c/><c/></row>'
+            '</sheetData>'
+            '</worksheet>'
+        ).encode('utf-8')
+        patched = l.patch(xml, {'B2': ('hello', 'text'), 'A3': ('sku-1', 'text'), 'D4': ('42', 'number')})
+        doc = minidom.parseString(patched)
+        cells = {c.getAttribute('r'): c for c in doc.getElementsByTagNameNS(l.NS, 'c')}
+        self.assertIn('B2', cells)
+        self.assertIn('A3', cells)
+        self.assertIn('D4', cells)
+        self.assertEqual(cells['B2'].getElementsByTagNameNS(l.NS, 't')[0].firstChild.nodeValue, 'hello')
+        self.assertEqual(cells['D4'].getElementsByTagNameNS(l.NS, 'v')[0].firstChild.nodeValue, '42')
+        # Also verify roundtrip through openpyxl when built into a workbook
+        buf = io.BytesIO()
+        with ZipFile(io.BytesIO(self.data)) as src, ZipFile(buf, 'w') as dst:
+            sheet_name = l.target(src, 'Template')
+            for item in src.infolist():
+                raw = src.read(item)
+                if item.filename == sheet_name:
+                    doc2 = minidom.parseString(raw)
+                    for row in doc2.getElementsByTagNameNS(l.NS, 'row'):
+                        if row.getAttribute('r') in ('1', '2'):
+                            row.removeAttribute('r')
+                    raw = doc2.toxml(encoding='utf-8')
+                dst.writestr(item, raw)
+        stripped = buf.getvalue()
+        self.p['sha256'] = l.digest(stripped)
+        built = l.build(stripped, 'Template', l.plan(stripped, self.p))
+        self.assertEqual(l.differences(built, 'Template', l.plan(stripped, self.p)), {})
+
+    def test_build_clears_source_zip_flag_bits_on_rewritten_entries(self):
+        from zipfile import ZipFile, ZipInfo
+        buf = io.BytesIO()
+        with ZipFile(io.BytesIO(self.data)) as src, ZipFile(buf, 'w') as dst:
+            for item in src.infolist():
+                info = ZipInfo(filename=item.filename, date_time=item.date_time)
+                info.compress_type = item.compress_type
+                info.flag_bits = 0x08
+                dst.writestr(info, src.read(item))
+        flagged = buf.getvalue()
+        self.p['sha256'] = l.digest(flagged)
+        out = l.build(flagged, 'Template', l.plan(flagged, self.p))
+        with ZipFile(io.BytesIO(out)) as z:
+            for info in z.infolist():
+                self.assertEqual(info.flag_bits & 0x08, 0, info.filename)
+
+    def test_write_prevents_orphan_audit_on_failure_and_blocks_existing_audit(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch as mock_patch
+        with TemporaryDirectory() as temp:
+            src, req, out = [Path(temp) / name for name in ('in.xlsx', 'plan.json', 'out.xlsx')]
+            audit = out.with_suffix('.audit.json')
+            src.write_bytes(self.data)
+            req.write_text(l.dump(self.p), encoding='utf-8')
+            a = SimpleNamespace(command='review', args=[src, req], full_ack=False)
+            token = l.run(a)['review']
+            # Pre-existing audit blocks write without writing xlsx
+            audit.write_text('{}', encoding='utf-8')
+            a = SimpleNamespace(command='write', args=[src, req, out], mode='new', approve=token, full_ack=False)
+            with self.assertRaises(ValueError):
+                l.run(a)
+            self.assertFalse(out.exists())
+            audit.unlink()
+            # Failed build leaves no orphan audit
+            with mock_patch.object(l, 'build', side_effect=ValueError('boom')):
+                with self.assertRaises(ValueError):
+                    l.run(a)
+            self.assertFalse(out.exists())
+            self.assertFalse(audit.exists())
+            # Failed audit save cleans up out
+            orig_save = l.save
+            def fail_on_audit(path, data):
+                if str(path).endswith('.audit.json'):
+                    raise OSError('disk full')
+                return orig_save(path, data)
+            with mock_patch.object(l, 'save', side_effect=fail_on_audit):
+                with self.assertRaises(OSError):
+                    l.run(a)
+            self.assertFalse(out.exists())
+            self.assertFalse(audit.exists())
+
+    def test_inspect_bad_arg_count_raises_clean_value_error(self):
+        from types import SimpleNamespace
+        for bad_args in ([], ['template.xlsx', 'US'], ['template.xlsx', 'US', 'LAMP', 'EXTRA']):
+            with self.assertRaises(ValueError):
+                l.run(SimpleNamespace(command='inspect', args=bad_args, profile={}))
+
 
 if __name__=='__main__':
     unittest.main()

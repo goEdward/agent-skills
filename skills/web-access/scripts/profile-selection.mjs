@@ -94,15 +94,19 @@ export function createProfileRouter({
     return config;
   }
 
-  function resetPreferredBrowserContext(reason = '') {
+  function resetPreferredBrowserContext(reason = '', { clearBridge = /配置已变化|已断开|disconnect/i.test(reason) } = {}) {
     if (preferredBrowserContextId !== undefined && reason) {
       console.log(`[CDP Proxy] 清除缓存的 Profile 上下文（${reason}）`);
     }
     preferredBrowserContextId = undefined;
-    if (/配置已变化/.test(reason) && profileBridgeTargetId) {
-      const entry = managedTabs.get(profileBridgeTargetId);
-      if (entry) entry.kind = 'profile-probe';
-      persistManagedTabs();
+    if (clearBridge && (profileBridgeTargetId || profileBridgeContextId)) {
+      if (profileBridgeTargetId) {
+        const entry = managedTabs.get(profileBridgeTargetId);
+        if (entry) {
+          entry.kind = 'profile-probe';
+          persistManagedTabs();
+        }
+      }
       profileBridgeTargetId = null;
       profileBridgeContextId = null;
     }

@@ -524,7 +524,7 @@ def build_agent_override_view(skill: dict[str, Any], agent_name: str, dry_run: b
         elif (root / fname).is_file():
             link_or_copy_file(root / fname, view_skill_dir / fname)
 
-    for dirname in ("scripts", "templates", "references", "tests"):
+    for dirname in ("scripts", "templates", "references", "tests", "platforms"):
         base_sub = root / dirname
         over_sub = override_dir / dirname
         if over_sub.is_dir() and base_sub.is_dir():

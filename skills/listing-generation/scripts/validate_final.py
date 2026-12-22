@@ -80,12 +80,17 @@ ENCODED_ENTITY_RE = re.compile(r"&(?:#x?[0-9A-Fa-f]+|[A-Za-z]+);")
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d\s()./-]{6,}\d(?!\w)")
 ISO_DATE_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$")
-# Slash-separated size specs never use phone-style leading zeros or 5+ digit
-# segments, and must be followed by an unambiguous multi-letter unit (not "in").
+# Slash-separated size specs and numeric ranges never use phone-style leading
+# zeros, and must be followed by an unambiguous unit (not English "in" or "a").
 SLASH_DIM_SEGMENT = r"(?:0[.,]\d+|[1-9]\d{0,3}(?:[.,]\d+)?)"
-SLASH_DIMENSION_RE = re.compile(rf"^{SLASH_DIM_SEGMENT}(?:/{SLASH_DIM_SEGMENT})+$")
+SLASH_DIMENSION_RE = re.compile(rf"^{SLASH_DIM_SEGMENT}(?:\s*/\s*{SLASH_DIM_SEGMENT})+$")
+RANGE_DIM_SEGMENT = r"(?:0[.,]\d+|[1-9]\d{0,4}(?:[.,]\d+)?)"
+NUMERIC_RANGE_RE = re.compile(
+    rf"^(?P<low>{RANGE_DIM_SEGMENT})\s*-\s*(?P<high>{RANGE_DIM_SEGMENT})$"
+)
 SLASH_UNIT_FOLLOW_RE = re.compile(
-    r"^\s*(?:mm|cm|km|kg|mg|ml|cl|oz|lbs?|ft|µm|μm|inch(?:es)?|zoll)\b",
+    r"^\s*(?:mm|cm|km|kg|mg|ml|cl|oz|lbs?|ft|µm|μm|inch(?:es)?|zoll|"
+    r"mah|ma|ah|wh|kwh|hz|khz|mhz|ghz|rpm|pcs|psi|bar|lm|lux|db|g|m|l|w|v|k)\b",
     re.IGNORECASE,
 )
 NUMERIC_MODEL_RE = re.compile(
@@ -265,28 +270,46 @@ NUMBER_RE = re.compile(
 UNIT_RE = re.compile(
     r"(?<![A-Za-z0-9])"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)\s*-?\s*(?:°\s*)?"
-    r"(mm|cm|km|kg|mg|ml|cl|oz|lbs?|in|ft|µm|μm|m|g|l|c|f)"
+    r"(mm|cm|km|kg|mg|ml|cl|oz|lbs?|inch(?:es)?|zoll|in|ft|µm|μm|m|g|l|c|f)"
     r"(?![A-Za-zµμ])",
     re.IGNORECASE,
 )
 IN_PREPOSITION_FOLLOW_RE = re.compile(
     r"^(?:\s*-\s*(?:\d+|one\b)|"
     r"\s+(?:\d+|one|a|an|the|each|every|total|stock|"
-    r"seconds?|minutes?|hours?|days?|"
+    r"seconds?|minutes?|hours?|days?|weeks?|months?|years?|"
+    r"black|white|silver|gray|grey|red|blue|green|yellow|pink|purple|orange|brown|gold|beige|clear|matte|"
+    r"schwarz\w*|weiß\w*|weiss\w*|silber\w*|grau\w*|rot\w*|blau\w*|grün\w*|gelb\w*|rosa|braun\w*|gold\w*|beige|"
+    r"kitchen|bath(?:room)?|bedroom|office|home|garden|garage|car|outdoor|indoor|place|use|size|pack|set|box|bag|bulk|"
+    r"küche|bad|büro|haushalt|garten|auto|set|paket|box|"
     r"einem|einer|ein|den|dem|der|die|das|deutschland|europa)\b)",
     re.IGNORECASE,
 )
 WIRELESS_G_RE = re.compile(r"^(?:2\.4|5\.8|[23456])G$")
+PACKAGE_SPEC_RE = re.compile(
+    r"(?:"
+    r"\b\d+\s*-\s*in\s*-\s*\d+\b|"
+    r"\b\d+\s+in\s+1\b|"
+    r"\b(?:201|304L?|316L?|430|18/8|18/10)(?:er)?(?:[\s-]+grade)?(?=\s*(?:stainless[\s-]+steel|edelstahl\w*|steel|stahl)\b)|"
+    r"\b(?:series|serie|model|modell|gen|generation|version|type|typ|grade|class|klasse|stage|stufe|level|no\.?|nr\.?|size|größe|gr\.?)\s*#?\s*\d+(?:[.,]\d+)?\b|"
+    r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*-?\s*(?:°\s*)?"
+    r"(?:watt(?:s)?|kw|volt(?:s)?|amp(?:s)?|mah|ma|ah|wh|kwh|hz|khz|mhz|ghz|rpm|psi|bar|lm|lumen(?:s)?|lux|db|kelvin|w|v|k)(?![A-Za-zµμ])"
+    r")",
+    re.IGNORECASE,
+)
 UNIT_ALIASES = {
     "um": ("µm", "μm", "微米"), "mm": ("mm", "毫米"),
     "cm": ("cm", "厘米"), "m": ("m", "米"), "km": ("km", "千米", "公里"),
     "mg": ("mg", "毫克"), "g": ("g", "克"), "kg": ("kg", "千克", "公斤"),
     "ml": ("ml", "毫升"), "cl": ("cl", "厘升"), "l": ("l", "升"),
     "oz": ("oz", "盎司"), "lb": ("lb", "lbs", "磅"),
-    "in": ("in", "英寸"), "ft": ("ft", "英尺"),
+    "in": ("in", "inch", "inches", "zoll", "英寸"), "ft": ("ft", "英尺"),
     "c": ("c", "°c", "℃", "摄氏"), "f": ("f", "°f", "℉", "华氏"),
 }
-UNIT_CANONICAL = {"µm": "um", "μm": "um", "lbs": "lb"}
+UNIT_CANONICAL = {
+    "µm": "um", "μm": "um", "lbs": "lb",
+    "inch": "in", "inches": "in", "zoll": "in",
+}
 TRANSLATED_UNIT_ALIASES = {
     "um": ("µm", "μm", "微米"),
     "mm": ("mm", "毫米"),
@@ -301,7 +324,7 @@ TRANSLATED_UNIT_ALIASES = {
     "l": ("l", "升"),
     "oz": ("oz", "盎司"),
     "lb": ("lb", "lbs", "磅"),
-    "in": ("in", "英寸"),
+    "in": ("in", "inch", "inches", "zoll", "英寸"),
     "ft": ("ft", "英尺"),
     "c": ("c", "°c", "℃", "摄氏"),
     "f": ("f", "°f", "℉", "华氏"),
@@ -329,11 +352,28 @@ TRANSLATED_MEASUREMENT_RE = re.compile(
     rf"(?P<unit>{TRANSLATED_UNIT_PATTERN})(?![A-Za-zµμ])",
     re.IGNORECASE,
 )
-ZH_SHORT_UNIT_PATTERNS = {
-    "m": r"(?<![毫厘千])米",
-    "g": r"(?<![毫千])克",
-    "l": r"(?<![毫厘])升",
+ZH_NON_UNIT_FOLLOW = {
+    "米": "色白黄灰饭粥糊酒醋粒糕",
+    "升": "级高温压降空华起腾值迁学班格职任旗堂帆",
+    "克": "服隆制星扣勤己期日敌劳莱",
 }
+ZH_SHORT_UNIT_PATTERNS = {
+    "m": rf"(?<![毫厘千])米(?![{ZH_NON_UNIT_FOLLOW['米']}])",
+    "g": rf"(?<![毫千])克(?![{ZH_NON_UNIT_FOLLOW['克']}])",
+    "l": rf"(?<![毫厘])升(?![{ZH_NON_UNIT_FOLLOW['升']}])",
+}
+DE_HINWEISE_HEADING_RE = re.compile(
+    r"(?m)^[ \t]*(?:Wichtige\s+)?Hinweise[ \t]*:?[ \t]*$"
+)
+ZH_WARM_TIPS_HEADING_RE = re.compile(r"(?m)^[ \t]*温馨提示[ \t]*[:：]?[ \t]*$")
+ZH_WARM_TIP_1_RE = re.compile(
+    r"(?m)^[ \t]*1[.、．]?\s*由于[^\n]*(?:屏幕|显示器)[^\n]*(?:光照|光线)[^\n]*(?:条件)?不同[^\n]*$"
+    r"|由于[^。\n]{0,30}(?:屏幕|显示器|光照|光线)[^。\n]{0,30}(?:条件)?不同[^。\n]*[。.]?(?:\s*请以实际产品为准[。.]?)?"
+)
+ZH_WARM_TIP_2_RE = re.compile(
+    r"(?m)^[ \t]*2[.、．]?\s*所有尺寸[^\n]*(?:手工|手动)测量[^\n]*参考[^\n]*$"
+)
+ZH_ABSENCE_PREFIX = r"(?:(?:本|该|此)?(?:产品|商品|套装|包装|清单|单品|款))?(?:均)?"
 
 ZH_DIGITS = {
     "0": "零", "1": "一", "2": "二", "3": "三", "4": "四",
@@ -542,14 +582,43 @@ ZH_PACKAGE_MEASURE_WORDS = (
 )
 
 
+def display_field(name: str) -> str:
+    return "Item Highlights" if name == "Product Highlights" else name
+
+
+def _strip_latin_non_count_specs(text: str, marketplace: str = "US") -> str:
+    """Remove measurements, alloy grades, model/series numbers, and power specs."""
+    cleaned = PACKAGE_SPEC_RE.sub(" ", text)
+    chars = list(cleaned)
+    for match in extract_measurement_matches(cleaned, marketplace):
+        for idx in range(*match.span()):
+            chars[idx] = " "
+    return "".join(chars)
+
+
+def _strip_translated_measurements(text: str, marketplace: str = "US") -> str:
+    """Remove real translated measurements while keeping non-unit compounds intact."""
+    chars = list(text)
+    for match in TRANSLATED_MEASUREMENT_RE.finditer(text):
+        if _non_translated_measurement(text, match, marketplace):
+            continue
+        for idx in range(*match.span()):
+            chars[idx] = " "
+    return "".join(chars)
+
+
 def latin_counts_near_terms(
     text: str, terms: list[str], component_terms: list[str] | None = None,
     *, include_articles: bool = True,
     disclosure_pattern: re.Pattern[str] | None = None,
+    marketplace: str = "US",
 ) -> list[int]:
     found: list[int] = []
-    terms = [UNIT_RE.sub(" ", term).strip() for term in terms]
-    component_terms = [UNIT_RE.sub(" ", term).strip() for term in (component_terms or terms)]
+    terms = [_strip_latin_non_count_specs(term, marketplace).strip() for term in terms]
+    component_terms = [
+        _strip_latin_non_count_specs(term, marketplace).strip()
+        for term in (component_terms or terms)
+    ]
     # A quantity in a preceding clause or sentence belongs to that clause's component.
     for line in text.splitlines():
         # Strip leading numbered-list markers ("1. ...") so Description items
@@ -562,7 +631,7 @@ def latin_counts_near_terms(
             segment_counts_articles = include_articles or bool(
                 disclosure_pattern and disclosure_pattern.search(segment)
             )
-            segment = UNIT_RE.sub(" ", segment)
+            segment = _strip_latin_non_count_specs(segment, marketplace)
             haystack = tokens(segment)
             component_ends = [
                 start + len(tokens(term))
@@ -592,11 +661,11 @@ def latin_counts_near_terms(
 ZH_PACKAGE_MODIFIER_CHARS = rf"[^\s，。；：、,.;:!?！？和与及跟\d{ZH_NUMERAL_CHARS}]{{0,6}}"
 
 
-def chinese_counts_near_terms(text: str, terms: list[str]) -> list[int | None]:
+def chinese_counts_near_terms(text: str, terms: list[str], marketplace: str = "US") -> list[int | None]:
     found: list[int | None] = []
-    terms = [TRANSLATED_MEASUREMENT_RE.sub(" ", term).strip() for term in terms]
+    terms = [_strip_translated_measurements(term, marketplace).strip() for term in terms]
     for segment in text.splitlines():
-        segment = TRANSLATED_MEASUREMENT_RE.sub(" ", segment)
+        segment = _strip_translated_measurements(segment, marketplace)
         for term in terms:
             if not term:
                 continue
@@ -623,9 +692,12 @@ def package_absence_covered(text: str, expected: str, terms: list[str], language
 
     names = "|".join(re.escape(normalize(term)) for term in terms)
     if language == "ZH":
-        pattern = rf"(?:不含|不包含|未包含)(?:{names})"
+        pattern = rf"{ZH_ABSENCE_PREFIX}(?:不含|不包含|未包含)(?:{names})"
     elif language == "DE":
-        pattern = rf"(?:(?:der|die|das) )?(?:{names})(?: ist| sind)? nicht enthalten"
+        pattern = (
+            rf"(?:(?:der|die|das) )?(?:{names})(?: ist| sind)? "
+            rf"(?:nicht(?: im lieferumfang)?|im lieferumfang nicht) enthalten"
+        )
     else:
         pattern = rf"(?:the )?(?:{names})(?: is| are)? not included"
     mapped = normalize(expected)
@@ -634,12 +706,20 @@ def package_absence_covered(text: str, expected: str, terms: list[str], language
     # Keep decimal/model punctuation intact, and require every mention to be
     # its own complete mapped clause. A second positive mention cannot hide
     # inside the same field or a longer, ambiguous negative sentence.
-    clauses = re.split(r"[;:\n。；：，!?！？]|(?<!\d)[.,]|[.,](?!\d)", text)
+    clauses = re.split(r"[;:\n()（）\[\]【】。；：，!?！？]|(?<!\d)[.,]|[.,](?!\d)", text)
     mentions = [
         clause for clause in clauses
         if any(phrase_found(clause, term, "phrase") for term in terms)
     ]
-    return bool(mentions) and all(normalize(clause) == mapped for clause in mentions)
+    if not mentions:
+        return False
+    if language == "ZH":
+        prefixed_mapped = re.compile(rf"{ZH_ABSENCE_PREFIX}{re.escape(mapped)}")
+        return all(
+            normalize(clause) == mapped or bool(prefixed_mapped.fullmatch(normalize(clause)))
+            for clause in mentions
+        )
+    return all(normalize(clause) == mapped for clause in mentions)
 
 
 def validate_package_components(
@@ -708,7 +788,7 @@ def validate_package_components(
                 continue
             normalized_source_map[location] = expected
             if not phrase_found(fields[location], expected, "phrase"):
-                add(results, "FAIL", "PACKAGE_LOCATION", f"{component}: {expected!r} is absent from {location}", location=location)
+                add(results, "FAIL", "PACKAGE_LOCATION", f"{component}: {expected!r} is absent from {display_field(location)}", location=location)
             if not any(phrase_found(expected, term, "phrase") for term in [*singular, *plural]):
                 add(results, "FAIL", "PACKAGE_LOCATION", f"{component}: source match does not name the component", location=location)
         for raw_location, raw_text in translation_map.items():
@@ -719,7 +799,7 @@ def validate_package_components(
                 continue
             normalized_translation_map[location] = expected
             if not phrase_found(translated_fields[location], expected, "phrase"):
-                add(results, "FAIL", "PACKAGE_TRANSLATION", f"{component}: {expected!r} is absent from translated {location}", location=location)
+                add(results, "FAIL", "PACKAGE_TRANSLATION", f"{component}: {expected!r} is absent from translated {display_field(location)}", location=location)
             if not any(phrase_found(expected, term, "phrase") for term in translated_terms):
                 add(results, "FAIL", "PACKAGE_TRANSLATION", f"{component}: translation match does not name the component", location=location)
 
@@ -767,13 +847,13 @@ def validate_package_components(
             add(
                 results, "FAIL", "PACKAGE_LOCATION",
                 f"{component}: every source field containing the component needs a listing match; "
-                f"check {sorted(source_component_locations.symmetric_difference(normalized_source_map))}",
+                f"check {sorted(display_field(loc) for loc in source_component_locations.symmetric_difference(normalized_source_map))}",
             )
         if translation_component_locations != set(normalized_translation_map):
             add(
                 results, "FAIL", "PACKAGE_TRANSLATION",
                 f"{component}: every translated field containing the component needs a translation match; "
-                f"check {sorted(translation_component_locations.symmetric_difference(normalized_translation_map))}",
+                f"check {sorted(display_field(loc) for loc in translation_component_locations.symmetric_difference(normalized_translation_map))}",
             )
 
         mapped_source_text = "\n".join(
@@ -788,8 +868,11 @@ def validate_package_components(
             component_terms,
             include_articles=(count is None or count == 1),
             disclosure_pattern=disclosure_pattern,
+            marketplace=marketplace,
         )
-        translated_counts = chinese_counts_near_terms(mapped_translation_text, translated_terms)
+        translated_counts = chinese_counts_near_terms(
+            mapped_translation_text, translated_terms, marketplace=marketplace,
+        )
         plural_found = any(phrase_found(mapped_source_text, term, "phrase") for term in plural)
         if count is None:
             if source_counts or translated_counts or plural_found:
@@ -849,11 +932,14 @@ def normalize_numeric_token(value: str, marketplace: str = "US") -> str:
 
 def _non_measurement(
     text: str, match: re.Match[str], number_group: int | str, unit_group: int | str,
+    marketplace: str = "US",
 ) -> bool:
-    """Skip ``in`` used as a preposition (3-in-1, 2026 in) and wireless ``5G``."""
+    """Skip ``in`` used as a preposition (DE, 3-in-1, 2026 in, 2 in black) and wireless ``5G``."""
     raw_num = match.group(number_group)
     raw_unit = match.group(unit_group)
     if raw_unit.casefold() == "in":
+        if marketplace == "DE":
+            return True
         if IN_PREPOSITION_FOLLOW_RE.match(text[match.end():]):
             return True
         gap = text[match.end(number_group):match.start(unit_group)]
@@ -862,13 +948,26 @@ def _non_measurement(
     return raw_unit == "G" and bool(WIRELESS_G_RE.fullmatch(match.group(0)))
 
 
+def _non_translated_measurement(
+    text: str, match: re.Match[str], marketplace: str = "US",
+) -> bool:
+    """Skip non-measurement prepositions, wireless bands, and ZH compounds like 米色/升级."""
+    if _non_measurement(text, match, "number", "unit", marketplace):
+        return True
+    raw_unit = match.group("unit")
+    blocked_next = ZH_NON_UNIT_FOLLOW.get(raw_unit)
+    if blocked_next and match.end() < len(text) and text[match.end()] in blocked_next:
+        return True
+    return False
+
+
 def extract_measurement_matches(
     text: str, marketplace: str = "US"
 ) -> list[re.Match[str]]:
     source = text or ""
     return [
         match for match in UNIT_RE.finditer(source)
-        if not _non_measurement(source, match, 1, 2)
+        if not _non_measurement(source, match, 1, 2, marketplace)
     ]
 
 
@@ -914,7 +1013,9 @@ def translated_unit_present(translated: str, unit: str) -> bool:
     return False
 
 
-def translated_measurement_pairs(text: str) -> list[tuple[str, str]]:
+def translated_measurement_pairs(
+    text: str, marketplace: str = "US",
+) -> list[tuple[str, str]]:
     reverse_units = {
         alias.casefold(): canonical
         for canonical, aliases in TRANSLATED_UNIT_ALIASES.items()
@@ -925,9 +1026,9 @@ def translated_measurement_pairs(text: str) -> list[tuple[str, str]]:
     reverse_digits["十"] = "10"
     pairs: list[tuple[str, str]] = []
     for match in TRANSLATED_MEASUREMENT_RE.finditer(text):
-        # Mirror the source-side filter so a literal "3-in-1" or "5G" kept in
-        # the Chinese copy is not counted as an inch or gram measurement.
-        if _non_measurement(text, match, "number", "unit"):
+        # Mirror the source-side filter so a literal "3-in-1", "5G", or Chinese
+        # compound ("米色", "升级", "克服") is not counted as a measurement pair.
+        if _non_translated_measurement(text, match, marketplace):
             continue
         raw_number = normalize_numeric_token(match.group("number"), "US")
         number = reverse_digits.get(raw_number, raw_number)
@@ -996,18 +1097,61 @@ def _mapped_numeric_model(
     return False
 
 
+def _strip_description_tips_source(text: str) -> str:
+    cleaned = text
+    for tip in (US_TIP_1, US_TIP_2, DE_TIP_1, DE_TIP_2):
+        cleaned = cleaned.replace(tip, "")
+    cleaned = re.sub(r"(?im)^[ \t]*Warm\s+Tips[ \t]*:?[ \t]*$", "", cleaned)
+    cleaned = DE_HINWEISE_HEADING_RE.sub("", cleaned)
+    return cleaned
+
+
+def _strip_description_tips_zh(text: str) -> str:
+    cleaned = ZH_WARM_TIP_1_RE.sub("", text)
+    cleaned = ZH_WARM_TIP_2_RE.sub("", cleaned)
+    cleaned = ZH_WARM_TIPS_HEADING_RE.sub("", cleaned)
+    return cleaned
+
+
+def _is_unit_spec_not_phone(field_text: str, match: re.Match[str]) -> bool:
+    """Exempt slash dimensions and ascending numeric ranges followed by a unit."""
+    matched = match.group(0)
+    trailing = field_text[match.end():]
+    if not SLASH_UNIT_FOLLOW_RE.match(trailing):
+        return False
+    clause_start = max(
+        field_text.rfind(";", 0, match.start()),
+        field_text.rfind("\n", 0, match.start()),
+    ) + 1
+    clause_end = re.search(r"[;\n]", trailing)
+    clause = field_text[clause_start:(
+        match.end() + clause_end.start() if clause_end else len(field_text)
+    )]
+    if MODEL_CONTACT_RE.search(clause):
+        return False
+    if SLASH_DIMENSION_RE.fullmatch(matched):
+        return True
+    range_match = NUMERIC_RANGE_RE.fullmatch(matched)
+    if range_match:
+        low = float(range_match.group("low").replace(",", "."))
+        high = float(range_match.group("high").replace(",", "."))
+        return low < high
+    return False
+
+
 def translation_consistency(
     results: list[Result], field: str, source: str, translated: str,
     compatibility_targets: list[str], marketplace: str = "US",
 ) -> None:
+    label = display_field(field)
     if not translated.strip():
-        add(results, "FAIL", "TRANSLATION_EMPTY", f"{field} Chinese translation is blank", location=field)
+        add(results, "FAIL", "TRANSLATION_EMPTY", f"{label} Chinese translation is blank", location=field)
         return
     source_numbers = normalized_numbers(source, marketplace)
     translated_numbers = normalized_numbers(translated, "US")
     for number in source_numbers:
         if not translated_number_present(number, translated, translated_numbers):
-            add(results, "FAIL", "TRANSLATION_NUMBER", f"{field} translation is missing number {number}", location=field)
+            add(results, "FAIL", "TRANSLATION_NUMBER", f"{label} translation is missing number {number}", location=field)
     measurement_matches = extract_measurement_matches(source, marketplace)
     for match in measurement_matches:
         number, unit = match.group(1), match.group(2)
@@ -1016,34 +1160,38 @@ def translation_consistency(
             not translated_number_present(normalized, translated, translated_numbers)
             or not translated_unit_present(translated, unit)
         ):
-            add(results, "FAIL", "TRANSLATION_UNIT", f"{field} translation is missing {number} {unit}", location=field)
+            add(results, "FAIL", "TRANSLATION_UNIT", f"{label} translation is missing {number} {unit}", location=field)
     source_pairs = [
         (normalize_numeric_token(match.group(1), marketplace), canonical_unit(match.group(2)))
         for match in measurement_matches
     ]
-    translated_pairs = translated_measurement_pairs(translated)
+    translated_pairs = translated_measurement_pairs(translated, marketplace)
     if source_pairs and Counter(source_pairs) != Counter(translated_pairs):
         add(
             results,
             "FAIL",
             "TRANSLATION_UNIT",
-            f"{field} translation does not preserve number-unit pairs",
+            f"{label} translation does not preserve number-unit pairs",
             location=field,
         )
     for target in compatibility_targets:
         if target.casefold() in source.casefold() and target.casefold() not in translated.casefold():
-            add(results, "FAIL", "TRANSLATION_TARGET", f"{field} translation is missing compatibility target {target!r}", location=field)
+            add(results, "FAIL", "TRANSLATION_TARGET", f"{label} translation is missing compatibility target {target!r}", location=field)
     # "No." inside a numeric model/size label means "number", not negation.
-    polarity_source = SIZE_OR_ITEM_NO_RE.sub("", NUMERIC_MODEL_RE.sub("", source))
+    raw_polarity_source = _strip_description_tips_source(source) if field == "Description" else source
+    polarity_source = SIZE_OR_ITEM_NO_RE.sub("", NUMERIC_MODEL_RE.sub("", raw_polarity_source))
     # "不锈钢" (stainless steel) contains "不" as part of a material noun, not negation.
-    polarity_translated = translated.replace("不锈钢", "")
+    # Strip fixed Warm Tips / 温馨提示 boilerplate on Description so "条件不同" cannot mask
+    # a dropped negation in the product description body.
+    raw_polarity_translated = _strip_description_tips_zh(translated) if field == "Description" else translated
+    polarity_translated = raw_polarity_translated.replace("不锈钢", "")
     if NEGATIVE_SOURCE_RE.search(polarity_source) and not NEGATIVE_ZH_RE.search(polarity_translated):
         residual = polarity_source
         for source_pattern, zh_pattern in IDIOMATIC_NEGATION_PAIRS:
             if re.search(zh_pattern, polarity_translated):
                 residual = re.sub(source_pattern, " ", residual, flags=re.IGNORECASE)
         if NEGATIVE_SOURCE_RE.search(residual):
-            add(results, "FAIL", "TRANSLATION_POLARITY", f"{field} translation lacks a Chinese negative marker", location=field)
+            add(results, "FAIL", "TRANSLATION_POLARITY", f"{label} translation lacks a Chinese negative marker", location=field)
 
 
 def repeated_content_token(text: str) -> tuple[str, int] | None:
@@ -1137,7 +1285,7 @@ def validate(data: dict[str, object]) -> list[Result]:
     full_listing = scope == "full_listing"
     title = validated_text(results, data, "title", "Title")
     highlights = validated_text(
-        results, data, "highlights", "Product Highlights"
+        results, data, "highlights", "Item Highlights"
     )
     description = validated_text(results, data, "description", "Description")
     raw_bullets = data.get("bullets", [])
@@ -1171,7 +1319,7 @@ def validate(data: dict[str, object]) -> list[Result]:
         fields.update({f"Bullet {index}": value for index, value in enumerate(bullets, start=1)})
     for name, value in fields.items():
         if ENCODED_ENTITY_RE.search(value):
-            add(results, "FAIL", "ENCODED_ENTITY", f"{name} contains an HTML entity; decode it before final output", location=name)
+            add(results, "FAIL", "ENCODED_ENTITY", f"{display_field(name)} contains an HTML entity; decode it before final output", location=name)
     raw_delivery_translations = data.get("translations", {})
     translated_fields_for_claims = translated_field_values(
         raw_delivery_translations, full_listing
@@ -1182,7 +1330,7 @@ def validate(data: dict[str, object]) -> list[Result]:
     )
     for required in required_fields:
         if not fields.get(required, "").strip():
-            add(results, "FAIL", "REQUIRED_FIELD", f"{required} must not be blank", location=required)
+            add(results, "FAIL", "REQUIRED_FIELD", f"{display_field(required)} must not be blank", location=required)
     for index, bullet in enumerate(bullets if full_listing else [], start=1):
         if not bullet:
             add(results, "FAIL", "REQUIRED_FIELD", f"Bullet {index} must not be blank", location=f"Bullet {index}")
@@ -1211,10 +1359,11 @@ def validate(data: dict[str, object]) -> list[Result]:
     )
     for name, limit in active_limits.items():
         length = len(fields.get(name, ""))
+        label = display_field(name)
         if length > limit:
-            add(results, "FAIL", "CHAR_LIMIT", f"{name} is {length}/{limit} characters", location=name)
+            add(results, "FAIL", "CHAR_LIMIT", f"{label} is {length}/{limit} characters", location=name)
         else:
-            add(results, "PASS", "CHAR_LIMIT", f"{name} is {length}/{limit} characters")
+            add(results, "PASS", "CHAR_LIMIT", f"{label} is {length}/{limit} characters")
     if full_listing and len(bullets) >= 2:
         first_two = len(bullets[0]) + len(bullets[1])
         add(
@@ -1281,8 +1430,8 @@ def validate(data: dict[str, object]) -> list[Result]:
             add(results, "FAIL", "BULLET_MIN_LENGTH", f"Bullet {index} is {len(bullet)}/10 characters", location=bullet_loc)
         if bullet.endswith(END_PUNCTUATION):
             add(results, "FAIL", "BULLET_END", f"Bullet {index} ends in punctuation", location=bullet_loc)
-        if bullet and ":" not in bullet[:40]:
-            add(results, "WARN", "READABILITY_LEAD", f"Bullet {index} lacks a short lead phrase", location=bullet_loc)
+        if bullet and ":" in bullet and bullet.index(":") > 40:
+            add(results, "WARN", "READABILITY_LEAD", f"Bullet {index} has an overly long lead before the colon", location=bullet_loc)
         first_alpha = next((char for char in bullet if char.isalpha()), "")
         if first_alpha and not first_alpha.isupper():
             add(results, "WARN", "BULLET_CAPITALIZATION", f"Bullet {index} does not start with a capitalized lead", location=bullet_loc)
@@ -1463,7 +1612,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                         if keyword_count(field_text, item) and location not in eligible:
                             add(
                                 results, "FAIL", "KEYWORD_PLACEMENT",
-                                f"{phrase!r} appears in {location}, outside its planned related locations",
+                                f"{phrase!r} appears in {display_field(location)}, outside its planned related locations",
                                 location=location,
                             )
 
@@ -1490,7 +1639,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                         ):
                             add(
                                 results, "FAIL", "KEYWORD_REQUIRED_LOCATION",
-                                f"{phrase!r} is missing from required {location}",
+                                f"{phrase!r} is missing from required {display_field(location)}",
                                 location=location,
                             )
             if source == "user_priority":
@@ -1686,7 +1835,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                     if marketplace == "US"
                     else "kompatibel mit / passend für / für"
                 )
-                add(results, "FAIL", "COMPATIBILITY_RELATION", f"{field_name}: {target!r} is not bound by {allowed}", location=field_name)
+                add(results, "FAIL", "COMPATIBILITY_RELATION", f"{display_field(field_name)}: {target!r} is not bound by {allowed}", location=field_name)
 
     claim_audit = data.get("claim_audit", [])
     allowed_claim_statuses = {"temporary_use", "adjusted_use", "confirmed_use", "omit", "hold"}
@@ -1750,12 +1899,12 @@ def validate(data: dict[str, object]) -> list[Result]:
                     elif location not in fields:
                         add(
                             results, "FAIL", "CLAIM_LOCATION",
-                            f"{claim_id}: location {location} is outside scope {scope}",
+                            f"{claim_id}: location {display_field(location)} is outside scope {scope}",
                         )
                     elif not expected:
                         add(results, "FAIL", "CLAIM_LOCATION", f"{claim_id}: blank location match for {raw_location!r}", location=location, claim_id=claim_id)
                     elif not phrase_found(fields[location], expected, "phrase"):
-                        add(results, "FAIL", "CLAIM_LOCATION", f"{claim_id}: {expected!r} is absent from {location}", location=location, claim_id=claim_id)
+                        add(results, "FAIL", "CLAIM_LOCATION", f"{claim_id}: {expected!r} is absent from {display_field(location)}", location=location, claim_id=claim_id)
                     else:
                         claim_location_fields.setdefault(claim_id, set()).add(location)
                         normalized_source_locations[location] = expected
@@ -1788,7 +1937,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                         ):
                             add(
                                 results, "FAIL", "CLAIM_TRANSLATION_LOCATION",
-                                f"{claim_id}: {expected!r} is absent from translated {location}",
+                                f"{claim_id}: {expected!r} is absent from translated {display_field(location)}",
                                 location=location, claim_id=claim_id,
                             )
                         else:
@@ -1803,12 +1952,8 @@ def validate(data: dict[str, object]) -> list[Result]:
                     if location in normalized_translation_locations:
                         used_mappings_by_field.setdefault(location, []).append(source_text)
                 if claim_id.startswith("B") and status == "confirmed_use":
-                    for raw_location, raw_text in locations.items():
-                        location = resolve_location(str(raw_location))
-                        if location in fields:
-                            confirmed_b_by_field.setdefault(location, []).append(
-                                str(raw_text)
-                            )
+                    for location, source_text in normalized_source_locations.items():
+                        confirmed_b_by_field.setdefault(location, []).append(source_text)
                     for location, translated_text in normalized_translation_locations.items():
                         confirmed_b_translation_by_field.setdefault(location, []).append(
                             translated_text
@@ -1824,20 +1969,15 @@ def validate(data: dict[str, object]) -> list[Result]:
         pattern for _label, pattern in NONRECOVERABLE_PATTERNS.get(marketplace, ())
     }
     for field_name, field_text in fields.items():
+        field_label = display_field(field_name)
         for match in PHONE_RE.finditer(field_text):
             matched_phone = match.group(0)
-            trailing = field_text[match.end():]
             is_date = bool(ISO_DATE_RE.fullmatch(matched_phone))
-            # Slash-separated sizes are exempt only when a unit follows them
-            # (120/150/180 mm); bare slash numbers may be phone numbers.
-            is_slash_dimensions = bool(
-                SLASH_DIMENSION_RE.fullmatch(matched_phone)
-                and SLASH_UNIT_FOLLOW_RE.match(trailing)
-            )
+            is_unit_spec = _is_unit_spec_not_phone(field_text, match)
             if (
                 sum(char.isdigit() for char in matched_phone) >= 7
                 and not is_date
-                and not is_slash_dimensions
+                and not is_unit_spec
                 and not _mapped_numeric_model(
                     field_text, match, used_mappings_by_field.get(field_name, []),
                 )
@@ -1853,7 +1993,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                     results,
                     "FAIL",
                     "NONRECOVERABLE_CLAIM",
-                    f"{field_name} contains independently prohibited wording: {label}",
+                    f"{field_label} contains independently prohibited wording: {label}",
                     location=field_name,
                 )
         marketing_text = strip_non_commercial_disclaimer(field_text)
@@ -1865,18 +2005,21 @@ def validate(data: dict[str, object]) -> list[Result]:
                     results,
                     "FAIL",
                     "UNSUPPORTED_MARKETING_CLAIM",
-                    f"{field_name} contains unsupported marketing wording matching {pattern!r}",
+                    f"{field_label} contains unsupported marketing wording matching {pattern!r}",
                     location=field_name,
                 )
 
         confirmed_for_field = confirmed_b_by_field.get(field_name, [])
         filter_pattern_strings = {pattern for _label, pattern in REGULATED_FILTER_PATTERNS}
+        risk_scan_text = strip_negative_risk_disclaimers(field_text)
+        filter_checked_spans: list[tuple[int, int]] = []
         for label, pattern in REGULATED_FILTER_PATTERNS:
-            matches = list(re.finditer(pattern, field_text, re.IGNORECASE))
+            matches = list(re.finditer(pattern, risk_scan_text, re.IGNORECASE))
             for risk_match in matches:
+                filter_checked_spans.append((risk_match.start(), risk_match.end()))
                 if not any(
                     _risk_claim_covered(
-                        field_text, risk_match, text
+                        risk_scan_text, risk_match, text
                     )
                     for text in confirmed_for_field
                 ):
@@ -1884,15 +2027,19 @@ def validate(data: dict[str, object]) -> list[Result]:
                         results,
                         "FAIL",
                         "FILTER_CLAIM_CONFIRMATION",
-                        f"{field_name} uses {label} wording without a matching confirmed Group B claim in the same field",
+                        f"{field_label} uses {label} wording without a matching confirmed Group B claim in the same field",
                         location=field_name,
                     )
-        risk_scan_text = strip_negative_risk_disclaimers(field_text)
         for label, pattern in REGULATED_DELIVERABLE_PATTERNS:
             if pattern in filter_pattern_strings:
                 continue
             matches = list(re.finditer(pattern, risk_scan_text, re.IGNORECASE))
             for risk_match in matches:
+                if any(
+                    start <= risk_match.start() and risk_match.end() <= end
+                    for start, end in filter_checked_spans
+                ):
+                    continue
                 if not any(
                     _risk_claim_covered(
                         risk_scan_text, risk_match, text
@@ -1903,18 +2050,19 @@ def validate(data: dict[str, object]) -> list[Result]:
                         results,
                         "FAIL",
                         "RISK_CLAIM_CONFIRMATION",
-                        f"{field_name} uses unconfirmed {label} wording {risk_match.group(0)!r} without a matching Group B claim in the same field",
+                        f"{field_label} uses unconfirmed {label} wording {risk_match.group(0)!r} without a matching Group B claim in the same field",
                         location=field_name,
                     )
 
     for field_name, translated_text in translated_fields_for_claims.items():
+        field_label = display_field(field_name)
         for label, pattern in NONRECOVERABLE_TRANSLATION_PATTERNS:
             if re.search(pattern, translated_text, re.IGNORECASE):
                 add(
                     results,
                     "FAIL",
                     "TRANSLATION_NONRECOVERABLE_CLAIM",
-                    f"translated {field_name} contains independently prohibited wording: {label}",
+                    f"translated {field_label} contains independently prohibited wording: {label}",
                     location=field_name,
                 )
         confirmed_pairs = confirmed_b_pairs_by_field.get(field_name, [])
@@ -1933,7 +2081,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                 ):
                     add(
                         results, "FAIL", "TRANSLATION_RISK_CLAIM_CONFIRMATION",
-                        f"translated {field_name} uses {label} without a matching confirmed source claim in the same field",
+                        f"translated {field_label} uses {label} without a matching confirmed source claim in the same field",
                         location=field_name,
                     )
         confirmed_for_field = confirmed_b_translation_by_field.get(field_name, [])
@@ -1951,7 +2099,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                         results,
                         "FAIL",
                         "TRANSLATION_RISK_CLAIM_CONFIRMATION",
-                        f"translated {field_name} uses unconfirmed {label} wording {risk_match.group(0)!r}",
+                        f"translated {field_label} uses unconfirmed {label} wording {risk_match.group(0)!r}",
                         location=field_name,
                     )
 
@@ -1969,7 +2117,7 @@ def validate(data: dict[str, object]) -> list[Result]:
             if location not in fields:
                 add(
                     results, "FAIL", "CLAIM_COVERAGE",
-                    f"field_claim_ids contains {location}, outside scope {scope}",
+                    f"field_claim_ids contains {display_field(location)}, outside scope {scope}",
                 )
                 continue
             if not isinstance(raw_ids, list):
@@ -1977,16 +2125,17 @@ def validate(data: dict[str, object]) -> list[Result]:
                 continue
             normalized_field_ids.setdefault(location, []).extend(str(value).strip() for value in raw_ids if str(value).strip())
         for field_name in required_claim_fields:
+            field_label = display_field(field_name)
             ids = normalized_field_ids.get(field_name, [])
             if not ids:
-                add(results, "FAIL", "CLAIM_COVERAGE", f"{field_name} has no mapped claim IDs", location=field_name)
+                add(results, "FAIL", "CLAIM_COVERAGE", f"{field_label} has no mapped claim IDs", location=field_name)
             for claim_id in ids:
                 if claim_id not in claim_statuses:
-                    add(results, "FAIL", "CLAIM_COVERAGE", f"{field_name} references unknown claim ID {claim_id}", location=field_name, claim_id=claim_id)
+                    add(results, "FAIL", "CLAIM_COVERAGE", f"{field_label} references unknown claim ID {claim_id}", location=field_name, claim_id=claim_id)
                 elif claim_statuses[claim_id] not in used_claim_statuses:
-                    add(results, "FAIL", "CLAIM_COVERAGE", f"{field_name} references non-used claim ID {claim_id}", location=field_name, claim_id=claim_id)
+                    add(results, "FAIL", "CLAIM_COVERAGE", f"{field_label} references non-used claim ID {claim_id}", location=field_name, claim_id=claim_id)
                 elif field_name not in claim_location_fields.get(claim_id, set()):
-                    add(results, "FAIL", "CLAIM_COVERAGE", f"{field_name} maps {claim_id}, but that claim has no verified match in the field", location=field_name, claim_id=claim_id)
+                    add(results, "FAIL", "CLAIM_COVERAGE", f"{field_label} maps {claim_id}, but that claim has no verified match in the field", location=field_name, claim_id=claim_id)
         mapped_ids = {claim_id for ids in normalized_field_ids.values() for claim_id in ids}
         for claim_id, status in claim_statuses.items():
             if status in used_claim_statuses and claim_id not in mapped_ids:
@@ -1994,7 +2143,7 @@ def validate(data: dict[str, object]) -> list[Result]:
         for claim_id, locations in claim_location_fields.items():
             for location in locations:
                 if claim_id not in normalized_field_ids.get(location, []):
-                    add(results, "FAIL", "CLAIM_COVERAGE", f"{claim_id} has a verified {location} match but is missing from that field's claim map", location=location, claim_id=claim_id)
+                    add(results, "FAIL", "CLAIM_COVERAGE", f"{claim_id} has a verified {display_field(location)} match but is missing from that field's claim map", location=location, claim_id=claim_id)
         bullet_one_ids = set(normalized_field_ids.get("Bullet 1", []))
         bullet_five_ids = set(normalized_field_ids.get("Bullet 5", []))
         if full_listing and len(bullet_five_ids) >= 2 and bullet_five_ids <= bullet_one_ids:
@@ -2008,9 +2157,9 @@ def validate(data: dict[str, object]) -> list[Result]:
 
     if marketplace == "DE":
         if full_listing:
-            if "Warm Tips" in description:
+            if re.search(r"\bwarm\s+tips\b", description, re.IGNORECASE):
                 add(results, "FAIL", "LOCALIZED_HEADING", "DE Description uses the English heading 'Warm Tips'", location="Description")
-            if not any(heading in description for heading in ("Hinweise", "Wichtige Hinweise")):
+            if not DE_HINWEISE_HEADING_RE.search(description):
                 add(results, "FAIL", "LOCALIZED_HEADING", "DE Description lacks a localized Hinweise heading", location="Description")
         required_tips = (DE_TIP_1, DE_TIP_2)
         polarity_risks = ("nicht drucklos",)
@@ -2034,7 +2183,7 @@ def validate(data: dict[str, object]) -> list[Result]:
         translations = {}
     translated_title = validated_text(results, translations, "title", "translated Title")
     translated_highlights = validated_text(
-        results, translations, "highlights", "translated Product Highlights"
+        results, translations, "highlights", "translated Item Highlights"
     )
     translated_description = validated_text(
         results, translations, "description", "translated Description"
@@ -2105,7 +2254,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                     results,
                     "FAIL",
                     "ANTI_COPY",
-                    f"{field_name} and competitor {competitor_index} share {length} consecutive tokens: {sequence!r}",
+                    f"{display_field(field_name)} and competitor {competitor_index} share {length} consecutive tokens: {sequence!r}",
                     location=field_name,
                 )
 

@@ -5,9 +5,9 @@
 //   node wearesellers-scan.mjs enrich --in index.json --years 2025,2026 --max 200 --out scored.json
 
 import { runSurvey } from './seller-survey.mjs';
+import { isDirectRun } from './user-data.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const BASE_URL = 'https://www.wearesellers.com';
 const DEFAULT_UA =
@@ -140,14 +140,14 @@ export function parseQuestionStaticHtml(html) {
     return { ok: false, reason: 'login_wall', opBody: '', bodyLength: 0, repliesOnPage: null, hasStaticAnswers: false };
   }
 
-  let rawBody = extractBalancedDivByMarker(html, /<div\b[^>]*class="[^"]*\bcontent\b[^"]*\bmarkitup-box\b[^"]*"[^>]*>/i);
+  let rawBody = extractBalancedDivByMarker(html, /<div\b[^>]*class=["'][^"']*\bcontent\b[^"']*\bmarkitup-box\b[^"']*["'][^>]*>/i);
   if (!rawBody) {
-    rawBody = extractBalancedDivByMarker(html, /<div\b[^>]*class="[^"]*\bmarkitup-box\b[^"]*\bcontent\b[^"]*"[^>]*>/i);
+    rawBody = extractBalancedDivByMarker(html, /<div\b[^>]*class=["'][^"']*\bmarkitup-box\b[^"']*\bcontent\b[^"']*["'][^>]*>/i);
   }
   if (!rawBody) {
-    const detailSection = extractBalancedDivByMarker(html, /<div\b[^>]*class="[^"]*\baw-question-detail\b[^"]*"[^>]*>/i);
+    const detailSection = extractBalancedDivByMarker(html, /<div\b[^>]*class=["'][^"']*\baw-question-detail\b[^"']*["'][^>]*>/i);
     if (detailSection) {
-      rawBody = extractBalancedDivByMarker(detailSection, /<div\b[^>]*class="[^"]*\bmarkitup-box\b[^"]*"[^>]*>/i);
+      rawBody = extractBalancedDivByMarker(detailSection, /<div\b[^>]*class=["'][^"']*\bmarkitup-box\b[^"']*["'][^>]*>/i);
     }
   }
 
@@ -362,12 +362,17 @@ function jitter(baseMs) {
   return Math.max(0, Math.round(baseMs - spread + Math.random() * spread * 2));
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
     if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    if (eq > 2) {
+      opts[arg.slice(2, eq)] = arg.slice(eq + 1);
+      continue;
+    }
     const key = arg.slice(2);
     const next = rest[i + 1];
     if (!next || next.startsWith('--')) {
@@ -692,19 +697,7 @@ async function main() {
   }
 }
 
-function isDirectRun() {
-  if (!process.argv[1]) return false;
-  const resolveReal = (p) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return resolveReal(process.argv[1]) === resolveReal(fileURLToPath(import.meta.url));
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(`Error: ${err.message}\n`);
     process.exit(1);

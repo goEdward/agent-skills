@@ -81,8 +81,24 @@ function ipv6IsPrivate(groups) {
   const isLoopback = groups.slice(0, 7).every(group => group === 0) && groups[7] === 1;
   if (isUnspecified || isLoopback) return true;
 
-  // fc00::/7 (ULA) and fe80::/10 (link-local).
-  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return true;
+  // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (deprecated site-local), ff00::/8 (multicast).
+  if (
+    (first & 0xfe00) === 0xfc00 ||
+    (first & 0xffc0) === 0xfe80 ||
+    (first & 0xffc0) === 0xfec0 ||
+    (first & 0xff00) === 0xff00
+  ) return true;
+
+  // 2002::/16 (6to4) and 64:ff9b::/96 (NAT64 well-known prefix) / 64:ff9b:1::/48 (NAT64 local-use).
+  if (first === 0x2002) return true;
+  if (
+    first === 0x0064 &&
+    groups[1] === 0xff9b &&
+    (groups.slice(2, 6).every(group => group === 0) || groups[2] === 1)
+  ) return true;
+
+  // ::/96 deprecated IPv4-compatible IPv6 addresses.
+  if (groups.slice(0, 6).every(group => group === 0)) return true;
 
   // ::ffff:0:0/96 IPv4-mapped IPv6 addresses inherit the IPv4 policy.
   const mapped = groups.slice(0, 5).every(group => group === 0) && groups[5] === 0xffff;
@@ -94,7 +110,7 @@ function ipv6IsPrivate(groups) {
 }
 
 function hostnameIsPrivate(hostname) {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
   if (!host || host === 'localhost' || /\.(?:localhost|local|internal|lan|home)$/.test(host) || (!host.includes('.') && !host.includes(':'))) return true;
   if (ipv4IsPrivate(host)) return true;
   return ipv6IsPrivate(parseIpv6(host));
@@ -202,14 +218,27 @@ export function isBlockedXiaohongshuHost(hostname) {
 
 // Shared by explicit CDP navigation and URL-policy checks. Never fetch to classify.
 export function blockedNavigation(raw) {
-  const url = URL.parse(raw);
-  if (!url) return true;
-  if (isBlockedXiaohongshuHost(url.hostname)) return true;
-  if (url.hostname.toLowerCase().replace(/\.+$/, '') === 'r.jina.ai') {
-    try {
-      const target = URL.parse(decodeURIComponent(url.pathname.slice(1)));
-      return !target || isBlockedXiaohongshuHost(target.hostname);
-    } catch { return true; }
+  let current = String(raw ?? '').trim();
+  for (let depth = 0; depth < 6; depth++) {
+    if (/^view-source:/i.test(current)) {
+      current = current.replace(/^view-source:/i, '').trim();
+      if (!current) return true;
+      continue;
+    }
+    const url = URL.parse(current);
+    if (!url) return true;
+    if (isBlockedXiaohongshuHost(url.hostname)) return true;
+    if (url.hostname.toLowerCase().replace(/\.+$/, '') === 'r.jina.ai') {
+      try {
+        const inner = decodeURIComponent(url.pathname.slice(1)).trim();
+        if (!inner) return true;
+        current = inner;
+        continue;
+      } catch {
+        return true;
+      }
+    }
+    return false;
   }
-  return false;
+  return true;
 }

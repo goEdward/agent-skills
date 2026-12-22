@@ -130,3 +130,30 @@ test('profile scope is applied before reading bookmarks and never falls back', t
     assert.equal(miss.stdout, '');
   }
 });
+
+test('find-url --since YYYY-MM-DD 按本地零点切分，与 SQLite localtime 一致', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'since-local-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const base = chromeBaseDir(home);
+  const profileDir = path.join(base, 'Default');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(path.join(base, 'Local State'), JSON.stringify({
+    profile: { info_cache: { Default: { name: 'Default' } } },
+  }));
+
+  const afterMidnight = new Date(2026, 4, 15, 0, 5, 0);
+  const beforeMidnight = new Date(2026, 4, 14, 23, 55, 0);
+  const toWebkitUs = d => BigInt(d.getTime()) * 1000n + 11644473600000000n;
+  await initSqliteDb(path.join(profileDir, 'History'), `
+    CREATE TABLE urls (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER, last_visit_time INTEGER);
+    INSERT INTO urls (url, title, visit_count, last_visit_time) VALUES
+      ('https://example.org/after', 'After Local Midnight', 1, ${toWebkitUs(afterMidnight)}),
+      ('https://example.org/before', 'Before Local Midnight', 1, ${toWebkitUs(beforeMidnight)});
+  `);
+
+  const out = execFileSync(process.execPath, [SCRIPT, '--only', 'history', '--browser', 'chrome', '--since', '2026-05-15'], {
+    env: makeTestEnv(home), encoding: 'utf8',
+  });
+  assert.match(out, /After Local Midnight/);
+  assert.doesNotMatch(out, /Before Local Midnight/);
+});

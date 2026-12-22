@@ -5,10 +5,11 @@ import io
 import json
 import posixpath
 import re
+import sys
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from xml.dom import minidom
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 from openpyxl import load_workbook
 from openpyxl.utils.cell import range_boundaries
 from openpyxl.utils import column_index_from_string as index, get_column_letter as letter
@@ -19,6 +20,27 @@ NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 UNITS = [dict(mm='1', cm='10', m='1000', **{'in':'25.4', 'ft':'304.8'}),
          dict(g='1', kg='1000', lb='453.59237', oz='28.349523125')]
+
+
+def _configure_utf8_streams():
+    for stream, errors in ((sys.stdin, 'strict'), (sys.stdout, 'replace'), (sys.stderr, 'replace')):
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding='utf-8', errors=errors)
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+def normalize_newlines(value):
+    return value.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def fresh_zip_info(item):
+    info = ZipInfo(filename=item.filename, date_time=item.date_time)
+    info.compress_type = item.compress_type
+    info.external_attr = item.external_attr
+    return info
 
 
 def check(condition, message):
@@ -63,7 +85,8 @@ def inspect(path, archive=None):
             str(i): {letter(j): v for j,v in enumerate(row,1) if v is not None}
             for i,row in enumerate(ws.iter_rows(max_row=10, values_only=True),1) if any(row)}
     wb.close()
-    if archive:
+    if archive is not None:
+        check(len(archive) == 2, '归档需提供站点和商品类型，例如：inspect 模板.xlsx US PRODUCT_TYPE')
         site, product = archive
         check(site in ('US','DE') and re.fullmatch('[A-Z0-9_]+', product), '站点或类型无效')
         dest = HOME/'templates'/site/product/(digest(data)+path.suffix.lower())
@@ -89,14 +112,20 @@ def patch(xml, edits):
     table, = doc.getElementsByTagNameNS(NS,'sheetData')
     check(not table.prefix, '不支持带前缀的工作表')
     def node(parent, tag, number, attr):
+        pos = 0
         for child in parent.childNodes:
             if child.nodeType != child.ELEMENT_NODE:
                 continue
             if child.localName != tag:
                 break
             ref = child.getAttribute('r')
-            pos = int(ref) if tag == 'row' else index(re.match('[A-Z]+',ref)[0])
+            if ref:
+                pos = int(ref) if tag == 'row' else index(re.match('[A-Z]+',ref)[0])
+            else:
+                pos += 1
             if pos == number:
+                if not ref:
+                    child.setAttribute('r', attr)
                 return child
             if pos > number:
                 break
@@ -118,7 +147,7 @@ def patch(xml, edits):
         if kind!='number':
             el = el.appendChild(doc.createElementNS(NS,'t'))
             el.setAttribute('xml:space','preserve')
-        el.appendChild(doc.createTextNode(v))
+        el.appendChild(doc.createTextNode(v if kind=='number' else normalize_newlines(v)))
     # Streaming readers respect the declared extent even if later rows exist.
     dimensions = doc.getElementsByTagNameNS(NS, 'dimension')
     if dimensions and edits:
@@ -194,7 +223,8 @@ def differences(data, sheet, edits):
     for addr,(value,kind) in edits.items():
         cell = ws[addr]
         ok = (cell.data_type=='n' and cell.value is not None and Decimal(str(cell.value))==Decimal(value)
-              if kind=='number' else cell.data_type=='s' and cell.value==value)
+              if kind=='number' else cell.data_type=='s' and isinstance(cell.value, str)
+              and normalize_newlines(cell.value)==normalize_newlines(value))
         if not ok:
             errors[addr] = dict(expected=value, actual=cell.value, suggestion='核对单位或精度' if kind=='number' else '核对字段映射、原文和文本格式')
     wb.close()
@@ -210,7 +240,10 @@ def build(data, sheet, edits):
         with ZipFile(buf,'w') as dst:
             for item in src.infolist():
                 content = src.read(item)
-                dst.writestr(item, patch(content,edits) if item.filename==name else content)
+                if item.filename == name:
+                    dst.writestr(fresh_zip_info(item), patch(content, edits))
+                else:
+                    dst.writestr(fresh_zip_info(item), content)
     result = buf.getvalue()
     with ZipFile(io.BytesIO(result)) as z, ZipFile(io.BytesIO(data)) as orig:
         check(not z.testzip() and all(z.read(n)==orig.read(n) for n in z.namelist() if n!=name), '文件结构异常')
@@ -274,9 +307,12 @@ def run(a):
         base = ''.join(w.capitalize() for w in a.args)
         return [base,base+a.profile.get('sku_suffix','-P')]
     if a.command=='inspect':
+        check(len(a.args) in (1, 3), '用法：inspect 模板路径 [US|DE PRODUCT_TYPE]')
         return inspect(Path(a.args[0]),a.args[1:] or None)
     if a.command=='profile':
         return a.profile
+    expected_args = 2 if a.command == 'review' else 3
+    check(len(a.args) == expected_args, f'用法：{a.command} 参数数量应为 {expected_args}')
     template, request, *extra = map(Path,a.args)
     data = template.read_bytes()
     raw = request.read_bytes()
@@ -297,16 +333,22 @@ def run(a):
     check(a.approve==token and a.mode==p['mode'] and not p['unresolved'], '确认失效或仍有待确认项')
     check(p['mode']!='full' or (a.full_ack and p.get('baseline_review')), '完整更新需基线与二次确认')
     out, = extra
-    check(out.suffix.lower()==template.suffix.lower() in ('.xlsx','.xlsm'), '保留原扩展名')
-    check(not out.exists(), '目标已存在')
-    result = build(data,p['sheet'],edits)
     audit = out.with_suffix('.audit.json')
-    save(audit,dump(dict(plan=p,report=report,output_sha256=digest(result))).encode())
+    check(out.suffix.lower()==template.suffix.lower() in ('.xlsx','.xlsm'), '保留原扩展名')
+    check(not out.exists() and not audit.exists(), '目标或审计文件已存在')
+    result = build(data,p['sheet'],edits)
+    audit_bytes = dump(dict(plan=p,report=report,output_sha256=digest(result))).encode('utf-8')
     save(out,result)
+    try:
+        save(audit,audit_bytes)
+    except Exception:
+        out.unlink(missing_ok=True)
+        raise
     return dict(draft=out,audit=audit,verified=len(edits))
 
 
 if __name__=='__main__':
+    _configure_utf8_streams()
     cli = argparse.ArgumentParser()
     cli.add_argument('command',choices='convert sku profile inspect review write diagnose'.split())
     cli.add_argument('args',nargs='*')

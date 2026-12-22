@@ -23,8 +23,11 @@ pipeline fields.
 
 When search-term performance or keyword aliases are supplied, read
 `traffic_keyword_selection.md` completely. In this scope, lock at most two
-selected phrases and pass them as `priority_keywords` with explicit
-`eligible_locations` limited to `Title` and/or `Item Highlights`. Omit
+selected phrases (`<= 2` hard cap enforced by the pipeline and validator) and
+pass them as `priority_keywords` with explicit `eligible_locations` limited to
+`Title` and/or `Item Highlights`. Optionally add `required_locations` (also
+limited to `Title` and/or `Item Highlights`) when a user explicitly mandates
+visible placement of the phrase or a declared variant in a specific field. Omit
 `keyword_candidates`. Never pass the full report or discarded aliases to the
 Listing pipeline.
 
@@ -78,7 +81,8 @@ Do not place legacy Bullets or Description inside `draft`.
     {
       "term": "pipe cleaners",
       "variants": ["pipe cleaner"],
-      "eligible_locations": ["Title"]
+      "eligible_locations": ["Title"],
+      "required_locations": ["Title"]
     }
   ]
 }

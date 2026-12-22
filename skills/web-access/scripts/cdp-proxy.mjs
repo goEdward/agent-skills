@@ -48,12 +48,15 @@ const BROWSER_OVERRIDE = CLI_ARGS.browser;
 // 通过 --log-file 将日志直接追加写入本地日志文件。
 if (CLI_ARGS.logFile) {
   try {
-    const logStream = fs.createWriteStream(CLI_ARGS.logFile, { flags: 'a', mode: 0o600 });
+    let logStream = fs.createWriteStream(CLI_ARGS.logFile, { flags: 'a', mode: 0o600 });
+    logStream.on('error', () => { logStream = null; });
     const formatArgs = (items) => items.map((x) => (typeof x === 'string' ? x : String(x))).join(' ') + '\n';
     for (const method of ['log', 'warn', 'error']) {
       const orig = console[method].bind(console);
       console[method] = (...items) => {
-        try { logStream.write(formatArgs(items)); } catch { /* ignore log write errors */ }
+        if (logStream && !logStream.destroyed) {
+          try { logStream.write(formatArgs(items)); } catch { logStream = null; }
+        }
         orig(...items);
       };
     }
@@ -199,7 +202,7 @@ async function discoverChromePort() {
     if (pinnedBrowserId && pinnedBrowserId !== result.browser.id) {
       throw new Error(
         `本次连接的浏览器已经是 ${pinnedBrowserId}，不会自动切到 ${result.browser.id}。` +
-        `如果想换成 ${result.browser.id}，请先运行 cdp-call.mjs shutdown，再重新检查依赖。`
+        `如果想换成 ${result.browser.id}，请先运行 proxy-maintenance.mjs stop，再重新检查依赖。`
       );
     }
     pinnedBrowserId = result.browser.id;
@@ -291,7 +294,7 @@ const connection = createCdpConnection({
   onDisconnect: error => {
     chromePort = null;
     chromeWsPath = null;
-    profiles.reset('CDP 已断开');
+    profiles.reset('CDP 已断开', { clearBridge: true });
     sessions.clear();
     lifecycleEvents.clear();
     portGuardedSessions.clear();
@@ -785,7 +788,7 @@ const server = http.createServer(async (req, res) => {
         }
         // Keep per-request selection, probes and cached context separate from the shared router.
         router = createProfileRouter({ ...routerOptions, temporary: true,
-          readConfigPreference: key => key === 'WEB_ACCESS_BROWSER_PROFILE' ? q.profile : null });
+          readConfigPreference: key => key === 'WEB_ACCESS_BROWSER_PROFILE' ? q.profile : readConfigPreference(key) });
       }
       const resp = await router.createTarget({ url: 'about:blank', background: true });
       targetId = resp.result.targetId;

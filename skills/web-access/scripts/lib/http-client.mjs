@@ -94,7 +94,11 @@ export function decodeBytes(bytes, type = 'text/html') {
         .subarray(0, 4096)
         .toString('latin1')
         .match(/<meta\s[^>]*?charset\s*=\s*["']?([\w.-]+)/i)?.[1]);
-  return new TextDecoder(label || 'utf-8').decode(bytes);
+  try {
+    return new TextDecoder(label || 'utf-8').decode(bytes);
+  } catch {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
 }
 
 async function readText(res, maxBytes, signal) {

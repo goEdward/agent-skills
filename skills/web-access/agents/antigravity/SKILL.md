@@ -18,7 +18,7 @@ metadata:
 
 ## 访问例外优先
 
-1. **小红书**（xiaohongshu.com、xhslink.com）严禁任何浏览器访问或抓取（含 curl、Jina、指定浏览器、登录）；离线问限制零请求，仅公开搜索并标“仅搜索摘要”，正文/评论由用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
+1. **小红书**（xiaohongshu.com、xhslink.com 及子域）严禁任何浏览器访问或抓取（含 curl、Jina、指定浏览器、登录）；离线问限制零请求，仅公开搜索并标“仅搜索摘要”，正文/评论由用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
 2. [知无不言](references/site-patterns/wearesellers.com.md)`survey` 预筛，讨论走登录态。
 3. 指定浏览器不换。内置：[Linux.do](references/site-patterns/linux.do.md)（`browsermcp`+JSON，CF/403 停）、[V2EX](references/site-patterns/v2ex.com.md)（`fetch-clean.mjs v2ex`）、[Reddit](references/site-patterns/reddit.com.md)（禁裸 `.json`）、[1688](references/site-patterns/1688.com.md)；直达，个人优先。
 

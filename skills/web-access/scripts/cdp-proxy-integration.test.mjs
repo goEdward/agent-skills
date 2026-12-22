@@ -240,6 +240,17 @@ test('static site-pattern lookup uses domain boundaries and personal overrides w
   assert.equal((batch.stdout.match(/personal pattern/g) || []).length, 1);
   assert.equal((batch.stdout.match(/second pattern/g) || []).length, 1);
   assert.doesNotMatch(batch.stdout, /bundled pattern/);
+
+  // Frontmatter-only aliases + boundary-aware matching (domain aliases & word aliases)
+  fs.writeFileSync(path.join(bundled, 'v2ex.com.md'), '---\ndomain: v2ex.com\naliases: [v2ex, V站]\n---\nv2ex pattern\naliases: [bodyonly]\n');
+  fs.writeFileSync(path.join(bundled, 'xiaohongshu.com.md'), '---\ndomain: xiaohongshu.com\naliases: [xhslink.com, 小红书]\n---\nxhs pattern\n');
+  assert.equal((await f.cli('match-site.mjs', 'bodyonly')).stdout, '');
+  assert.equal((await f.cli('match-site.mjs', 'https://notv2ex.com/')).stdout, '');
+  assert.equal((await f.cli('match-site.mjs', 'https://myxhslink.com/abc')).stdout, '');
+  assert.equal((await f.cli('match-site.mjs', 'https://xhslink.com.evil/')).stdout, '');
+  assert.match((await f.cli('match-site.mjs', '查v2ex帖子')).stdout, /v2ex pattern/);
+  assert.match((await f.cli('match-site.mjs', 'https://sub.xhslink.com/abc')).stdout, /xhs pattern/);
+
   assert.equal((await f.request('/health')).data.connectionAttempts, 0);
   assert.ok(!fs.existsSync(path.join(f.root, '.web-access', '.migrated')));
 });
@@ -349,5 +360,19 @@ test('one-off profile is isolated from saved preference, with background-only cr
   await assert.rejects(open('--profile', 'Profile 80'));
   assert.equal((await f.request('/targets?owner=' + owner)).data.length, 2);
   assert.ok(f.commands().filter(c => c.method === 'Target.createTarget').every(c => c.params.background));
+  assert.equal((await f.request('/close-owned?owner=' + owner, 'POST')).data.retained, 0);
+});
+
+test('temporary --profile delegates non-profile config keys such as WEB_ACCESS_ALLOW_FOREGROUND_FALLBACK', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(
+    path.join(f.root, '.web-access', 'config.env'),
+    'WEB_ACCESS_BROWSER=chrome\nWEB_ACCESS_BROWSER_PROFILE=Profile 1\nWEB_ACCESS_ALLOW_FOREGROUND_FALLBACK=true\n'
+  );
+  f.flag('reject-context-create');
+  const owner = 'temp-fallback-' + crypto.randomUUID();
+  const out = JSON.parse((await f.cli('cdp-call.mjs', 'new', '--owner', owner, '--profile', 'Profile 8', '--url', 'https://example.com/temp')).stdout);
+  assert.equal(out.loaded, true);
+  assert.match(out.targetId, /^opened-/);
   assert.equal((await f.request('/close-owned?owner=' + owner, 'POST')).data.retained, 0);
 });

@@ -791,14 +791,16 @@ def compact_parts(data: dict[str, object]) -> tuple[
     for raw in exclusions:
         if not isinstance(raw, dict):
             raise ValueError("every exclusion must be an object")
-        automatic_exclusions.append(copy.deepcopy(raw))
-        if str(raw.get("kind", "")).strip() == "competitor_brand":
-            variants = raw.get("variants", [])
-            if isinstance(variants, str):
-                variants = [variants]
-            if not isinstance(variants, list):
-                raise ValueError("competitor-brand exclusion variants must be a list or string")
-            for value in [raw.get("term", ""), *variants]:
+        item = copy.deepcopy(raw)
+        variants = item.get("variants", [])
+        if isinstance(variants, str):
+            variants = [variants]
+        if not isinstance(variants, list) or any(not isinstance(v, str) for v in variants):
+            raise ValueError("exclusion variants must be a list of strings")
+        item["variants"] = [v.strip() for v in variants if v.strip()]
+        automatic_exclusions.append(item)
+        if str(item.get("kind", "")).strip() == "competitor_brand":
+            for value in [item.get("term", ""), *item["variants"]]:
                 term = str(value).strip()
                 if term and term not in derived_competitor_brands:
                     derived_competitor_brands.append(term)
@@ -1132,25 +1134,51 @@ def run(data: dict[str, object]) -> dict[str, object]:
         tuple(kwfreq.tokens(str(item.get("phrase", ""))))
         for item in final.get("keywords", []) if isinstance(item, dict)
     }
+    benchmark_target_violations: list[dict[str, object]] = []
     if keyword_metrics:
         bullet_text = "\n".join(str(value) for value in final.get("bullets", []))
         final.setdefault("keywords", [])
         spec_by_key = {
             tuple(kwfreq.tokens(str(spec["term"]))): spec for spec in keyword_specs
         }
-        # A per-term override must not disable unrelated benchmark requirements
-        # or lose candidate variants/placement constraints declared alongside it.
+        # A per-term override must not disable unrelated benchmark requirements,
+        # lose candidate variants/placement constraints, or lower the benchmark target.
         for item in keyword_metrics:
             key = tuple(kwfreq.tokens(str(item["keyword"])))
             spec = spec_by_key.get(key, {})
             if key in existing_terms:
-                if spec:
-                    for existing_item in final["keywords"]:
-                        if (
-                            isinstance(existing_item, dict)
-                            and tuple(kwfreq.tokens(str(existing_item.get("phrase", "")))) == key
-                        ):
+                for existing_item in final["keywords"]:
+                    if (
+                        isinstance(existing_item, dict)
+                        and tuple(kwfreq.tokens(str(existing_item.get("phrase", "")))) == key
+                    ):
+                        if spec:
                             merge_keyword_constraints(existing_item, spec)
+                        source_kind = str(existing_item.get("source", "competitor")).strip() or "competitor"
+                        if source_kind != "user_priority" and keyword_target_is_nonzero(item["suggested"]):
+                            bench_lower, _bench_upper = validate_final.parse_target(item["suggested"])
+                            if "target" not in existing_item:
+                                existing_item["target"] = str(item["suggested"])
+                            else:
+                                raw_target = existing_item["target"]
+                                try:
+                                    draft_lower, _draft_upper = validate_final.parse_target(raw_target)
+                                except ValueError:
+                                    draft_lower = None
+                                if draft_lower is not None and draft_lower < bench_lower:
+                                    existing_item["target"] = str(item["suggested"])
+                                    benchmark_target_violations.append({
+                                        "level": "FAIL",
+                                        "code": "KEYWORD_TARGET",
+                                        "message": (
+                                            f"{str(existing_item.get('phrase', item['keyword']))!r}: "
+                                            f"draft target {raw_target!r} is lower than recomputed "
+                                            f"competitor benchmark {item['suggested']!r}; keep the "
+                                            "unchanged benchmark target"
+                                        ),
+                                        "location": "",
+                                        "claim_id": "",
+                                    })
                 continue
             if not keyword_target_is_nonzero(item["suggested"]):
                 continue
@@ -1236,6 +1264,12 @@ def run(data: dict[str, object]) -> dict[str, object]:
 
     results = validate_final.validate(final)
     result_dicts = [result.__dict__ for result in results]
+    if benchmark_target_violations:
+        result_dicts = [
+            item for item in result_dicts
+            if not (item["level"] == "PASS" and item["code"] == "FINAL")
+        ]
+        result_dicts.extend(benchmark_target_violations)
     if compact and evidence_result is not None:
         result_dicts = suppress_consensus_cascades(
             result_dicts, evidence_result, claim_result
@@ -1344,7 +1378,7 @@ def render_markdown(result: dict[str, object]) -> str:
         for item in priority_rows:
             phrase = str(item.get("phrase", ""))
             placements = []
-            if scope == "title_highlights" and keyword_count(title, item):
+            if keyword_count(title, item):
                 placements.append("Title")
             placements.extend(
                 f"Bullet {index}" for index, bullet in enumerate(bullets, start=1)
@@ -1546,7 +1580,21 @@ def main() -> None:
     try:
         result = run(read_input(args.file))
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        print(f"FAIL\tINPUT\t{error}")
+        if args.format == "json":
+            print(json.dumps({
+                "hard_pass": False,
+                "clarification_required": False,
+                "error": {"code": "INPUT", "message": str(error)},
+                "validation": [{
+                    "level": "FAIL",
+                    "code": "INPUT",
+                    "message": str(error),
+                    "location": "",
+                    "claim_id": "",
+                }],
+            }, ensure_ascii=False, indent=2))
+        else:
+            print(f"FAIL\tINPUT\t{error}")
         raise SystemExit(1)
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
