@@ -31,6 +31,21 @@ RENDERER = load_module("render_amazon_report_locale", "scripts/render_amazon_rep
 
 
 class LocaleInputTests(unittest.TestCase):
+    def test_windows_across_sheets_and_baselines(self):
+        def sheet(days):
+            headers = ["用户搜索词", "广告花费", "广告点击量",
+                       f"{days} Day Total Orders", f"{days} Day Total Sales"]
+            return PREPARE.rows_to_tables(str(days), [headers, ["sample", 2, 4, 1, 20]], "US")
+        self.assertEqual(PREPARE.aggregate_ad_data(sheet(7) + sheet(7))["source_rows"], 2)
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_ad_data(sheet(7) + sheet(14))
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.validated_ad_tables(sheet(14) + sheet(7))
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_terms_by_scope(sheet(7) + sheet(14))
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_terms_by_dimension(sheet(14) + sheet(7), [], "test")
+
     def test_mixed_attribution_is_never_order_dependent(self):
         for fields in [("7 Day Total Orders", "14 Day Total Sales"),
                        ("14 Day Total Sales", "7 Day Total Sales", "7 Day Total Orders", "14 Day Total Orders")]:

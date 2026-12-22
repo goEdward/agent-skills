@@ -924,10 +924,12 @@ def compatible_target_ok(marketplace: str, text: str, target: str) -> bool:
 
 def normalize_numeric_token(value: str, marketplace: str = "US") -> str:
     if marketplace == "DE" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?", value):
-        return value.replace(".", "").replace(",", ".")
-    if marketplace != "DE" and re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
-        return value.replace(",", "")
-    return value.replace(",", ".")
+        value = value.replace(".", "").replace(",", ".")
+    elif marketplace != "DE" and re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", value):
+        value = value.replace(",", "")
+    else:
+        value = value.replace(",", ".")
+    return value.rstrip("0").rstrip(".") if "." in value else value
 
 
 def _non_measurement(
@@ -1139,6 +1141,20 @@ def _is_unit_spec_not_phone(field_text: str, match: re.Match[str]) -> bool:
     return False
 
 
+DIMENSIONS_RE = re.compile(
+    r"(?<![a-z0-9.,])((?:\d+(?:[.,]\d+)?\s*[x×*]\s*){1,3}\d+(?:[.,]\d+)?)"
+    r"\s*(mm|cm|inches|inch|zoll|in|ft|m|毫米|厘米|英寸|英尺|米)(?![a-z])", re.I
+)
+
+
+def expand_dimensions(text: str) -> str:
+    """Treat a trailing unit as shared by the dimensions in e.g. 10x20 cm."""
+    def expand(match: re.Match[str]) -> str:
+        values = re.split(r"\s*[xX×*]\s*", match[1])
+        return " × ".join(f"{value} {match[2]}" for value in values)
+    return DIMENSIONS_RE.sub(expand, text)
+
+
 def translation_consistency(
     results: list[Result], field: str, source: str, translated: str,
     compatibility_targets: list[str], marketplace: str = "US",
@@ -1147,6 +1163,13 @@ def translation_consistency(
     if not translated.strip():
         add(results, "FAIL", "TRANSLATION_EMPTY", f"{label} Chinese translation is blank", location=field)
         return
+    # Model and part numbers are identifiers, including any decimal suffix.
+    for label_match in NUMERIC_MODEL_RE.finditer(source):
+        token = NUMBER_RE.match(source, label_match.start("number"))
+        if token and token.end() > label_match.end("number") and token[0] not in NUMBER_RE.findall(translated):
+            add(results, "FAIL", "TRANSLATION_NUMBER", f"{label} translation is missing model {token[0]}", location=field)
+    raw_source, raw_translation = source, translated
+    source, translated = expand_dimensions(source), expand_dimensions(translated)
     source_numbers = normalized_numbers(source, marketplace)
     translated_numbers = normalized_numbers(translated, "US")
     for number in source_numbers:
@@ -1166,7 +1189,7 @@ def translation_consistency(
         for match in measurement_matches
     ]
     translated_pairs = translated_measurement_pairs(translated, marketplace)
-    if source_pairs and Counter(source_pairs) != Counter(translated_pairs):
+    if Counter(source_pairs) != Counter(translated_pairs):
         add(
             results,
             "FAIL",
@@ -1174,6 +1197,7 @@ def translation_consistency(
             f"{label} translation does not preserve number-unit pairs",
             location=field,
         )
+    source, translated = raw_source, raw_translation
     for target in compatibility_targets:
         if target.casefold() in source.casefold() and target.casefold() not in translated.casefold():
             add(results, "FAIL", "TRANSLATION_TARGET", f"{label} translation is missing compatibility target {target!r}", location=field)

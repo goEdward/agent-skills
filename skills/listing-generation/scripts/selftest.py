@@ -4948,6 +4948,26 @@ class PlanBRegressionTests(unittest.TestCase):
             [2],
         )
 
+    def test_bidirectional_specs(self):
+        data = valid_us_data()
+        data["translations"]["bullets"][1] += "，容量 500 ml"
+        self.assertIn("TRANSLATION_UNIT", failure_codes(data))
+        for source, target, market, valid in [
+            ("1.0 kg", "1 千克", "US", True), ("1,0 kg", "1 kg", "DE", True),
+            ("1.250 ml", "1250 毫升", "DE", True), ("10 cm", "11 cm", "US", False),
+            ("10 x 20 cm", "10 × 30 × 20 厘米", "US", False),
+            ("10x20 cm", "10 × 20 厘米", "US", True),
+            ("10x20 Zoll", "10 × 20 英寸", "DE", True),
+            ("10x20 Zoll", "10 × 21 英寸", "DE", False),
+            ("Model 1.0", "型号 1", "US", False),
+            ("Model 1.0", "型号 1.0", "US", True),
+            ("10 × 20 cm", "10厘米 × 20厘米", "US", True),
+        ]:
+            with self.subTest(source=source, target=target):
+                rows = []
+                validate_final.translation_consistency(rows, "Title", source, target, [], market)
+                self.assertEqual([r.code for r in rows if r.level == "FAIL"] == [], valid, rows)
+
     def test_preposition_in_and_zh_non_unit_compounds_do_not_false_positive(self):
         # DE never uses "in" for inches; US skips "in <color/room>" while keeping real inches.
         for marketplace, src, zh in (

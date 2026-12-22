@@ -2086,7 +2086,7 @@ def load_table(path: Path, marketplace: Any = None) -> list[dict[str, Any]]:
     raise ActionRequired("fix_input_file", f"不支持的文件类型：{path}")
 
 
-def attribution_headers(headers: list[str]) -> list[str]:
+def resolve_attribution(headers: list[str]) -> tuple[list[str], str | None]:
     """Resolve orders and sales together, never from independent first matches."""
     canonical = [canonical_header(h) for h in headers]
     groups: dict[str, dict[str, list[int]]] = {}
@@ -2097,7 +2097,7 @@ def attribution_headers(headers: list[str]) -> list[str]:
         window = match[1] if match else "unspecified"
         groups.setdefault(window, {}).setdefault(metric, []).append(i)
     if not groups:
-        return canonical
+        return canonical, None
     complete = [window for window, columns in groups.items() if len(columns) == 2]
     if len(groups) > 1 or any(len(indices) > 1 for group in groups.values() for indices in group.values()):
         raise ActionRequired(
@@ -2106,7 +2106,23 @@ def attribution_headers(headers: list[str]) -> list[str]:
             {"reason": "ambiguous_attribution_window", "windows": sorted(groups),
              "complete_windows": sorted(complete)},
         )
-    return canonical
+    return canonical, next(iter(groups))
+
+
+def attribution_headers(headers: list[str]) -> list[str]:
+    return resolve_attribution(headers)[0]
+
+
+def validated_ad_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ad_tables = [table for table in tables if all(col in table["headers"] for col in REQUIRED_AD_COLUMNS)]
+    windows = {table.get("attribution_window") or "unspecified" for table in ad_tables if table.get("records")}
+    if len(windows) > 1:
+        raise ActionRequired(
+            "fix_input_file",
+            "广告工作表或对比期的归因窗口不同，请统一订单和销售额的统计天数。",
+            {"reason": "ambiguous_attribution_window", "windows": sorted(windows)},
+        )
+    return ad_tables
 
 
 def rows_to_tables(
@@ -2126,7 +2142,7 @@ def rows_to_tables(
         return []
     header_index = detect_header_row(materialized)
     source_headers = [normalize_header(cell) for cell in materialized[header_index]]
-    canonical_headers = attribution_headers(source_headers)
+    canonical_headers, window = resolve_attribution(source_headers)
     headers = list(dict.fromkeys([*source_headers, *canonical_headers]))
     records = []
     for source_row_number, row in materialized_with_rows[header_index + 1 :]:
@@ -2151,6 +2167,7 @@ def rows_to_tables(
         "header_row": materialized_with_rows[header_index][0],
         "headers": headers,
         "source_headers": source_headers,
+        "attribution_window": window,
         "marketplace_hint": marketplace_hint,
         "provided_marketplace": marketplace,
         "records": records,
@@ -3127,11 +3144,7 @@ def sort_terms(terms: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def aggregate_ad_data(tables: list[dict[str, Any]]) -> dict[str, Any]:
-    ad_tables = [
-        table
-        for table in tables
-        if all(col in table["headers"] for col in REQUIRED_AD_COLUMNS)
-    ]
+    ad_tables = validated_ad_tables(tables)
     if not ad_tables:
         return {
             "status": "missing_required_columns",
@@ -3397,11 +3410,7 @@ def aggregate_terms_by_dimension(
     dimension_columns: list[str],
     dimension_name: str,
 ) -> dict[str, Any]:
-    ad_tables = [
-        table
-        for table in tables
-        if all(col in table["headers"] for col in REQUIRED_AD_COLUMNS)
-    ]
+    ad_tables = validated_ad_tables(tables)
     found_columns = sorted({column for table in ad_tables for column in columns_present(table["headers"], dimension_columns)})
     if not ad_tables:
         return {"status": "missing_required_columns", "required_columns": REQUIRED_AD_COLUMNS}
@@ -3434,11 +3443,7 @@ def aggregate_terms_by_dimension(
 
 def aggregate_terms_by_scope(tables: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate by the complete executable source scope used for conflict actions."""
-    ad_tables = [
-        table
-        for table in tables
-        if all(col in table["headers"] for col in REQUIRED_AD_COLUMNS)
-    ]
+    ad_tables = validated_ad_tables(tables)
     campaign_columns = sorted(
         {column for table in ad_tables for column in columns_present(table["headers"], CAMPAIGN_COLUMNS)}
     )
@@ -10121,6 +10126,7 @@ def _run_analysis() -> int:
     placement_tables = load_table(args.placement_file, args.marketplace) if args.placement_file else []
     product_tables = load_table(args.product_file, args.marketplace) if args.product_file else []
     baseline_tables = load_table(args.baseline_ad_file, args.marketplace) if args.baseline_ad_file else []
+    validated_ad_tables(ad_tables + baseline_tables)
     aba_tables = load_table(args.aba_file, args.marketplace) if args.aba_file else []
     file_paths = ad_files_to_check + ([args.product_file] if args.product_file else []) + ([args.aba_file] if args.aba_file else [])
     identifier_text = " ".join(
