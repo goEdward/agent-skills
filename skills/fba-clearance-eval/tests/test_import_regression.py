@@ -24,7 +24,7 @@ class ImportRegression(unittest.TestCase):
 
     def test_currency_thousands_and_finite_inputs(self):
         data = "site\tcost\tvol\tnet_payout\nDE\t1.234 元\t0.001\t€2,50"
-        self.assertEqual(self.table(data)["items"][0]["cost_rmb"], 1234)
+        self.assertEqual(self.table(data, "--number-format", "de")["items"][0]["cost_rmb"], 1234)
         self.assertIn("币种", self.table(data.replace("元", "€"), success=False))
         for cost, volume in (("nan", "1"), ("inf", "1"), ("12", "nanx2x3")):
             self.cli("--site", "US", "--cost", cost, "--vol", volume, success=False)
@@ -72,3 +72,22 @@ class ImportRegression(unittest.TestCase):
                 ],
                 [(2, 3, 7.3), (1, 9, 7)],
             )
+
+    def test_ambiguous_measurement(self):
+        data = "site\tcost\tvol\tweight\nDE\t10\t0.001\t1.250 kg"
+        self.assertIn("number-format", self.table(data, success=False))
+        for fmt, value in [('decimal-dot', 1250), ('de', 1250000)]:
+            self.assertEqual(self.table(data, '--number-format', fmt)['items'][0]['weight_g'], value)
+        self.assertNotIn('Traceback', self.cli('--site', 'US', '--cost', '12', '--vol', '1',
+                                               '--weight-g', '-1', success=False))
+
+    def test_numeric_types_and_weight_aliases(self):
+        for field in (dict(weight_g=True), dict(weight_g=[]), dict(cost_rmb=True), dict(vol=True),
+                      dict(weight_g=100, weight_lb=50), dict(qty=0)):
+            row = dict({"cost_rmb": 20, "vol": .1}, **field)
+            error = self.cli("--batch-stdin", stdin=json.dumps([row]), success=False)
+            self.assertNotIn("Traceback", error)
+        self.assertIn("库存", self.table("cost\tvol\tqty\n20\t0.1\t0", success=False))
+        self.assertIn("冲突", self.cli("--site", "US", "--cost", "10", "--vol", "1",
+                                     "--weight-g", "100", "--weight-lb", "50", success=False))
+        self.cli("--site", "US", "--cost", "10", "--vol", "1", "--weight-g", "454", "--weight-lb", "1")

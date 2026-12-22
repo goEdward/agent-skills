@@ -324,5 +324,48 @@ class TestFbaClearanceEval(unittest.TestCase):
             self.assertEqual(xlsx_items[0]["cost_rmb"], 45.0)
 
 
+class FeeBoundaries(unittest.TestCase):
+    def test_de_aged(self):
+        for days, rate in [((240,), 0), ((241, 270), 47.99), ((271, 300), 125.16),
+                           ((301, 330), 129.92), ((331, 365), 135.98),
+                           ((366, 455), 227.63), ((456,), 261.97)]:
+            for day in days:
+                for size in (.0001, .01):
+                    minimum = .25 if day > 455 else .20 if day > 365 else 0
+                    self.assertAlmostEqual(fce.compute_month_fees(fce.SITES["DE"], size, day, 1)[1],
+                                           max(size * rate, minimum))
+
+    def test_oversize(self):
+        for site, weight, amounts in [
+            ("DE", 500, (2.46, 3.74, .83)), ("UK", 501, (4.10, 6.56, 1.73)),
+            ("DE", 1001, (6.15, 10.66, 2.51)), ("UK", 5000, (7.33, 12.26, 4.32)),
+            ("DE", 5001, (11.35, 16.78, 5.54)), ("UK", 6001, (12.09, 17.82, 6.22))
+        ]:
+            r = fce.evaluate_clearance(site, 100, .01, "m3", weight_g=weight, size_tier="oversize",
+                                       start_month=1, expected_net_payout=-3)
+            self.assertEqual((r["removal_fee"], r["disposal_fee"], r["liq_proc_fee"]), amounts)
+            if site == "DE" and weight == 500:
+                self.assertAlmostEqual(r["advantage_vs_disposal"], .5222)
+
+    def test_invalid_batch(self):
+        for fields in [dict(qty=2.9), dict(months=1.8), dict(age_days=-.5), dict(start_month=2.5),
+                       dict(weight_g=-5), dict(qty=-1), dict(qty=True),
+                       dict(qty=2, age_buckets=[dict(low=0, high=30, age=5, qty=1)] * 2)]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                fce.evaluate_batch([dict(cost_rmb=12, vol=.1, **fields)])
+
+    def test_typed_cells(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / 'data.xlsx'
+            with zipfile.ZipFile(p, 'w') as z:
+                z.writestr('xl/worksheets/sheet1.xml', '<sheet><row>' +
+                           ''.join(f'<c t="inlineStr"><is><t>{name}</t></is></c>'
+                                   for name in ('sku', 'weight_kg', 'cost', 'vol')) +
+                           '</row><row><c><v>1.125</v></c><c><v>1.125</v></c>'
+                           '<c><v>10</v></c><c><v>0.001</v></c></row></sheet>')
+            item = fce.table_to_batch_items(p, 'DE')[0]
+            self.assertEqual((item['sku'], item['weight_g']), ('1.125', 1125))
+
+
 if __name__ == "__main__":
     unittest.main()

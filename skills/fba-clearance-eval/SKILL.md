@@ -99,3 +99,5 @@ Using only the exact numbers from the JSON output:
 - Show a compact breakdown: exchange rate used, converted total cost & 50% benchmark, monthly base storage + aged surcharge (explicitly highlight if `min_unit_triggered` is `true` at 366+ days), and cumulative cost over the clearance window.
 - If `weight_g` was provided, show disposal vs. local removal vs. liquidation fee reference.
 - Remind about key operational dates when relevant: aged inventory snapshots occur on the **15th of each month**, and Amazon US has announced consolidating aged/utilization fees into age-based storage rates starting **February 1, 2027**.
+
+德站文本表格的 1.250 可能表示小数或千位。确认文件格式后，点小数用 `--number-format decimal-dot`，德式千位用 `--number-format de`。XLSX 数值单元格按原始数值读取。大件退回、弃置和清算分别计费，超重清算的取整按估算说明。
