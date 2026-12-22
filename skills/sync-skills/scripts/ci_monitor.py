@@ -1,4 +1,5 @@
 """Bounded local GitHub Actions observer for one pushed SHA. Retry a confirmed hosted runner failure once."""
+import errno
 import json
 import os
 import platform
@@ -7,6 +8,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+SUCCESS = "CI passed on macOS and Windows"
+MAX_WAIT = 7200
+INTERVALS = (30, 60, 120)
 
 
 def notify(sha: str, label: str) -> bool:
@@ -19,9 +25,13 @@ def notify(sha: str, label: str) -> bool:
         script = """
 Add-Type -AssemblyName System.Windows.Forms
 $icon = New-Object System.Windows.Forms.NotifyIcon
-$icon.Icon = [System.Drawing.SystemIcons]::Warning
+$icon.Icon = if ($env:SYNC_CI_LEVEL -eq 'Info') {
+    [System.Drawing.SystemIcons]::Information
+} else {
+    [System.Drawing.SystemIcons]::Warning
+}
 $icon.Visible = $true
-$icon.ShowBalloonTip(8000, 'sync-skills', $env:SYNC_CI_MESSAGE, 'Warning')
+$icon.ShowBalloonTip(8000, 'sync-skills', $env:SYNC_CI_MESSAGE, $env:SYNC_CI_LEVEL)
 Start-Sleep -Seconds 9
 $icon.Dispose()
 """
@@ -29,7 +39,9 @@ $icon.Dispose()
     else:
         cmd = ["notify-send", "sync-skills", message]
     try:
-        result = subprocess.run(cmd, env={**os.environ, "SYNC_CI_MESSAGE": message}, timeout=20)
+        env = {**os.environ, "SYNC_CI_MESSAGE": message,
+               "SYNC_CI_LEVEL": "Info" if label == SUCCESS else "Warning"}
+        result = subprocess.run(cmd, env=env, timeout=20)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -51,6 +63,7 @@ def query(gh: str, slug: str, sha: str) -> dict:
         jobs = github_json(gh, f"repos/{slug}/actions/runs/{run['databaseId']}/jobs")["jobs"]
         passed = {job["name"] for job in jobs if job.get("conclusion") == "success"}
         missing = {"Verify on macos-latest", "Verify on windows-latest"} - passed
+        run["verifiedChecks"] = sorted(passed)
         if missing:
             run.update(status="checks_unverified", missingChecks=sorted(missing), conclusion="")
     return run
@@ -109,60 +122,83 @@ def monitor(gh: str, slug: str, sha: str, path: Path) -> None:
         raise ValueError("Invalid SHA")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
         raise ValueError("Invalid GitHub repository")
-    deadline = time.monotonic() + 7200
+    # A sibling file keeps the lock stable while save() replaces the JSON.
+    # Closing the descriptor releases it even if a previous worker crashed.
+    with path.with_suffix(".lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                return
+            raise
+        observe(gh, slug, sha, path)
+
+
+def observe(gh: str, slug: str, sha: str, path: Path) -> None:
+    deadline = time.monotonic() + MAX_WAIT
     errors = 0
-    state = {"headSha": sha}
+    state = {"headSha": sha, "repository": slug, "status": "waiting_for_run"}
     previous_attempt_until = 0.0
+    previous_phase = None
+    interval = 0
     while time.monotonic() < deadline:
         try:
             current = query(gh, slug, sha)
-            if (previous_attempt_until > time.monotonic() and
-                    current.get("attempt") == 1 and current.get("status") == "completed"):
-                time.sleep(30)
-                continue
-            state.update(current)
-            errors = 0
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             errors += 1
             if errors >= 4:
                 state["status"] = "query_error"
                 break
-        if state.get("status") == "checks_unverified":
-            break
-        if state.get("status") == "completed":
-            if state.get("conclusion") == "success":
-                save(path, state)
-                return
-            if state.get("conclusion") in ("skipped", "neutral"):
+        else:
+            errors = 0
+            if (previous_attempt_until and current.get("attempt") == 1
+                    and current.get("status") == "completed"):
+                # A delayed attempt 2 must not turn attempt 1 into a new failure.
+                if time.monotonic() >= previous_attempt_until:
+                    state["status"] = "retry_unconfirmed"
+                    break
+            else:
+                state.update(current)
+            if state["status"] == "checks_unverified":
                 break
-            try:
-                retry = retry_runner_failure(gh, slug, state, path)
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                retry = "diagnosis_unavailable"
-            if retry:
-                state["retry"] = retry
-            if retry == "request_unconfirmed":
-                state["status"] = "retry_unconfirmed"
-                state["conclusion"] = ""
-                break
-            if retry == "requested":
+            if state["status"] == "completed":
+                if state.get("conclusion") in ("success", "skipped", "neutral"):
+                    break
+                try:
+                    retry = retry_runner_failure(gh, slug, state, path)
+                except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                    retry = "diagnosis_unavailable"
+                if retry:
+                    state["retry"] = retry
+                if retry == "request_unconfirmed":
+                    state.update(status="retry_unconfirmed", conclusion="")
+                    break
+                if retry != "requested":
+                    break
                 previous_attempt_until = time.monotonic() + 120
-                state["status"] = "retry_requested"
-                state["conclusion"] = ""
-                save(path, state)
-                time.sleep(30)
-                continue
-            break
+                state.update(status="retry_requested", conclusion="")
+
+        phase = (state["status"], state.get("attempt"))
+        interval = min(interval + 1, len(INTERVALS) - 1) if phase == previous_phase else 0
+        previous_phase = phase
         save(path, state)
-        time.sleep(30)
+        delay = 30 if state["status"] == "retry_requested" else INTERVALS[interval]
+        time.sleep(max(0, min(delay, deadline - time.monotonic())))
     else:
         state["status"] = "monitor_timeout"
     labels = {"checks_unverified": "CI platform checks missing or skipped",
               "retry_unconfirmed": "CI rerun unconfirmed, check Actions before retrying",
               "monitor_timeout": "CI monitor timed out", "query_error": "CI query failed"}
     if state["status"] == "completed":
-        label = {"skipped": "CI skipped", "neutral": "CI neutral", "cancelled": "CI cancelled"}.get(
-            state.get("conclusion"), "CI did not pass")
+        outcomes = {"success": SUCCESS, "skipped": "CI skipped",
+                    "neutral": "CI neutral", "cancelled": "CI cancelled"}
+        label = outcomes.get(state.get("conclusion"), "CI did not pass")
     else:
         label = labels.get(state["status"], "CI status unavailable")
     save(path, state)
