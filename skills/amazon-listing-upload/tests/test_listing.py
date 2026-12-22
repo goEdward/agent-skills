@@ -224,6 +224,26 @@ class Test(unittest.TestCase):
             for info in z.infolist():
                 self.assertEqual(info.flag_bits & 0x08, 0, info.filename)
 
+    def test_partial_write_only_removes_new_audit(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / 'draft.audit.json'
+            stream = path.open('xb')
+            def fail(data):
+                stream.write(data[:1])
+                raise OSError('disk full')
+            with patch.object(Path, 'open') as opened:
+                opened.return_value.__enter__.return_value.write.side_effect = fail
+                opened.return_value.__exit__.side_effect = lambda *args: stream.close()
+                with self.assertRaises(OSError):
+                    l.save(path, b'{}')
+            self.assertFalse(path.exists())
+            path.write_bytes(b'prior')
+            with self.assertRaises(FileExistsError):
+                l.save(path, b'{}')
+            self.assertEqual(path.read_bytes(), b'prior')
+
     def test_write_prevents_orphan_audit_on_failure_and_blocks_existing_audit(self):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace

@@ -60,8 +60,13 @@ def save(path, data):
     path = path.resolve()
     check(not path.is_relative_to(REPO), '请将数据保存在仓库外')
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('xb') as f:
-        f.write(data)
+    stream = path.open('xb')
+    try:
+        with stream as f:
+            f.write(data)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def convert(value, src, dst, places=2):
