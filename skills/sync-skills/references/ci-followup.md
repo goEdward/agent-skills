@@ -1,33 +1,9 @@
-# 推送后原会话定时跟进契约（跨客户端共享）
+# 推送后会话跟进
 
-本文件定义推送技能仓库后的**平台无关**原会话定时跟进契约。各客户端仅需把“定时触发”和“终态停用”映射到自身原生调度工具，不得修改核心判定逻辑。
+默认不创建会话定时任务。普通推送由本机 Python 进程独立监控并发送系统通知。仅在用户明确要求“推送并跟进”“完成后在对话里通知我”等会话反馈时，才启用下列步骤。一次性查询、前台等待、仅修改根 README 或明确不要跟进时均跳过。
 
-## 默认触发与跳过条件
-
-- **默认启用**：`commit-push` 确认上游提交并启动后台监控进程后，若当前客户端具备会话内定时唤醒能力，**默认自动**为本次完整 SHA 设立原会话定时跟进，并在推送汇报中附带调度回执（无需用户每次额外口头授权）。
-- **跳过条件**：
-  1. 本次仅修改根 `README.md`（已自动跳过 CI）；
-  2. 用户明确要求前台等待（`--wait-ci`）或明确要求关闭自动跟进；
-  3. 当前客户端缺少可用的会话内定时调度工具（在回复中如实说明，后台桌面监控仍继续工作）。
-
-## 统一检查流程
-
-- **周期与上限**：每 **5 分钟** 检查一次，最长 **2 小时**（最多 24 次触发）。以同一仓库路径 + 完整 SHA 查重，不重复创建。不要写入客户端内部私有数据库。
-- **数据源与核验**：
-  1. 优先读取推送回执提供的本地状态文件 `.git/sync-ci-<完整SHA>.json`，核对 `headSha` 与预期仓库及完整提交一致；
-  2. 当状态进入终态（`completed` / `query_error` / `monitor_timeout` / `retry_unconfirmed` / `checks_unverified`）或持续未更新时，调用 `gh run view <runId>` / `gh run list --commit <完整SHA>` 核实 GitHub 实际运行与双端作业结果（`Verify on macos-latest`、`Verify on windows-latest`）；
-  3. 仅做只读查询；GitHub 托管 macOS 运行器未分配的重试由后台 `ci_monitor.py` 负责，会话跟进任务不重复触发重跑。
-- **状态分支**：
-  - `retry_unconfirmed` 表示重跑请求结果未知。先查实际运行，不重复提交。跳过、中立和取消分别报告，均不算通过。
-  - `waiting_for_run` / `queued` / `in_progress` / `retry_requested`：保持跟进，不刷屏重复播报；
-  - **终态通过**：在原会话回报完整 SHA、双端作业结果与运行链接，随即**停用**本次定时跟进；
-  - **失败 / 监控异常 / 到期仍未明**：回报实际状态、可见失败原因与运行链接，询问是否拉取日志闭环修复，随即**停用**本次定时跟进。
-- **停用降级**：若所在客户端不支持编程式停用调度，使用有限次数调度并在已汇报终态后让剩余触发保持静默。
-
-## 客户端调度原语映射
-
-| 客户端 | 设立 5 分钟跟进（≤ 2h） | 汇报终态后停用 | 说明 |
-|---|---|---|---|
-| **Antigravity** | `schedule`（`CronExpression: "*/5 * * * *"`, `MaxIterations: 24`, `IsDaemon: false`） | `manage_task(Action="kill", TaskId=...)` | 见 [Antigravity 适配说明](../agents/antigravity/README.md#推送后会话跟进) |
-| **Codex** | 当前会话的定时跟进 / heartbeat 工具 | 停用该 heartbeat（或有限次数后静默） | 见 [Codex 适配说明](../agents/codex/README.md#推送后会话跟进) |
-| **其他 / 无定时工具** | 跳过会话跟进 | 无 | 汇报中说明能力缺口，保留后台 `ci_monitor.py` + 桌面通知 |
+1. 确认上游 SHA 与推送回执，按仓库和完整 SHA 查重。只为尚未结束的运行设置跟进。记录任务标识和截止时间，汇报已设置或无法设置。缺少调度能力时保留本机监控，禁止改用前台循环。
+2. 每 5 分钟最多检查一次，最长 2 小时，最多 24 次。优先读取推送回执给出的状态文件，核对 `repository`、`headSha`、`updated` 和运行链接。使用临时检出时沿用实际回执路径。
+3. 处于 `waiting_for_run`、`queued`、`in_progress` 或 `retry_requested` 时保持静默。状态新鲜时不再请求 GitHub。文件缺失、超过 5 分钟未更新或证据不完整时，按运行 ID 和仓库只读查询并核对 SHA。没有运行 ID 时按完整 SHA 查询对应推送工作流。禁止触发重跑、修改代码或再次推送。
+4. `completed` 且 `conclusion=success` 时，核对 `verifiedChecks` 含 `Verify on macos-latest` 和 `Verify on windows-latest`。失败、取消、跳过、中立或作业不全均按实报告。遇到 `checks_unverified`、`retry_unconfirmed`、`query_error`、`monitor_timeout` 或到期未明时，报告已核实的结果和缺口。重跑请求未确认时禁止再次提交。
+5. 终态或到期后只汇报一次，附完整 SHA、双端结果和运行链接，立即停用本次跟进。无法主动停用时依靠次数上限自动结束，后续不重复播报。

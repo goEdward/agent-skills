@@ -588,7 +588,40 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             (repo / "new-file").touch()
             self.assertFalse(SYNC.consume_gate(repo, SYNC.gate_snapshot(repo)))
 
-    def test_ci_observer_preserves_failure_and_notifies_only_on_problem(self):
+    def test_full_audit_receipt_reused_by_background_push_with_fresh_privacy_scan(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"CI": ""}):
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            (repo / "skills").mkdir()
+            (repo / "setup.py").write_text("# change\n", encoding="utf-8")
+            with (mock.patch.object(SYNC, "run_skill_tests", return_value={"ok": True, "results": []}) as tests,
+                  mock.patch.object(SYNC, "run_audit", wraps=SYNC.run_audit) as audits,
+                  mock.patch.object(SYNC, "start_ci_monitor", return_value=True) as background,
+                  mock.patch.object(SYNC, "cmd_watch_ci") as foreground):
+                self.assertEqual(SYNC.cmd_audit(repo, {}, True, True, False), 0)
+                snapshot = SYNC.gate_snapshot(repo)
+                self.assertTrue(snapshot)
+                self.assertEqual(SYNC.cmd_commit_push(repo, {}, "update", False, False), 0)
+                tests.assert_called_once_with(repo, run_all=True, base=None)
+                self.assertEqual(audits.call_count, 2)
+                self.assertFalse(SYNC.consume_gate(repo, snapshot))
+                background.assert_called_once()
+                foreground.assert_not_called()
+                self.assertEqual(background.call_args.args[2], SYNC.run_git(repo, ["rev-parse", "@{u}"]).stdout.strip())
+
+    def test_partial_or_failed_tests_do_not_issue_push_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"CI": ""}):
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            (repo / "skills").mkdir()
+            with mock.patch.object(SYNC, "run_skill_tests") as tests:
+                tests.return_value = {"ok": True, "results": []}
+                self.assertEqual(SYNC.cmd_audit(repo, {}, True, True, False, test_base="a"*40), 0)
+                self.assertFalse(SYNC.consume_gate(repo, SYNC.gate_snapshot(repo)))
+                self.assertEqual(SYNC.cmd_audit(repo, {}, True, True, False), 0)
+                tests.return_value = {"ok": False, "results": []}
+                self.assertEqual(SYNC.cmd_audit(repo, {}, True, True, False), 1)
+                self.assertFalse(SYNC.consume_gate(repo, SYNC.gate_snapshot(repo)))
+
+    def test_ci_observer_notifies_once_on_success_or_failure(self):
         spec = importlib.util.spec_from_file_location("ci_monitor", SCRIPT_PATH.with_name("ci_monitor.py"))
         monitor = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(monitor)
@@ -600,7 +633,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
                         mock.patch.object(monitor.time, "sleep"), \
                         mock.patch.object(monitor, "notify", return_value=True) as notify:
                     monitor.monitor("gh", "a/b", "a"*40, path)
-                    self.assertEqual(notify.call_count, int(result == "failure"))
+                    notify.assert_called_once_with("a"*40, monitor.SUCCESS if result == "success" else "CI did not pass")
                     self.assertEqual(json.loads(path.read_text())["conclusion"], result)
 
     def test_ci_retries_only_confirmed_runner_failure_once(self):
@@ -631,7 +664,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
         monitor = worker["monitor"]
         failed = {"attempt": 1, "status": "completed", "conclusion": "failure"}
         retry = mock.Mock(return_value="requested")
-        notify = mock.Mock()
+        notify = mock.Mock(return_value=True)
         states = [failed, failed, {"attempt": 2, "status": "in_progress", "conclusion": ""},
                   {"attempt": 2, "status": "completed", "conclusion": "success"}]
         with tempfile.TemporaryDirectory() as tmp, mock.patch("time.sleep"), \
@@ -643,7 +676,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
             self.assertEqual(state["conclusion"], "success")
             self.assertEqual(state["attempt"], 2)
             retry.assert_called_once()
-            notify.assert_not_called()
+            notify.assert_called_once_with("a"*40, worker["SUCCESS"])
 
     def test_plan_and_preflight(self):
         with tempfile.TemporaryDirectory() as tmp:

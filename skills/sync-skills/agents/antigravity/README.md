@@ -12,8 +12,6 @@
 
 ## 推送后会话跟进
 
-遵循共享契约 [ci-followup.md](../../references/ci-followup.md)，在 Antigravity 中映射到以下原生工具：
+默认不创建会话定时任务。普通推送确认上游后立即返回，由本机后台脚本通知。仅在用户明确要求会话跟进时，遵循[共享约定](../../references/ci-followup.md)。前台等待、一次性查询和仅改根 README 均不调度。
 
-- **设立跟进**：调用 `schedule`，设置 `CronExpression: "*/5 * * * *"`、`MaxIterations: 24`、`IsDaemon: false`；`Prompt` 内写明目标仓库路径、完整 SHA、本地状态文件 `.git/sync-ci-<完整SHA>.json` 路径及终态核验与汇报要求。
-- **终态停用**：核实双端作业终态并在原会话汇报后，先调用 `manage_task(Action="list")` 定位本次跟进任务，再用 `manage_task(Action="kill", TaskId=...)` 停用，避免后续空转唤醒。
-- **跳过与降级**：仅改根 `README.md`、用户指定 `--wait-ci` 或明确关闭自动跟进时跳过；若 `schedule` 调用失败，在推送汇报中说明原因，继续保留后台 `ci_monitor.py` 监控。
+使用 `schedule`，设置 `CronExpression: "*/5 * * * *"`、`MaxIterations: 24` 和 `IsDaemon: false`。记录任务 ID，终态或到期时用 `manage_task(Action="kill", TaskId=...)` 停用本次任务。任务中写明仓库、完整 SHA、实际状态文件路径和截止时间。优先读取本地结果，避免重复请求。调度失败时说明缺口并保留已有后台监控。

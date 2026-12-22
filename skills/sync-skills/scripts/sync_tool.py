@@ -1689,7 +1689,9 @@ def cmd_audit(
     repo: Path, local_env: dict[str, str], scan_all: bool, with_tests: bool, as_json: bool, test_base: str | None = None
 ) -> int:
     start = time.monotonic()
-    snapshot = gate_snapshot(repo) if with_tests and not scan_all and test_base is None else None
+    # A full local run covers the normal push gate too. A custom diff base
+    # may omit changes that the normal gate would test.
+    snapshot = gate_snapshot(repo) if with_tests and test_base is None else None
     if snapshot:
         consume_gate(repo, snapshot)
     res = run_audit(repo, local_env, scan_all=scan_all)
@@ -1961,7 +1963,7 @@ def cmd_commit_push(
     if not start_ci_monitor(repo, remote_res.stdout.strip(), sha):
         print("Push confirmed, CI unverified. Check Actions or run watch-ci --force --commit " + sha, file=sys.stderr)
         return 2
-    print("CI pending. Background monitor started, results not yet verified.")
+    print("CI pending. Local monitor will notify on completion. No further polling needed.")
     return 0
 
 
