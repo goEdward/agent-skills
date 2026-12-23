@@ -106,3 +106,56 @@ test('concurrent same-key cache replacements always publish complete records', a
   for (const result of results) assert.deepEqual(result.value, [0], result.reason?.message);
   assert.deepEqual(await fs.readdir(dir), ['entry.json']);
 });
+
+test('writeCache and readCache retry transient sharing errors only on win32', async (t) => {
+  const syncFs = (await import('node:fs')).default;
+  const { writeCache, readCache } = await import('./lib/cache.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-win-retry-'));
+  t.after(() => fs.rm(dir, { force: true, recursive: true }));
+  const file = path.join(dir, 'entry.json');
+  const url = 'https://example.org/win-retry';
+
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', originalPlatform));
+  const setPlatform = (value) =>
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value });
+  const transient = (code) => Object.assign(new Error(`simulated ${code}`), { code });
+
+  const realRename = syncFs.renameSync;
+  const realRead = syncFs.readFileSync;
+  let renameAttempts = 0;
+  let readAttempts = 0;
+  t.mock.method(syncFs, 'renameSync', (src, dst) => {
+    renameAttempts++;
+    if (renameAttempts <= 2) throw transient(renameAttempts === 1 ? 'EPERM' : 'EBUSY');
+    return realRename(src, dst);
+  });
+  t.mock.method(syncFs, 'readFileSync', (target, enc) => {
+    if (target === file && ++readAttempts === 1) throw transient('EACCES');
+    return realRead(target, enc);
+  });
+
+  setPlatform('win32');
+  assert.equal(writeCache(file, { url, v: 1 }, 60000), true);
+  assert.equal(renameAttempts, 3);
+  assert.equal(readCache(file, 60000)?.v, 1);
+  assert.equal(readAttempts, 2);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+
+  renameAttempts = 0;
+  setPlatform('darwin');
+  assert.equal(writeCache(file, { url, v: 2 }, 60000), false);
+  assert.equal(renameAttempts, 1);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+
+  setPlatform('win32');
+  t.mock.restoreAll();
+  let persistentAttempts = 0;
+  t.mock.method(syncFs, 'renameSync', () => {
+    persistentAttempts++;
+    throw transient('EPERM');
+  });
+  assert.equal(writeCache(file, { url, v: 3 }, 60000), false);
+  assert.equal(persistentAttempts, 12);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+});

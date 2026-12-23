@@ -55,11 +55,36 @@ export function prepareCache(dir) {
   }
 }
 
+const WIN_RETRYABLE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+function runWithWinRetry(fn, maxAttempts = 12) {
+  const canRetry = process.platform === 'win32';
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fn();
+    } catch (err) {
+      if (!canRetry || attempt >= maxAttempts || !WIN_RETRYABLE_CODES.has(err?.code)) {
+        throw err;
+      }
+      sleepSync(Math.min(2 * attempt, 20) + Math.floor(Math.random() * 4));
+    }
+  }
+}
+
 export function readCache(file, ttlMs, refresh = false) {
   try {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile()) return null;
-    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const { stat, raw } = runWithWinRetry(() => {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile()) return { stat, raw: null };
+      return { stat, raw: fs.readFileSync(file, 'utf8') };
+    });
+    if (raw === null) return null;
+    const record = JSON.parse(raw);
     if (record.webAccessCache !== 2 || !classifyUrlForJina(record.url).ok) return null;
     if (refresh || Date.now() - stat.mtimeMs >= ttlMs || Date.now() >= record.expiresAt) {
       fs.unlinkSync(file);
@@ -74,14 +99,23 @@ export function readCache(file, ttlMs, refresh = false) {
 export function writeCache(file, payload, ttlMs) {
   const temp = file + '.' + crypto.randomUUID() + '.tmp';
   try {
-    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false) return false;
+    if (runWithWinRetry(() => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false)) {
+      return false;
+    }
     const data = {
       webAccessCache: 2,
       expiresAt: Date.now() + Math.min(ttlMs, DEFAULT_CACHE_TTL_MS),
       ...payload,
     };
     fs.writeFileSync(temp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    fs.renameSync(temp, file);
+    runWithWinRetry(() => {
+      if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false) {
+        const err = new Error('cache target is not a regular file');
+        err.code = 'EISDIR';
+        throw err;
+      }
+      fs.renameSync(temp, file);
+    });
     return true;
   } catch (err) {
     if (err.code !== 'EEXIST') {
