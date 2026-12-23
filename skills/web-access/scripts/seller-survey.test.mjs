@@ -266,32 +266,49 @@ test('login walls stop dispatch, title-only candidates stay unread', async () =>
   assert.ok(titles.items.length);
 });
 
-test('survey --since filters stale posts before fetching bodies and comments-js --slim stays under 1.8KB', async () => {
+test('survey --since filters stale posts before fetching bodies, returns tags/followRate, detects vendor/followUp and expand-js clicks unexpanded threads', async () => {
   const opts = { ...plan({ queries: '包装法', since: '2024', pages: 1, concurrency: 1 }), delay: 0 };
   const fetchedBodies = [];
   const rows = [
     { id: '1', title: '2019旧包装法', date: '2019-06-01', replies: 20, followers: 5 },
-    { id: '2', title: '2025新包装法', date: '2025-08-01', replies: 3, followers: 2 },
+    { id: '2', title: '2025新包装法', date: '2025-08-01', replies: 3, followers: 12 },
   ];
   const res = await survey(opts, async path => {
     if (path.startsWith('/question/')) fetchedBodies.push(path);
-    return reply(path.startsWith('/question/') ? body : rows.map(r => `<div class="aw-item"><a href="/question/${r.id}">${r.title}</a> ${r.replies} 个回复 • ${r.followers} 人关注 • 50 次浏览 • 发布于 ${r.date}</div>`).join(''));
+    return reply(path.startsWith('/question/') ? body : rows.map(r => `<div class="aw-item"><a href="/question/${r.id}">${r.title}</a> ${r.replies} 个回复 • ${r.followers} 人关注 • 120 次浏览 • 发布于 ${r.date}</div>`).join(''));
   }, parseSearchResultHtml, parseQuestionStaticHtml);
   assert.equal(res.skippedOld, 1);
   assert.deepEqual(fetchedBodies, ['/question/2']);
   assert.deepEqual(res.items.map(x => x.id), ['2']);
+  assert.equal(res.items[0].followers, 12);
+  assert.equal(res.items[0].views, 120);
+  assert.equal(res.items[0].followRate, 0.1);
+  assert.ok(res.items[0].tags.includes('高收藏'));
+  assert.ok(res.items[0].tags.includes('观点分歧'));
   assert.throws(() => plan({ queries: 'A', since: 'lastyear' }));
+
+  const ad = evaluatePost({ title: '包装法罚款', opBody: '本文内容原创为某某代理有限公司（管理员备注）。包装法罚款很高。', date: '2025-01-01', replies: 20 }, ['包装法'], 2026);
+  const real = evaluatePost({ title: '包装法罚款', opBody: '我们实操德国包装法踩坑，后来自己注销。', date: '2025-01-01', replies: 20 }, ['包装法'], 2026);
+  assert.ok(real.score > ad.score);
 
   const slimLine = execFileSync(process.execPath, [scan, 'comments-js', '--slim'], { encoding: 'utf8' }).trim();
   assert.doesNotMatch(slimLine, /[\n\r]/);
-  assert.ok(Buffer.byteLength(slimLine, 'utf8') < 1500, `expected slim < 1500B, got ${Buffer.byteLength(slimLine, 'utf8')}`);
+  assert.ok(Buffer.byteLength(slimLine, 'utf8') < 1850, `expected slim < 1850B, got ${Buffer.byteLength(slimLine, 'utf8')}`);
   const code = '(' + slimLine.slice(6, -1).replace(/\\([^])/g, (m, c) => c === '"' ? c : m) + ')()';
-  const mkEl = (text, id = '') => ({ id, getAttribute: () => '', textContent: text, closest: () => null, querySelector: () => null, querySelectorAll: () => [],
-    cloneNode: () => ({ querySelectorAll: () => [], textContent: text }) });
-  const c1 = mkEl('楼中楼跟进结果', 'c1');
+  const mkEl = (text, id = '', meta = {}) => ({
+    id, getAttribute: () => '', textContent: text, closest: () => null,
+    querySelector: sel => meta[sel] || null, querySelectorAll: () => [],
+    cloneNode: () => ({ querySelectorAll: () => [], textContent: text }),
+  });
+  const c1 = mkEl('楼中楼跟进结果', 'c1', { 'time,.aw-text-color-999': { textContent: '2026-10-15' } });
   const ans = {
     id: 'answer_list_77',
-    querySelector: sel => sel === '.markitup-box' ? mkEl('实测有效') : sel === '.aw-add-comment' ? { textContent: '3 条评论' } : sel.includes('time') ? { textContent: '2026-08-01' } : null,
+    querySelector: sel => sel === '.markitup-box' ? mkEl('实测有效')
+      : sel === '.aw-add-comment' ? { textContent: '3 条评论' }
+      : sel === 'time,.aw-text-color-999' ? { textContent: '2026-08-01' }
+      : sel === '.aw-user-name' ? { textContent: '跨信通KXT' }
+      : sel === '.aw-signature,.aw-user-intro' ? { textContent: '德国EPR合规服务商' }
+      : null,
     querySelectorAll: sel => sel === '.aw-comment-list li' ? [c1] : [],
   };
   const doc = {
@@ -304,5 +321,31 @@ test('survey --since filters stale posts before fetching bodies and comments-js 
   assert.equal(out.answer, 1);
   assert.equal(out.comment, 1);
   assert.equal(out.unexpandedComments, 2);
+  assert.equal(out.answers[0].author, '跨信通KXT');
+  assert.equal(out.answers[0].v, 1);
   assert.equal(out.answers[0].comments[0].text, '楼中楼跟进结果');
+  assert.equal(out.answers[0].comments[0].f, 1);
+
+  // Full comments-js also preserves maybeVendor and followUp
+  const fullComment = { ...c1, closest: sel => sel.startsWith('[id') ? ans : null };
+  const fullDoc = { querySelectorAll: sel => sel.startsWith('div') ? [ans] : [fullComment] };
+  const fullOut = await vm.runInNewContext(generated('comments-js'), { document: fullDoc, location: { origin, pathname: '/question/55' } });
+  assert.equal(fullOut.followUp, 1);
+  assert.equal(fullOut.items.find(x => x.refs[0].kind === 'answer').refs[0].maybeVendor, true);
+  assert.equal(fullOut.items.find(x => x.refs[0].kind === 'comment').refs[0].followUp, true);
+
+  // expand-js clicks only answers with unexpanded comments
+  for (const args of [[], ['--cdp']]) {
+    const expLine = execFileSync(process.execPath, [scan, 'expand-js', ...args], { encoding: 'utf8' }).trim();
+    assert.doesNotMatch(expLine, /[\n\r]/);
+    const expCode = args.includes('--cdp') ? expLine : '(' + expLine.slice(6, -1).replace(/\\([^])/g, (m, c) => c === '"' ? c : m) + ')()';
+    let clicks = 0;
+    const rowsDom = [
+      { querySelector: () => ({ textContent: '2 条评论', click: () => clicks++ }), querySelectorAll: () => [] },
+      { querySelector: () => ({ textContent: '1 条评论', click: () => clicks++ }), querySelectorAll: () => [{}] },
+    ];
+    const expOut = vm.runInNewContext(expCode, { document: { querySelectorAll: () => rowsDom }, location: { origin } });
+    assert.equal(expOut.clicked, 1);
+    assert.equal(clicks, 1);
+  }
 });

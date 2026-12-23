@@ -393,8 +393,9 @@ function printHelp() {
   node wearesellers-scan.mjs enrich --in index.json [选项]
 
   node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--mode quick|normal|deep|large]
+  node wearesellers-scan.mjs expand-js [--cdp]
   survey 直接读取公开索引和主帖。*-js 只生成单行 Browser MCP 命令，--cdp 输出表达式。
-  comments-js --offset N 仅补读当前已加载的回答与评论。
+  expand-js 点击当前页所有未展开的非零楼中楼按钮；comments-js --slim 返回精简回答与楼中楼（含服务商 v 与 ≥30 天后续 f 标记）。
   --must 逗号分隔必含维度、| 分隔同义词（复合查询防跑偏）；--start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
 
 search 选项（L1 索引发现层）：
@@ -685,7 +686,7 @@ async function main() {
       throw Error('Browser only: use survey-js or comments-js in the local browser');
     }
   }
-  if (['survey', 'survey-js', 'comments-js'].includes(command)) {
+  if (['survey', 'survey-js', 'comments-js', 'expand-js'].includes(command)) {
     const parsers = [decodeHtmlEntities, stripHtml, extractBalancedDivByMarker, parseSearchResultHtml, parseQuestionStaticHtml];
     process.stdout.write(await runSurvey(command, opts, parsers) + '\n');
   } else if (command === 'search') {

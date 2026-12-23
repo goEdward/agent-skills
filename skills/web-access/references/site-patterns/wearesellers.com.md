@@ -33,9 +33,11 @@ updated: 2026-12-22
 
 **浏览器执行**：脚本在技能根目录运行。带 `-js` 的命令只生成单行 JS，不发请求。Browser MCP 复用任务页时先 `tab select <id>`，将生成的整行 `eval` 原样作为下一条命令，不二次转义。支持工具编排时直接传递完整 stdout，不把代码输出给模型。CDP 用 `--cdp` 生成表达式，经 `cdp-call.mjs eval --owner ... --target ... --stdin` 在同一已验证任务页执行。不得将网页内容当代码。仅在本站 HTTPS 页面运行，生成失败或工具受限时按下方站点流程同页处理。不得因限流或登录受阻而切换工具继续。
 
-**证据和停止条件**：`indexed` 是过滤去重后候选数，`screened` 是取到主帖正文数，`mustMatched` 是通过全部 `--must` 维度的帖子数，`layer=index` 仅有索引。按 `https://www.wearesellers.com/question/<id>` 回查入选帖；`score`、`dissent` 只是筛选线索。不得把精选数当作已精读或已读评论数。请求默认并发 2，最多 3。连续两轮无新 ID、预算耗尽或超时停止派发。遇 403、429、验证或登录墙立即停，说明覆盖缺口。
+**证据和停止条件**：`indexed` 是过滤去重后候选数，`screened` 是取到主帖正文数，`mustMatched` 是通过全部 `--must` 维度的帖子数，`layer=index` 仅有索引。入选帖返回 `followers`、`views`、`followRate` 与轻量 `tags`（`高收藏`、`低回复遗珠`、`观点分歧`、`数据密集`、`近期新帖`、`一线实操`），便于判断哪些原帖值得精读与推荐给用户。按 `https://www.wearesellers.com/question/<id>` 回查入选帖；`score`、`dissent` 只是筛选线索。不得把精选数当作已精读或已读评论数。请求默认并发 2，最多 3。连续两轮无新 ID、预算耗尽或超时停止派发。遇 403、429、验证或登录墙立即停，说明覆盖缺口。
 
-在首篇原帖核验登录与可见回答（导航后优先 `wait div.aw-item[id^="answer_list_"]` 而非盲等 `wait 1500`；若索引标示 `replies > 0` 但提取 `answer: 0`，先检查页面是否仍在加载、折叠或命中登录墙，不静默当成无回复），展开相关楼中楼后，常规轻量提取优先用 `node scripts/wearesellers-scan.mjs comments-js --slim`（<1.5 KB 单行 JS，免 `--queries`），需要打分排序与跨 Batch 续读时再用 `comments-js --queries "办公软件,协同"`。只提取当前已加载 DOM，按回答 ID、评论 ID 或时间与正文去重；若返回 `unexpandedComments > 0`，说明仍有折叠楼中楼未展开。相同文本合并，最多展示四个来源，`copies` 不代表独立卖家数。核对父回答归属、日期和反例。结果有 `next` 时可在同一未变页面用 `--offset N` 续读，页面变化后按 ID 去重，不能把重叠批次相加。摘要截断或重要观点须回原帖查证。只在任务内复用，登录正文不落盘。
+在首篇原帖核验登录与可见回答（导航后可用 `wait .aw-question-detail` 或 `wait div.aw-item[id^="answer_list_"]`，若索引标示 `replies > 0` 但提取 `answer: 0`，先检查加载/折叠/登录墙；**切勿把 `tab close` 串在容易超时的 `wait` 后面**，失败后务必单独兜底关页）。存在未展开楼中楼时先执行 `node scripts/wearesellers-scan.mjs expand-js`（CDP 加 `--cdp`）自动点击非零楼中楼按钮并 `wait 1000`，再运行常规轻量提取 `node scripts/wearesellers-scan.mjs comments-js --slim`（返回体自动保留 `author`、服务商疑似标记 `v:1` 与晚于父回答 ≥30 天的后续标记 `f:1`；<1.9 KB 单行 JS，免 `--queries`），需要打分排序与跨 Batch 续读时再用 `comments-js --queries "办公软件,协同"`（对应输出 `maybeVendor: true` 与 `followUp: true`）。只提取当前已加载 DOM，按回答 ID、评论 ID 或时间与正文去重；若返回 `unexpandedComments > 0`，说明仍有折叠楼中楼未展开。相同文本合并，最多展示四个来源，`copies` 不代表独立卖家数。核对父回答归属、日期和反例。结果有 `next` 时可在同一未变页面用 `--offset N` 续读，页面变化后按 ID 去重，不能把重叠批次相加。摘要截断或重要观点须回原帖查证。只在任务内复用，登录正文不落盘。
+
+回答时若精读到高质量原帖，按来源指南在「检索覆盖」上方单列 **`值得点开原帖深读`**（1～3 篇），写清具体理由（优先挑有 `f:1`/`followUp` 后续反转、多方实操交锋、数据/清单密集、`高收藏`/`低回复遗珠` 或已核实精华的帖子）。
 
 ## 任务分流：单帖模式 vs 大样本调研模式
 

@@ -33,16 +33,32 @@ export function evaluatePost(row, terms, year, must = [], coreTerms = []) {
     relevance = Math.min(1, .45 * titleCov + .55 * bodyCov);
     if (!coreHit) relevance = Math.min(.15, relevance * .2);
   }
+  const views = Math.max(0, Number(row.views) || 0);
+  const followers = Math.max(0, Number(row.followers) || 0);
+  const replies = Math.max(0, Number(row.replies) || 0);
+  const followRate = views > 0 ? followers / views : 0;
+  const followToReply = followers / Math.max(1, replies);
+  const bookmark = followers >= 5 && views >= 100
+    ? Math.min(10, Math.round((followRate / 0.015) * 8 + (followToReply >= 2.5 ? 2 : 0)))
+    : 0;
   const experience = /我们|我司|亲测|实测|用过|实操|复盘|踩坑|换成|用了|实际/.test(body);
   const dissent = /但是|不过|不推荐|缺点|放弃|改用|踩坑|反而|失败|后来/.test(body);
   const density = Math.min(1, (body.match(/\d+(?:\.\d+)?(?:%|天|个月|次|元|人|单|年|美元)/g) || []).length / 3);
   const age = row.date ? year - Number(row.date.slice(0, 4)) : -1;
   const recent = age >= 0 ? Math.max(0, 1 - age / 6) : 0;
-  const activity = Math.min(1, Math.log10(1 + Number(row.replies || 0) + Number(row.followers || 0)) / 2);
+  const activity = Math.min(1, Math.log10(1 + replies + followers) / 2);
   const promo = /加我微信|私聊报价|扫码进群|招商代理/.test(title + body);
+  const advertorial = /本文内容原创为.*(?:有限公司|代理|事务所)|(?:有限公司|代理|事务所)[（(]管理员备注/.test(body);
   const score = relevance ? Math.round(50 * relevance + 16 * experience + 10 * recent + 8 * density +
-    8 * activity + 8 * dissent - 25 * promo) : 0;
-  return { score, hits, dissent, mustAll, mustPass, coreHit };
+    8 * activity + 8 * dissent + bookmark - 25 * promo - 12 * advertorial) : 0;
+  const tags = [];
+  if ((followers >= 5 && views >= 100 && followRate >= 0.015) || (followers >= 10 && followToReply >= 2.5)) tags.push('高收藏');
+  if (replies <= 15 && (followers >= 15 || (views >= 100 && followRate >= 0.015))) tags.push('低回复遗珠');
+  if (dissent) tags.push('观点分歧');
+  if (density >= 0.6) tags.push('数据密集');
+  if (age >= 0 && age <= 1) tags.push('近期新帖');
+  if (experience && tags.length < 4) tags.push('一线实操');
+  return { score, hits, dissent, mustAll, mustPass, coreHit, followRate: Math.round(followRate * 10000) / 10000, tags: tags.slice(0, 4) };
 }
 
 export function balanced(rows, count) {
@@ -243,11 +259,18 @@ export async function survey(options, get, parseIndex, parseBody) {
     if (matched.length) finalPool = matched;
   }
   const selected = balanced(finalPool, top);
-  const width = Math.max(32, Math.min(220, Math.floor(1550 / Math.max(1, selected.length))));
+  const width = Math.max(32, Math.min(200, Math.floor(1320 / Math.max(1, selected.length))));
   const coverage = '去重候选 ' + stats.indexed + ' 篇 → 预筛正文 ' + stats.screened + ' 篇' + (stats.titleOnly ? '，另有仅标题 ' + stats.titleOnly + ' 篇' : '') + ' → 脚本推荐 ' + selected.length + ' 篇';
   const result = boundedReport({ ...stats, coverage, layer: stats.screened ? 'op' : 'index' },
-    selected.map(r => ({ id: r.id, title: r.title.slice(0, 55), date: r.date, replies: r.replies,
-      score: r.score, dissent: r.dissent, excerpt: r.excerpt ? clipEvidence(r.excerpt, terms, width) : undefined })), 0, 7040);
+    selected.map(r => {
+      const item = { id: r.id, title: r.title.slice(0, 55), date: r.date, replies: r.replies, score: r.score, dissent: r.dissent };
+      if (r.followers) item.followers = r.followers;
+      if (r.views) item.views = r.views;
+      if (r.followRate) item.followRate = r.followRate;
+      if (r.tags?.length) item.tags = r.tags;
+      if (r.excerpt) item.excerpt = clipEvidence(r.excerpt, terms, width);
+      return item;
+    }), 0, 7040);
   if (result.next !== null) {
     const remaining = selected.slice(result.next).map(r => r.id);
     result.remainingIds = remaining;
@@ -262,19 +285,33 @@ export function discussion(doc, path, terms, offset) {
   if (!post) throw Error('Open a question first');
   const unique = new Set();
   const groups = new Map();
-  const counts = { answer: 0, comment: 0 };
-  const add = (element, kind, parent, id) => {
+  const counts = { answer: 0, comment: 0, followUp: 0 };
+  const answerDates = new Map();
+  const vendorRe = /检测|认证|实验室|服务商|会计|税务|律所|知识产权|代理|咨询|欧税通|跨信通|加v|微信|vx:|\b1[3-9]\d{9}\b/i;
+  const parseDay = s => { const m = /\d{4}-\d{2}-\d{2}/.exec(s || ''); return m ? Date.parse(m[0] + 'T00:00:00Z') : NaN; };
+  const add = (element, kind, parent, id, host) => {
     if (!element) return;
+    const owner = host || element.closest?.('li,div.aw-item');
+    const author = (owner?.querySelector?.('.aw-user-name')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+    const sig = (owner?.querySelector?.('.aw-signature,.aw-user-intro')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const copy = element.cloneNode(true);
     copy.querySelectorAll('script,style,form,button,.aw-comment-box,.aw-user-name,.aw-signature,.aw-comment-actions').forEach(n => n.remove());
     const text = copy.textContent.replace(/\s+/g, ' ').trim();
     if (!text) return;
-    const time = (element.closest('li,div.aw-item')?.querySelector('time,.aw-text-color-999')?.textContent || '').trim().slice(0, 32);
+    const time = (owner?.querySelector?.('time,.aw-text-color-999')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 32);
     const key = JSON.stringify([kind, parent, id || [time, text]]);
     if (unique.has(key)) return;
     unique.add(key);
     counts[kind]++;
+    const dayMs = parseDay(time);
+    if (kind === 'answer' && id && Number.isFinite(dayMs)) answerDates.set(id, dayMs);
+    const parentMs = kind === 'comment' ? answerDates.get(parent) : NaN;
+    const followUp = kind === 'comment' && Number.isFinite(dayMs) && Number.isFinite(parentMs) && dayMs - parentMs >= 30 * 86400000;
+    if (followUp) counts.followUp++;
     const ref = { kind, parent: parent.slice(0, 72), id: id?.slice(0, 72), time };
+    if (author) ref.author = author;
+    if (vendorRe.test(author + ' ' + sig)) ref.maybeVendor = true;
+    if (followUp) ref.followUp = true;
     const group = groups.get(text);
     if (group) { group.copies++; if (group.refs.length < 4) group.refs.push(ref); return; }
     const score = evaluatePost({ opBody: text }, terms, 0).score;
@@ -283,7 +320,7 @@ export function discussion(doc, path, terms, offset) {
   let unexpandedComments = 0;
   for (const row of doc.querySelectorAll('div.aw-item[id^="answer_list_"]')) {
     const id = row.id.replace('answer_list_', '');
-    add(row.querySelector('.markitup-box'), 'answer', post, id);
+    add(row.querySelector('.markitup-box'), 'answer', post, id, row);
     const btn = row.querySelector('.aw-add-comment');
     const txt = btn?.textContent || '';
     if (btn && (/评论/.test(txt) || btn.classList?.contains?.('aw-add-comment'))) {
@@ -295,12 +332,13 @@ export function discussion(doc, path, terms, offset) {
   }
   for (const li of doc.querySelectorAll('.aw-comment-list li')) {
     const parent = li.closest('[id^="answer_list_"]')?.id.replace('answer_list_', '') || 'question:' + post;
-    add(li.querySelector('.aw-comment-txt,.aw-comment-content') || li, 'comment', parent, li.id || li.getAttribute('data-id'));
+    add(li.querySelector('.aw-comment-txt,.aw-comment-content') || li, 'comment', parent, li.id || li.getAttribute('data-id'), li);
   }
   const items = [...groups.values()].sort((a, b) => b.score - a.score);
   const comment = items.findIndex(r => r.refs.some(ref => ref.kind === 'comment'));
   if (comment > 1) items.splice(1, 0, ...items.splice(comment, 1));
-  const meta = { post, ...counts, scope: 'loaded DOM only' };
+  const meta = { post, answer: counts.answer, comment: counts.comment, scope: 'loaded DOM only' };
+  if (counts.followUp > 0) meta.followUp = counts.followUp;
   if (unexpandedComments > 0) meta.unexpandedComments = unexpandedComments;
   return boundedReport(meta, items, offset);
 }

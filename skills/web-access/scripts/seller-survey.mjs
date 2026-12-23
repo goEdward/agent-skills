@@ -52,9 +52,13 @@ export function plan(opts) {
     indexBudgetMs, totalBudgetMs };
 }
 
+export function expandCommentsExpression() {
+  return `()=>{if(!/^https:\\/\\/(www\\.)?wearesellers\\.com$/.test(location.origin))throw Error('Wrong origin');let c=0;for(const r of document.querySelectorAll('div.aw-item[id^="answer_list_"]')){const b=r.querySelector('.aw-add-comment');const n=+((/(\\d+)/.exec(b?.textContent||'')||[])[1]||0);const l=(r.querySelectorAll?.('.aw-comment-list li')||[]).length;if(b&&n>l){b.click();c++}}return{clicked:c}}`;
+}
+
 export function slimCommentsExpression(maxChars = 420) {
   const c = Number.isInteger(maxChars) && maxChars >= 80 && maxChars <= 2000 ? maxChars : 420;
-  return `async()=>{if(!/^https:\\/\\/(www\\.)?wearesellers\\.com$/.test(location.origin))throw Error('Wrong origin');const p=(/^\\/question\\/(\\d+)/.exec(location.pathname)||[])[1];if(!p)throw Error('Open a question first');const t=e=>{if(!e)return'';const x=e.cloneNode(true);x.querySelectorAll('script,style,form,button,.aw-comment-box,.aw-user-name,.aw-signature,.aw-comment-actions').forEach(n=>n.remove());return(x.textContent||'').replace(/\\s+/g,' ').trim().slice(0,${c})},s=new Set(),a=[];let u=0;for(const r of document.querySelectorAll('div.aw-item[id^="answer_list_"]')){const i=r.id.slice(12),b=t(r.querySelector('.markitup-box')),m=(r.querySelector('time,.aw-text-color-999')?.textContent||'').trim().slice(0,32),n=+((/(\\d+)/.exec(r.querySelector('.aw-add-comment')?.textContent||'')||[])[1]||0),cs=[];const ls=r.querySelectorAll('.aw-comment-list li');if(n>ls.length)u+=n-ls.length;for(const l of ls){const ct=t(l.querySelector('.aw-comment-txt,.aw-comment-content')||l),id=l.id||l.getAttribute('data-id')||'',k=i+'|'+(id||ct.slice(0,80));if(ct&&!s.has(k)){s.add(k);cs.push({id,text:ct})}}if(b&&!s.has('a|'+i)){s.add('a|'+i);a.push({id:i,time:m,text:b,comments:cs})}}return{post:p,op:t(document.querySelector('.content.markitup-box')),answer:a.length,comment:a.reduce((x,y)=>x+y.comments.length,0),unexpandedComments:u,scope:'loaded DOM only',answers:a}}`;
+  return `async()=>{if(!/^https:\\/\\/(www\\.)?wearesellers\\.com$/.test(location.origin))throw Error('Wrong origin');const p=(/^\\/question\\/(\\d+)/.exec(location.pathname)||[])[1];if(!p)throw Error('Open a question first');const vr=/检测|认证|服务商|会计|税务|律所|代理|咨询|欧税通|跨信通|加v|微信|\\b1[3-9]\\d{9}\\b/i,pd=s=>{const m=/\\d{4}-\\d{2}-\\d{2}/.exec(s||'');return m?Date.parse(m[0]):NaN},g=(e,s)=>(e?.querySelector?.(s)?.textContent||'').replace(/\\s+/g,' ').trim(),tm='time,.aw-text-color-999',sg='.aw-signature,.aw-user-intro',un='.aw-user-name',t=e=>{if(!e)return'';const x=e.cloneNode(true);x.querySelectorAll('script,style,form,button,.aw-comment-box,'+un+',.aw-signature,.aw-comment-actions').forEach(n=>n.remove());return(x.textContent||'').replace(/\\s+/g,' ').trim().slice(0,${c})},s=new Set(),a=[];let u=0;for(const r of document.querySelectorAll('div.aw-item[id^="answer_list_"]')){const i=r.id.slice(12),b=t(r.querySelector('.markitup-box')),m=g(r,tm).slice(0,32),ad=pd(m),au=g(r,un).slice(0,24),n=+((/(\\d+)/.exec(g(r,'.aw-add-comment'))||[])[1]||0),cs=[],ls=r.querySelectorAll('.aw-comment-list li');if(n>ls.length)u+=n-ls.length;for(const l of ls){const ct=t(l.querySelector('.aw-comment-txt,.aw-comment-content')||l),id=l.id||l.getAttribute?.('data-id')||'',cm=g(l,tm).slice(0,32),ca=g(l,un).slice(0,24),cd=pd(cm),k=i+'|'+(id||ct.slice(0,80));if(ct&&!s.has(k)){s.add(k);const o={id,text:ct};if(cm)o.time=cm;if(vr.test(ca+' '+g(l,sg)))o.v=1;if(cd-ad>=2592e6)o.f=1;cs.push(o)}}if(b&&!s.has('a|'+i)){s.add('a|'+i);const ao={id:i,time:m,text:b,comments:cs};if(au)ao.author=au;if(vr.test(au+' '+g(r,sg)))ao.v=1;a.push(ao)}}return{post:p,op:t(document.querySelector('.content.markitup-box')),answer:a.length,comment:a.reduce((x,y)=>x+y.comments.length,0),unexpandedComments:u,scope:'loaded DOM only',answers:a}}`;
 }
 
 export function browserExpression(options, parsers, comments = false) {
@@ -68,6 +72,11 @@ export function browserExpression(options, parsers, comments = false) {
 }
 
 export async function runSurvey(command, opts, parsers) {
+  if (command === 'expand-js') {
+    const fn = expandCommentsExpression();
+    if (opts.cdp) return '(' + fn + ')()';
+    return 'eval "' + fn.replaceAll('"', '\\"') + '"';
+  }
   if (command === 'comments-js' && opts.slim) {
     const fn = slimCommentsExpression(opts['max-chars'] ? Number(opts['max-chars']) : 420);
     if (opts.cdp) return '(' + fn + ')()';
