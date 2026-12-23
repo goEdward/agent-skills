@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fetchCleanPage, validateFetchUrl } from './fetch-clean.mjs';
+import { safeResolveUrl } from './lib/http-client.mjs';
 import { defaultCacheDir, prepareCache } from './lib/cache.mjs';
 import { classifyUrlForJina, redactUrl } from './url-safety.mjs';
 import { similar } from './lib/dedupe.mjs';
@@ -17,7 +18,7 @@ const REDIRECT_BROKERS = new Set([
   'lnkd.in',
 ]);
 
-export async function collectPages(urls, { concurrency = 4, dedupe = true, ...opts } = {}) {
+export async function collectPages(urls, { concurrency = 4, dedupe = true, resolveOnly = false, ...opts } = {}) {
   if (!Array.isArray(urls) || urls.length > 100 || !urls.every((u) => typeof u === 'string'))
     throw Error('Expected a JSON array of up to 100 public URLs');
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)
@@ -45,7 +46,7 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, ...op
       row.error = e.code || e.message;
     }
   }
-  const cachePrepared = opts.useCache === false ? false : prepareCache(opts.cacheDir ?? defaultCacheDir());
+  const cachePrepared = resolveOnly || opts.useCache === false ? false : prepareCache(opts.cacheDir ?? defaultCacheDir());
   const pending = groups.values();
   async function worker() {
     for (const group of pending) {
@@ -56,6 +57,17 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, ...op
           continue;
         }
         try {
+          if (resolveOnly) {
+            const resolved = await safeResolveUrl(url, { allowPrivate: false });
+            row.resolvedUrl = resolved.url;
+            row.status = resolved.status;
+            row.hops = resolved.hops;
+            if (!resolved.ok) {
+              row.error = `http_${resolved.status}`;
+              blocked = [401, 403, 429].includes(resolved.status);
+            }
+            continue;
+          }
           const { cacheFile, ...page } = await fetchCleanPage(url, {
             ...opts,
             cachePrepared,
@@ -146,12 +158,13 @@ async function main() {
       outline: { type: 'boolean' },
       tables: { type: 'boolean' },
       match: { type: 'string' },
+      'resolve-only': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   if (v.help)
     return console.log(
-      'node scripts/collect-pages.mjs [url1 url2 ...] [--input urls.json | --stdin] [--concurrency 4] [--format json|jsonl] [--dedupe|--no-dedupe] [--outline|--tables|--match REGEX] [--max-chars N] [--refresh|--no-cache]',
+      'node scripts/collect-pages.mjs [url1 url2 ...] [--input urls.json | --stdin] [--resolve-only] [--concurrency 4] [--format json|jsonl] [--dedupe|--no-dedupe] [--outline|--tables|--match REGEX] [--max-chars N] [--refresh|--no-cache]',
     );
   if (!['json', 'jsonl'].includes(v.format)) throw Error('Expected valid format (json|jsonl)');
   let urls;
@@ -167,6 +180,7 @@ async function main() {
   const result = await collectPages(urls, {
     concurrency: Number(v.concurrency),
     dedupe: !v['no-dedupe'],
+    resolveOnly: v['resolve-only'],
     useCache: !v['no-cache'],
     refresh: v.refresh,
     maxChars: Number(v['max-chars']),

@@ -93,6 +93,7 @@ export function boundedReport(stats, items, offset = 0, bytes = 7500) {
 export async function survey(options, get, parseIndex, parseBody) {
   const { queries, terms, pages, limit, depth, top, concurrency, delay, year } = options;
   const must = options.must || [];
+  const since = options.since || '';
   const indexBudgetMs = options.indexBudgetMs ?? 10000;
   const totalBudgetMs = options.totalBudgetMs ?? 21000;
   const coreTerms = [];
@@ -111,6 +112,7 @@ export async function survey(options, get, parseIndex, parseBody) {
   const seen = new Map();
   const skip = new Set(options.skip);
   const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, titleOnly: 0, stopped: null };
+  if (since) stats.skippedOld = 0;
   let lastStart = 0;
   const pace = async () => {
     if (!delay) return;
@@ -185,6 +187,7 @@ export async function survey(options, get, parseIndex, parseBody) {
       for (const row of list) {
         if (seen.size >= limit) break;
         if (skip.has(row.id) || options.exclude.some(term => row.title.toLowerCase().includes(term))) continue;
+        if (since && row.date && String(row.date).slice(0, since.length) < since) { stats.skippedOld++; continue; }
         if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year, must, coreTerms) });
       }
     }

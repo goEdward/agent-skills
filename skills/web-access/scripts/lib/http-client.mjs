@@ -85,6 +85,45 @@ export async function safeFetch(rawUrl, options = {}) {
   throw new Error(`Too many redirects (>${maxRedirects}) for ${redactUrl(rawUrl)}`);
 }
 
+export async function safeResolveUrl(rawUrl, options = {}) {
+  const { timeoutMs = 8000, allowPrivate = false, headers = {}, maxRedirects = MAX_REDIRECTS } = options;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw Error('Invalid request limits');
+  const signal = AbortSignal.timeout(timeoutMs);
+  let current = validateFetchUrl(rawUrl, { allowPrivate }).href;
+  let lastStatus = 0;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    let res = await fetch(current, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal,
+      headers: { 'User-Agent': USER_AGENT, ...headers },
+    });
+    if ([403, 405, 501].includes(res.status)) {
+      await res.body?.cancel();
+      res = await fetch(current, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+          ...headers,
+        },
+      });
+    }
+    lastStatus = res.status;
+    const loc = res.headers.get('location');
+    await res.body?.cancel();
+    if (res.status >= 300 && res.status < 400 && loc) {
+      const nextUrl = new URL(loc, current).href;
+      current = validateFetchUrl(nextUrl, { allowPrivate }).href;
+      continue;
+    }
+    return { ok: res.ok || (res.status >= 300 && res.status < 400), status: lastStatus, url: redactUrl(current), hops: hop };
+  }
+  throw new Error(`Too many redirects (>${maxRedirects}) for ${redactUrl(rawUrl)}`);
+}
+
 export function decodeBytes(bytes, type = 'text/html') {
   const charset = /charset\s*=\s*["']?([\w.-]+)/i;
   const label =

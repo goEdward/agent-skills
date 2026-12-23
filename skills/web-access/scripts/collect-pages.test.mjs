@@ -83,3 +83,35 @@ test('collectPages fans out redirect broker URLs concurrently instead of seriali
   assert.equal(max, 2);
   assert.equal(coverage.successful, 2);
 });
+
+test('collectPages resolveOnly unwraps redirects concurrently, falls back from HEAD 405, redacts tokens, and blocks unsafe targets', async (t) => {
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    seen.push({ url: String(url), method: init.method });
+    if (String(url).includes('aaa')) {
+      if (init.method === 'HEAD') return new Response('', { status: 405 });
+      return new Response('', { status: 302, headers: { Location: 'https://official.example.org/doc?token=secret999' } });
+    }
+    if (String(url).includes('bbb')) {
+      return new Response('', { status: 301, headers: { Location: 'https://www.xiaohongshu.com/explore/123' } });
+    }
+    return new Response('should not read body', { status: 200, headers: { 'Content-Type': 'text/html' } });
+  });
+  const { pages, coverage } = await collectPages(
+    [
+      'https://vertexaisearch.cloud.google.com/grounding-api-redirect/aaa',
+      'https://vertexaisearch.cloud.google.com/grounding-api-redirect/bbb',
+    ],
+    { concurrency: 2, resolveOnly: true },
+  );
+  assert.equal(pages[0].resolvedUrl, 'https://official.example.org/doc?token=%5BREDACTED%5D');
+  assert.equal(pages[0].hops, 1);
+  assert.equal(pages[0].status, 200);
+  assert.equal(pages[0].text, undefined);
+  assert.doesNotMatch(JSON.stringify(pages[0]), /secret999/);
+  assert.equal(pages[1].error, 'XHS_BLOCKED');
+  assert.equal(coverage.successful, 1);
+  assert.equal(coverage.failedOrSkipped, 1);
+  assert.ok(seen.some((x) => x.url.includes('aaa') && x.method === 'HEAD'));
+  assert.ok(seen.some((x) => x.url.includes('aaa') && x.method === 'GET'));
+});

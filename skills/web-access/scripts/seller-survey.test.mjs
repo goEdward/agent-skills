@@ -265,3 +265,44 @@ test('login walls stop dispatch, title-only candidates stay unread', async () =>
   assert.equal(titles.unreadBodies, 6);
   assert.ok(titles.items.length);
 });
+
+test('survey --since filters stale posts before fetching bodies and comments-js --slim stays under 1.8KB', async () => {
+  const opts = { ...plan({ queries: '包装法', since: '2024', pages: 1, concurrency: 1 }), delay: 0 };
+  const fetchedBodies = [];
+  const rows = [
+    { id: '1', title: '2019旧包装法', date: '2019-06-01', replies: 20, followers: 5 },
+    { id: '2', title: '2025新包装法', date: '2025-08-01', replies: 3, followers: 2 },
+  ];
+  const res = await survey(opts, async path => {
+    if (path.startsWith('/question/')) fetchedBodies.push(path);
+    return reply(path.startsWith('/question/') ? body : rows.map(r => `<div class="aw-item"><a href="/question/${r.id}">${r.title}</a> ${r.replies} 个回复 • ${r.followers} 人关注 • 50 次浏览 • 发布于 ${r.date}</div>`).join(''));
+  }, parseSearchResultHtml, parseQuestionStaticHtml);
+  assert.equal(res.skippedOld, 1);
+  assert.deepEqual(fetchedBodies, ['/question/2']);
+  assert.deepEqual(res.items.map(x => x.id), ['2']);
+  assert.throws(() => plan({ queries: 'A', since: 'lastyear' }));
+
+  const slimLine = execFileSync(process.execPath, [scan, 'comments-js', '--slim'], { encoding: 'utf8' }).trim();
+  assert.doesNotMatch(slimLine, /[\n\r]/);
+  assert.ok(Buffer.byteLength(slimLine, 'utf8') < 1500, `expected slim < 1500B, got ${Buffer.byteLength(slimLine, 'utf8')}`);
+  const code = '(' + slimLine.slice(6, -1).replace(/\\([^])/g, (m, c) => c === '"' ? c : m) + ')()';
+  const mkEl = (text, id = '') => ({ id, getAttribute: () => '', textContent: text, closest: () => null, querySelector: () => null, querySelectorAll: () => [],
+    cloneNode: () => ({ querySelectorAll: () => [], textContent: text }) });
+  const c1 = mkEl('楼中楼跟进结果', 'c1');
+  const ans = {
+    id: 'answer_list_77',
+    querySelector: sel => sel === '.markitup-box' ? mkEl('实测有效') : sel === '.aw-add-comment' ? { textContent: '3 条评论' } : sel.includes('time') ? { textContent: '2026-08-01' } : null,
+    querySelectorAll: sel => sel === '.aw-comment-list li' ? [c1] : [],
+  };
+  const doc = {
+    querySelector: sel => sel === '.content.markitup-box' ? mkEl('主帖提问') : null,
+    querySelectorAll: sel => sel === 'div.aw-item[id^="answer_list_"]' ? [ans] : [],
+  };
+  const out = await vm.runInNewContext(code, { document: doc, location: { origin, pathname: '/question/55' } });
+  assert.equal(out.post, '55');
+  assert.equal(out.op, '主帖提问');
+  assert.equal(out.answer, 1);
+  assert.equal(out.comment, 1);
+  assert.equal(out.unexpandedComments, 2);
+  assert.equal(out.answers[0].comments[0].text, '楼中楼跟进结果');
+});
