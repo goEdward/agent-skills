@@ -762,6 +762,108 @@ class TestIpCheck(unittest.TestCase):
         )
         self.assertIn("极高风险", still_high["level"])
 
+    def test_build_uspto_tm_query_goods_filter(self):
+        q1 = ip_check.build_uspto_tm_query(term="XOXO", live_only=True, goods="balloon")
+        self.assertEqual(q1, 'CM:"XOXO" AND GS:balloon* AND LD:true')
+        q2 = ip_check.build_uspto_tm_query(term="XOXO", live_only=False, goods="party decoration")
+        self.assertEqual(q2, 'CM:"XOXO" AND GS:"party decoration"')
+
+    def test_search_uspto_trademarks_refetch_exact_multiclass_and_exact_only(self):
+        import json
+
+        calls = []
+
+        def fake_http(url, method="GET", headers=None, body=None, timeout=20):
+            payload = json.loads(body.decode("utf-8"))
+            size = payload["size"]
+            calls.append(size)
+            # First call returns 2 compound hits with total=60; refetch returns exact multi-class hit
+            if size == 50:
+                hits = [
+                    {
+                        "id": "10000001",
+                        "source": {
+                            "wordmark": "MY XOXO",
+                            "alive": True,
+                            "statusDescription": "REGISTERED",
+                            "ownerName": ["Comp A"],
+                            "internationalClass": ["IC 028"],
+                            "goodsAndServices": ["IC 028: Plush toys."],
+                        },
+                    }
+                ]
+            else:
+                hits = [
+                    {
+                        "id": "10000001",
+                        "source": {
+                            "wordmark": "MY XOXO",
+                            "alive": True,
+                            "statusDescription": "REGISTERED",
+                            "ownerName": ["Comp A"],
+                            "internationalClass": ["IC 028"],
+                            "goodsAndServices": ["IC 028: Plush toys."],
+                        },
+                    },
+                    {
+                        "id": "78947585",
+                        "source": {
+                            "wordmark": "XOXO",
+                            "alive": True,
+                            "statusDescription": "REGISTERED AND RENEWED",
+                            "ownerName": ["Global Brand Holdings, LLC"],
+                            "internationalClass": ["IC 025", "IC 026"],
+                            "filedDate": "2006-08-08T00:00:00Z",
+                            "registrationDate": "2008-06-24T00:00:00Z",
+                            "goodsAndServices": [
+                                "IC 025: dresses, headbands.",
+                                "IC 026: hair accessories and hair ornaments.",
+                            ],
+                        },
+                    },
+                    {
+                        "id": "99274377",
+                        "source": {
+                            "wordmark": "XOXO",
+                            "alive": True,
+                            "statusDescription": "NOTICE OF ALLOWANCE - ISSUED",
+                            "ownerName": ["Global Brand Holdings, LLC"],
+                            "internationalClass": ["IC 018"],
+                            "filedDate": "2025-07-09T00:00:00Z",
+                            "goodsAndServices": ["IC 018: Pet clothing; Pet leashes."],
+                        },
+                    },
+                ]
+            return 200, json.dumps({"hits": {"totalValue": 60, "hits": hits}}), None
+
+        with patch.object(ip_check, "http_request", side_effect=fake_http):
+            res = ip_check.search_uspto_trademarks(
+                term="XOXO",
+                nice_class="26",
+                exact_only=True,
+                limit=1,
+                service_root="https://tmsearch.uspto.gov/prod/",
+            )
+
+        self.assertEqual(calls, [50, 60])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["total"], 60)
+        self.assertEqual(res["exact_match_count"], 2)
+        self.assertTrue(res["exact_match_count_is_sample"])
+        self.assertEqual(len(res["items"]), 1)
+        self.assertEqual(res["items"][0]["serial_number"], "78947585")
+        self.assertIn("IC 026", res["items"][0]["goods_services"])
+        self.assertEqual(len(res["items"][0]["goods_services_all"]), 2)
+        self.assertEqual(len(res["exact_items"]), 2)
+
+        res["term"] = "XOXO"
+        md = "\n".join(ip_check.format_trademarks_markdown([res], detail_items=True))
+        self.assertIn("全部精确词标明细（展示 2 / 2 条", md)
+        self.assertIn("仅抽样前 3 条", md)
+        self.assertIn("IC 026: hair accessories and hair ornaments.", md)
+        self.assertIn("⚠️ 已核准待下证 (NOA)", md)
+        self.assertIn("申 2006-08-08 / 注 2008-06-24", md)
+
 
 if __name__ == "__main__":
     unittest.main()

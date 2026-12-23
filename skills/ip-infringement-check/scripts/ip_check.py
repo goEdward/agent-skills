@@ -251,6 +251,7 @@ def build_uspto_tm_query(
     live_only: bool = True,
     exact: bool = True,
     nice_class: Optional[str] = None,
+    goods: Optional[str] = None,
 ) -> str:
     parts: List[str] = []
     if term:
@@ -276,9 +277,52 @@ def build_uspto_tm_query(
     ic_norm = normalize_nice_class(nice_class)
     if ic_norm:
         parts.append(f"IC:{ic_norm}")
+    goods_clean = re.sub(r"\s+", " ", (goods or "").strip())
+    if goods_clean:
+        escaped_goods = goods_clean.replace('"', '\\"')
+        if " " in goods_clean:
+            parts.append(f'GS:"{escaped_goods}"')
+        else:
+            g_tok = goods_clean.rstrip("*")
+            parts.append(f"GS:{g_tok}*")
     if live_only:
         parts.append("LD:true")
     return " AND ".join(parts) if parts else "LD:true"
+
+
+def _pick_goods_services_summary(
+    gs_list: List[str], ic_norm: Optional[str] = None, max_len: int = 600
+) -> str:
+    """Return full matching-class goods/services text instead of blindly slicing gs[0][:220]."""
+    if not gs_list:
+        return ""
+    if ic_norm:
+        pat = re.compile(rf"\bIC\s*0*{re.escape(ic_norm.lstrip('0') or '0')}\b", re.IGNORECASE)
+        matched = [g for g in gs_list if pat.search(g)]
+        if matched:
+            return " | ".join(matched)[:max_len]
+    return " | ".join(gs_list)[:max_len]
+
+
+def _format_tm_status_short(status: str, alive: Optional[bool] = None) -> str:
+    """Compact human-readable status label highlighting pending NOA / dead records."""
+    raw = (status or "").strip()
+    up = raw.upper()
+    if alive is False or any(k in up for k in ("ABANDONED", "CANCELLED", "EXPIRED", "DEAD")):
+        return f"已失效 ({raw})" if raw else "已失效"
+    if "NOTICE OF ALLOWANCE" in up:
+        return "⚠️ 已核准待下证 (NOA)"
+    if "REGISTERED AND RENEWED" in up:
+        return "已注册并续展"
+    if "SECTION 8" in up and "15" in up:
+        return "已注册 (Sec 8&15)"
+    if up == "REGISTERED":
+        return "已注册"
+    if "NEW APPLICATION" in up:
+        return "新申请未分配审查员"
+    if "SUSPEND" in up:
+        return "审查中止/暂缓"
+    return raw or ("LIVE" if alive else "状态待核实")
 
 
 def search_uspto_trademarks(
@@ -287,6 +331,8 @@ def search_uspto_trademarks(
     live_only: bool = True,
     exact: bool = True,
     nice_class: Optional[str] = None,
+    goods: Optional[str] = None,
+    exact_only: bool = False,
     include_dead_fallback: bool = False,
     limit: int = 10,
     service_root: Optional[str] = None,
@@ -295,9 +341,18 @@ def search_uspto_trademarks(
     endpoint = root.rstrip("/") + "/tmsearch"
     ic_norm = normalize_nice_class(nice_class)
     qs = build_uspto_tm_query(
-        term=term, owner=owner, live_only=live_only, exact=exact, nice_class=ic_norm
+        term=term,
+        owner=owner,
+        live_only=live_only,
+        exact=exact,
+        nice_class=ic_norm,
+        goods=goods,
     )
-    fetch_size = max(1, min(max(limit, 8 if term else limit), 50))
+    # Fetch enough candidates so standalone exact wordmarks are not buried behind compound marks.
+    if term and (exact or exact_only):
+        fetch_size = max(1, min(max(limit, 50), 100))
+    else:
+        fetch_size = max(1, min(max(limit, 8 if term else limit), 50))
     payload = {
         "query": {"bool": {"must": [{"query_string": {"query": qs}}]}},
         "size": fetch_size,
@@ -317,6 +372,8 @@ def search_uspto_trademarks(
             "error": err or f"HTTP {status}",
             "total": 0,
             "exact_match_count": 0,
+            "exact_match_count_is_sample": False,
+            "fetched_count": 0,
             "items": [],
             "dead_items": [],
         }
@@ -330,6 +387,8 @@ def search_uspto_trademarks(
             "error": f"Invalid JSON: {exc}",
             "total": 0,
             "exact_match_count": 0,
+            "exact_match_count_is_sample": False,
+            "fetched_count": 0,
             "items": [],
             "dead_items": [],
         }
@@ -337,8 +396,29 @@ def search_uspto_trademarks(
     term_key = normalize_mark_key(term)
     hits_block = data.get("hits") or {}
     total = int(hits_block.get("totalValue") or 0)
+    raw_hits = hits_block.get("hits") or []
+    # If total exceeds initial fetch and can fit within 100, do one wider refetch to avoid dropping exact marks.
+    if term and (exact or exact_only) and total > len(raw_hits) and fetch_size < 100:
+        refetch_size = min(total, 100)
+        payload["size"] = refetch_size
+        st2, raw2, err2 = http_request(
+            endpoint,
+            method="POST",
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            body=json.dumps(payload).encode("utf-8"),
+        )
+        if not err2 and st2 == 200:
+            try:
+                data2 = json.loads(raw2)
+                hb2 = data2.get("hits") or {}
+                if hb2.get("hits"):
+                    raw_hits = hb2.get("hits") or raw_hits
+                    total = int(hb2.get("totalValue") or total)
+            except json.JSONDecodeError:
+                pass
+
     parsed_items: List[Dict[str, Any]] = []
-    for h in hits_block.get("hits") or []:
+    for h in raw_hits:
         src = h.get("source") or {}
         serial = str(h.get("id") or src.get("serialNumber") or "")
         reg_num = str(src.get("registrationNumber") or "")
@@ -352,10 +432,11 @@ def search_uspto_trademarks(
         ic_raw = src.get("internationalClass") or []
         if isinstance(ic_raw, str):
             ic_raw = [ic_raw]
-        classes = [str(c) for c in ic_raw[:6]]
+        classes = [str(c) for c in ic_raw[:12]]
         gs = src.get("goodsAndServices") or []
         if isinstance(gs, str):
             gs = [gs]
+        gs_all = [str(g) for g in gs if str(g).strip()]
         wordmark = src.get("wordmark") or src.get("markIdentification") or ""
         is_exact_wm = bool(term_key and normalize_mark_key(wordmark) == term_key)
         is_ic_match = bool(
@@ -374,14 +455,15 @@ def search_uspto_trademarks(
                 "classes": classes,
                 "filed_date": str(src.get("filedDate") or "")[:10],
                 "registration_date": str(src.get("registrationDate") or "")[:10],
-                "goods_services": (gs[0][:220] if gs else ""),
+                "goods_services": _pick_goods_services_summary(gs_all, ic_norm=ic_norm, max_len=600),
+                "goods_services_all": gs_all,
                 "tsdr_url": f"https://tsdr.uspto.gov/#caseNumber={serial}&caseSearchType=US_APPLICATION&caseType=DEFAULT&searchType=statusSearch"
                 if serial
                 else "",
             }
         )
 
-    # Prioritize exact standalone wordmarks and matching Nice class
+    # Prioritize exact standalone wordmarks, matching Nice class, and alive records
     parsed_items.sort(
         key=lambda it: (
             not it.get("exact_wordmark", False),
@@ -389,8 +471,11 @@ def search_uspto_trademarks(
             not it.get("alive", False),
         )
     )
-    exact_match_count = sum(1 for it in parsed_items if it.get("exact_wordmark"))
-    items = parsed_items[:limit]
+    exact_items_all = [it for it in parsed_items if it.get("exact_wordmark")]
+    exact_match_count = len(exact_items_all)
+    is_sample = bool(total > len(raw_hits))
+    filtered_items = exact_items_all if exact_only else parsed_items
+    items = filtered_items[:limit]
 
     dead_items: List[Dict[str, Any]] = []
     if include_dead_fallback and live_only and total == 0 and (term or owner):
@@ -400,8 +485,10 @@ def search_uspto_trademarks(
             live_only=False,
             exact=exact,
             nice_class=None,
+            goods=goods,
+            exact_only=exact_only,
             include_dead_fallback=False,
-            limit=2,
+            limit=3,
             service_root=root,
         )
         if dead_res.get("ok") and dead_res.get("items"):
@@ -414,7 +501,10 @@ def search_uspto_trademarks(
         "error": None,
         "total": total,
         "exact_match_count": exact_match_count,
+        "exact_match_count_is_sample": is_sample,
+        "fetched_count": len(raw_hits),
         "items": items,
+        "exact_items": exact_items_all if (term and exact and len(exact_items_all) > len(items)) else [],
         "dead_items": dead_items,
     }
 
@@ -1857,6 +1947,7 @@ def format_trademarks_markdown(
     owner_tms: Optional[Dict[str, Any]] = None,
     nice_class: Optional[str] = None,
     heading: str = "4. 美国商标实时核查（USPTO Trademark Search · 仅有效 Live）",
+    detail_items: bool = False,
 ) -> List[str]:
     lines: List[str] = []
     if not tm_list and not owner_tms:
@@ -1868,7 +1959,13 @@ def format_trademarks_markdown(
         heading_line = heading + ic_note
     lines.append(f"### {heading_line}")
     if tm_list:
-        lines.append("| 检索词 | Live 命中数（精确词标） | 代表性有效商标 / 尼斯分类 / 持有人 |")
+        any_dead_scope = any(
+            (not it.get("alive", True))
+            for tm in tm_list
+            for it in (tm.get("items") or [])
+        )
+        count_col = "命中数（精确词标）" if any_dead_scope else "Live 命中数（精确词标）"
+        lines.append(f"| 检索词 | {count_col} | 代表性商标 / 尼斯分类 / 持有人 |" if any_dead_scope else f"| 检索词 | {count_col} | 代表性有效商标 / 尼斯分类 / 持有人 |")
         lines.append("| :--- | :---: | :--- |")
         for tm in tm_list:
             term = tm.get("term", "")
@@ -1877,6 +1974,7 @@ def format_trademarks_markdown(
                 continue
             total = tm.get("total", 0)
             exact_cnt = tm.get("exact_match_count", 0)
+            is_sample = bool(tm.get("exact_match_count_is_sample"))
             items = tm.get("items") or []
             dead_items = tm.get("dead_items") or []
             if not items:
@@ -1898,10 +1996,73 @@ def format_trademarks_markdown(
                 status = top.get("status") or "状态待核实"
                 sn = top.get("serial_number", "")
                 tsdr = f"[TSDR]({top['tsdr_url']})" if top.get("tsdr_url") else ""
-                exact_label = f"**{total}**（精确 {exact_cnt}）" if exact_cnt else f"{total}（多为复合词）"
+                sample_suffix = "，抽样内" if is_sample else ""
+                exact_label = (
+                    f"**{total}**（精确 {exact_cnt}{sample_suffix}）"
+                    if exact_cnt
+                    else f"{total}（多为复合词{sample_suffix}）"
+                )
                 lines.append(
                     f"| `{term}` | {exact_label} | `{top.get('wordmark') or term}`（Class {cls} · {own} · {status} · SN {sn} {tsdr}） |"
                 )
+        if detail_items:
+            for tm in tm_list:
+                if not tm.get("ok"):
+                    continue
+                exact_pool = tm.get("exact_items") or []
+                items = exact_pool if exact_pool else (tm.get("items") or [])
+                if not items:
+                    continue
+                display_rows = items[:30]
+                label = "全部精确词标明细" if any(it.get("exact_wordmark") for it in display_rows) and exact_pool else "匹配记录明细"
+                sample_note = ""
+                if tm.get("exact_match_count_is_sample"):
+                    sample_note = f" · 仅抽样前 {tm.get('fetched_count', len(items))} 条"
+                lines.append("")
+                lines.append(f"**{label}（展示 {len(display_rows)} / {len(items)} 条{sample_note}）**")
+                lines.append("")
+                lines.append("| 词标 | 尼斯分类 | 状态 / 关键日期 | 持有人 | 商品/服务范围 | 记录 |")
+                lines.append("| :--- | :--- | :--- | :--- | :--- | :---: |")
+                for it in display_rows:
+                    wm = (it.get("wordmark") or "-").replace("|", "/")
+                    cls = ", ".join(it.get("classes") or []) or "-"
+                    st_lbl = _format_tm_status_short(it.get("status") or "", it.get("alive"))
+                    dt_parts = []
+                    if it.get("filed_date"):
+                        dt_parts.append(f"申 {it['filed_date']}")
+                    if it.get("registration_date"):
+                        dt_parts.append(f"注 {it['registration_date']}")
+                    st_cell = st_lbl + (f"<br>{' / '.join(dt_parts)}" if dt_parts else "")
+                    own = (", ".join(it.get("owners") or []) or "待核实").replace("|", "/")
+                    gs_all = it.get("goods_services_all") or []
+                    if gs_all:
+                        if nice_class:
+                            ic_pat = re.compile(
+                                rf"\bIC\s*0*{re.escape(nice_class.lstrip('0') or '0')}\b",
+                                re.IGNORECASE,
+                            )
+                            ordered_gs = sorted(gs_all, key=lambda g: (0 if ic_pat.search(g) else 1))
+                        else:
+                            ordered_gs = list(gs_all)
+                        per_entry = 110 if len(ordered_gs) > 1 else 180
+                        gs_parts = []
+                        for g in ordered_gs[:3]:
+                            gc = re.sub(r"\s+", " ", g).replace("|", "/").strip()
+                            if len(gc) > per_entry:
+                                gc = gc[: per_entry - 3] + "..."
+                            gs_parts.append(gc)
+                        if len(ordered_gs) > 3:
+                            gs_parts.append(f"（另 {len(ordered_gs) - 3} 类）")
+                        gs_txt = " / ".join(gs_parts)
+                    else:
+                        gs_txt = re.sub(r"\s+", " ", it.get("goods_services") or "-").replace("|", "/")
+                        if len(gs_txt) > 180:
+                            gs_txt = gs_txt[:177] + "..."
+                    sn = it.get("serial_number", "")
+                    link = f"[SN {sn}]({it['tsdr_url']})" if it.get("tsdr_url") else f"SN {sn}"
+                    lines.append(f"| `{wm}` | {cls} | {st_cell} | {own} | {gs_txt} | {link} |")
+                if len(items) > len(display_rows):
+                    lines.append(f"- ℹ️ 另有 {len(items) - len(display_rows)} 条记录未展开，可加 `--ic` / `--goods` 缩小范围或改用 `--format json`。")
     if owner_tms and owner_tms.get("ok") and owner_tms.get("items"):
         lines.append("")
         lines.append(f"- **持有人/实体名下 Live 商标反查（命中 {owner_tms.get('total', 0)} 条）**：")
@@ -2447,6 +2608,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_tm.add_argument("--owner", default="", help="Owner/company name to reverse-lookup (auto-flips First Last <-> Last, First)")
     p_tm.add_argument("--listing", default="", help="Auto-extract and batch-check terms from Listing text")
     p_tm.add_argument("--ic", default="", help="Optional Nice classification (e.g., 21 or 021)")
+    p_tm.add_argument("--goods", default="", help="Optional goods/services keyword filter (USPTO GS field, e.g., balloon)")
+    p_tm.add_argument("--exact-only", action="store_true", help="Return only exact standalone wordmark matches")
     p_tm.add_argument("--include-dead", action="store_true", help="Include dead/abandoned marks")
     p_tm.add_argument("--fuzzy", action="store_true", help="Use non-exact query match")
     p_tm.add_argument("--limit", type=int, default=10)
@@ -2553,6 +2716,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 live_only=not args.include_dead,
                 exact=not args.fuzzy,
                 nice_class=args.ic or None,
+                goods=args.goods or None,
+                exact_only=args.exact_only,
                 include_dead_fallback=(not args.include_dead and bool(args.term)),
                 limit=args.limit,
                 service_root=tm_root,
@@ -2572,12 +2737,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 else:
                     row = dict(out)
                     row["term"] = args.term or args.owner
+                    status_scope = "含 Live 与 Dead" if args.include_dead else "仅有效 Live"
+                    goods_note = f" · 商品词 `{args.goods}`" if args.goods else ""
                     print(
                         "\n".join(
                             format_trademarks_markdown(
                                 [row],
                                 nice_class=normalize_nice_class(args.ic),
-                                heading=f"美国商标实时核查：`{args.term}`",
+                                heading=f"美国商标实时核查：`{args.term}`（{status_scope}{goods_note}）",
+                                detail_items=True,
                             )
                         )
                     )
