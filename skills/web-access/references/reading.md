@@ -11,6 +11,7 @@
 | 正文缺失 | 默认选唯一 main 或 article，否则取 body。用 `--whole` 查正文区外的注释，仍过滤导航和隐藏内容。无标题时直接匹配正文 |
 | 离线 HTML | `node scripts/fetch-clean.mjs file scripts/fixtures/reading.html --base https://example.org --tables`，base 只供解析链接，不联网、不写缓存 |
 | 多网页 | `node scripts/collect-pages.mjs https://a.example/ https://b.example/ --concurrency 4 --format jsonl --dedupe`（也支持 `--input urls.json` 或 `--stdin` 传 JSON 数组/逐行 URL，最多 100 个公开 URL）。默认同主机串行，遇拒绝或限流跳过该组余项 |
+| 只解包重定向链 | `node scripts/collect-pages.mjs "https://vertexaisearch.cloud.google.com/grounding-api-redirect/..." --resolve-only`（只读 `Location` 并发还原脱敏真实 URL，不下载正文、不写缓存；`HEAD` 遇 `403/405/501` 自动回退 `GET` 并立刻取消响应体） |
 | 跨源一键并抓 | `node scripts/research-batch.mjs --v2ex "词1" --hn "query" [--wearesellers "词"] --url "https://a.example/" --since YYYY-MM-DD --sort date --replies 10 --preview-chars 400 --mode spread --max-chars 8000`（也支持 `--stdin` JSON），多源真正并发、自动去重并按通道实际内容量弹性分配预算；`--wearesellers` 仅限允许公开直读的客户端（`browser_only` 端自动拒接） |
 | 新帖计数滞后/多词去重 | `node scripts/fetch-clean.mjs v2ex "词1" --q "词2" --since YYYY-MM-DD --limit 6 --min-replies 3 --replies 12 --preview-chars 400 --verify-counts --mode spread --concurrency 2 --max-chars 7500 --no-cache`，多关键词并发查、自动降权纯邀请码水帖并按主题 ID 交错去重；超预算时以单行索引保留剩余线索 |
 | V2EX 已知帖 | `node scripts/fetch-clean.mjs v2ex-topic 123 --replies 20 --preview-chars 500 --mode spread --json`，也接受完整主题链接（单帖内主帖与回复并发读取） |

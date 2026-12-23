@@ -34,16 +34,27 @@ export function plan(opts) {
   const skip = words(opts.skip);
   if (exclude.length > 20 || exclude.some(t => t.length > 80) || skip.some(id => !/^\d+$/.test(id)))
     throw Error('Invalid --exclude or --skip');
+  let since = '';
+  if (opts.since !== undefined) {
+    if (opts.since === true || !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(String(opts.since)))
+      throw Error('Invalid --since (expected YYYY, YYYY-MM, or YYYY-MM-DD)');
+    since = String(opts.since);
+  }
   const limit = integer('max-items', budget[0], 1, 5000);
   const totalBudgetMs = integer('budget-ms', budget[4], 5000, 120000);
   const indexBudgetMs = opts['budget-ms'] ? Math.floor(totalBudgetMs * 0.48) : budget[3];
-  return { queries, terms, must, exclude, skip, year: new Date().getFullYear(),
+  return { queries, terms, must, exclude, skip, since, year: new Date().getFullYear(),
     start: integer('start-page', 1, 1, 200),
     pages: integer('pages', Math.min(20, Math.ceil(limit / (queries.length * 10))), 1, 20),
     limit, depth: integer('max', budget[1], 1, 300),
     top: integer('top', budget[2], 1, 50), concurrency: integer('concurrency', 2, 1, 3),
     delay: integer('delay', 250, 200, 5000), offset: integer('offset', 0, 0, 10000),
     indexBudgetMs, totalBudgetMs };
+}
+
+export function slimCommentsExpression(maxChars = 420) {
+  const c = Number.isInteger(maxChars) && maxChars >= 80 && maxChars <= 2000 ? maxChars : 420;
+  return `async()=>{if(!/^https:\\/\\/(www\\.)?wearesellers\\.com$/.test(location.origin))throw Error('Wrong origin');const p=(/^\\/question\\/(\\d+)/.exec(location.pathname)||[])[1];if(!p)throw Error('Open a question first');const t=e=>{if(!e)return'';const x=e.cloneNode(true);x.querySelectorAll('script,style,form,button,.aw-comment-box,.aw-user-name,.aw-signature,.aw-comment-actions').forEach(n=>n.remove());return(x.textContent||'').replace(/\\s+/g,' ').trim().slice(0,${c})},s=new Set(),a=[];let u=0;for(const r of document.querySelectorAll('div.aw-item[id^="answer_list_"]')){const i=r.id.slice(12),b=t(r.querySelector('.markitup-box')),m=(r.querySelector('time,.aw-text-color-999')?.textContent||'').trim().slice(0,32),n=+((/(\\d+)/.exec(r.querySelector('.aw-add-comment')?.textContent||'')||[])[1]||0),cs=[];const ls=r.querySelectorAll('.aw-comment-list li');if(n>ls.length)u+=n-ls.length;for(const l of ls){const ct=t(l.querySelector('.aw-comment-txt,.aw-comment-content')||l),id=l.id||l.getAttribute('data-id')||'',k=i+'|'+(id||ct.slice(0,80));if(ct&&!s.has(k)){s.add(k);cs.push({id,text:ct})}}if(b&&!s.has('a|'+i)){s.add('a|'+i);a.push({id:i,time:m,text:b,comments:cs})}}return{post:p,op:t(document.querySelector('.content.markitup-box')),answer:a.length,comment:a.reduce((x,y)=>x+y.comments.length,0),unexpandedComments:u,scope:'loaded DOM only',answers:a}}`;
 }
 
 export function browserExpression(options, parsers, comments = false) {
@@ -57,6 +68,11 @@ export function browserExpression(options, parsers, comments = false) {
 }
 
 export async function runSurvey(command, opts, parsers) {
+  if (command === 'comments-js' && opts.slim) {
+    const fn = slimCommentsExpression(opts['max-chars'] ? Number(opts['max-chars']) : 420);
+    if (opts.cdp) return '(' + fn + ')()';
+    return 'eval "' + fn.replaceAll('"', '\\"') + '"';
+  }
   const options = plan(opts);
   if (command !== 'survey') {
     const fn = browserExpression(options, parsers, command === 'comments-js');
