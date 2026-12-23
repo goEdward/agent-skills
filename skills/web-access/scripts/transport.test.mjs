@@ -355,34 +355,54 @@ test('expired readCache and prepareCache never delete a concurrently published n
 
   const realReadFile = syncFs.readFileSync;
   let injectedRead = false;
+  let writeV2Ok = null;
+  let injectReadError = null;
   t.mock.method(syncFs, 'readFileSync', (target, enc) => {
     const raw = realReadFile(target, enc);
     if (!injectedRead && target === file) {
       injectedRead = true;
-      assert.equal(writeCache(file, { url, v: 2 }, 60000), true);
+      try {
+        writeV2Ok = writeCache(file, { url, v: 2 }, 60000);
+      } catch (err) {
+        injectReadError = err;
+      }
     }
     return raw;
   });
   assert.equal(readCache(file, 60000), null);
   t.mock.restoreAll();
+  assert.equal(injectedRead, true);
+  assert.ifError(injectReadError);
+  assert.equal(writeV2Ok, true);
   assert.equal(readCache(file, 60000)?.v, 2);
 
   // 2) Expired prepareCache interleaved with concurrent writeCache v3
+  // Inject after inspectCacheEntryForEviction closes its read fd (right before acquiring the key lock)
+  // so Windows does not self-block renameSync against the same thread's still-open handle.
   const expiredData2 = JSON.parse(await fs.readFile(file, 'utf8'));
   expiredData2.expiresAt = Date.now() - 1000;
   await fs.writeFile(file, JSON.stringify(expiredData2), 'utf8');
 
-  const realReadSync = syncFs.readSync;
+  const realMkdirSync = syncFs.mkdirSync;
+  const lockDir = file + '.lock';
   let injectedPrepare = false;
-  t.mock.method(syncFs, 'readSync', (...args) => {
-    const n = realReadSync(...args);
-    if (!injectedPrepare) {
+  let writeV3Ok = null;
+  let injectPrepareError = null;
+  t.mock.method(syncFs, 'mkdirSync', (target, opts) => {
+    if (!injectedPrepare && target === lockDir) {
       injectedPrepare = true;
-      assert.equal(writeCache(file, { url, v: 3 }, 60000), true);
+      try {
+        writeV3Ok = writeCache(file, { url, v: 3 }, 60000);
+      } catch (err) {
+        injectPrepareError = err;
+      }
     }
-    return n;
+    return realMkdirSync(target, opts);
   });
   assert.equal(prepareCache(dir), true);
   t.mock.restoreAll();
+  assert.equal(injectedPrepare, true);
+  assert.ifError(injectPrepareError);
+  assert.equal(writeV3Ok, true);
   assert.equal(readCache(file, 60000)?.v, 3);
 });
