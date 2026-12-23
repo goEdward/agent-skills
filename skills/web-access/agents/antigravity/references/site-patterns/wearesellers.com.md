@@ -2,7 +2,7 @@
 domain: wearesellers.com
 bundled: true
 aliases: [知无不言, WeAreSellers]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 知无不言站点经验
@@ -27,7 +27,7 @@ updated: 2026-12-22
 
 - 给定原帖直接读。一般问题优先用 `wearesellers-scan.mjs survey` 预筛公开索引与主帖（限定本地浏览器时改用 `survey-js`），按 ID 去重；默认先精读 3–5 篇，证据足够即停。观点冲突或证据有缺口时再补到 5–15 篇，用户指定数量时遵循其范围。普通问答不触发批量扫描全部正文。
 - 按任务选 `--mode`。下列是索引、正文、精选三个上限，不是最低篇数。简单问题 quick 150/12/4，卖家经验 normal 600/30/8，综合调研 deep 2500/80/15，明确大样本 large 4000/160/30。不要为凑数补搜。无需子 Agent。
-- `--queries` 用 2–5 个不同角度的词（中文复合词用**空格隔开**，避免“包装法不注销”这类连写词触发站内宽松拆词误命中），`--terms` 补充同义词用于评分，不增加请求。多条件复合主题（如“1 月 + 上架慢”“季节性 + 精铺广告”）务必加 `--must "维度A1|维度A2,维度B1|维度B2"`（逗号分隔必含维度、`|` 分隔同义词）防站内宽松分词跑偏；时效敏感的政策/实操问题加 `--since 2024`（支持 `YYYY` / `YYYY-MM` / `YYYY-MM-DD`）在拉正文前先过滤老帖；未显式传 `--must` 时，多查询共享的实体词也会自动加权防跑偏。`--exclude` 排除标题词，`--skip` 传已读 ID，均逗号分隔。首轮保留候选 ID 和已读证据，补读时只查缺口。需要更大范围时可用 `--start-page N` 从下一页继续。时间预算随模式自适应（quick 16s / normal 21s / deep 45s / large 60s，可用 `--budget-ms` 覆盖）；公开 `survey` 默认对静态主帖正文做 30 分钟本地缓存（可加 `--no-cache` 跳过），且保留无正文但高回复/高关注的“题浅答深”帖。遇限流、验证或登录墙不得继续翻页。
+- `--queries` 用 2–5 个不同角度的词（中文复合词用**空格隔开**，避免“包装法不注销”这类连写词触发站内宽松拆词误命中），`--terms` 补充同义词用于评分，不增加请求。多条件复合主题（如“1 月 + 上架慢”“季节性 + 精铺广告”）务必加 `--must "维度A1|维度A2,维度B1|维度B2"`（逗号分隔必含维度、`|` 分隔同义词）防站内宽松分词跑偏；枚举多个具体产品词摸底时优先加 `--exact-any`（要求标题命中至少一个完整查询词组），或先跑 `node scripts/wearesellers-scan.mjs probe --queries "词1,词2" --exact`（仅拉第 1 页标题并区分空结果/限流/登录墙）；时效敏感的政策/实操问题加 `--since 2024`（支持 `YYYY` / `YYYY-MM` / `YYYY-MM-DD`）在拉正文前先过滤老帖；未显式传 `--must` 时，多查询共享的实体词也会自动加权防跑偏。`--exclude` 排除标题词，`--skip` 传已读 ID，均逗号分隔。首轮保留候选 ID 和已读证据，补读时只查缺口。需要更大范围时可用 `--start-page N` 从下一页继续。时间预算随模式自适应（quick 16s / normal 21s / deep 45s / large 60s，可用 `--budget-ms` 覆盖）；公开 `survey` 默认对静态主帖正文做 30 分钟本地缓存（可加 `--no-cache` 跳过），且保留无正文但高回复/高关注的“题浅答深”帖。遇限流、验证或登录墙不得继续翻页。
 
 **Antigravity**：公开索引和主帖优先在技能根目录执行 `node scripts/wearesellers-scan.mjs survey --queries "办公软件,协同工具,团队沟通" --terms "飞书,钉钉" --mode normal`，接收精选 JSON，避免重复写临时脚本。需回答或楼中楼时转入指定的本地浏览器。下方旧版 search/enrich 分阶段流程只用于明确要求完整索引导出的任务，不与 survey 重复执行。
 
@@ -35,7 +35,7 @@ updated: 2026-12-22
 
 **证据和停止条件**：`indexed` 是过滤去重后候选数，`screened` 是取到主帖正文数，`mustMatched` 是通过全部 `--must` 维度的帖子数，`layer=index` 仅有索引。入选帖返回 `followers`、`views`、`followRate` 与轻量 `tags`（`高收藏`、`低回复遗珠`、`观点分歧`、`数据密集`、`近期新帖`、`一线实操`），便于判断哪些原帖值得精读与推荐给用户。按 `https://www.wearesellers.com/question/<id>` 回查入选帖；`score`、`dissent` 只是筛选线索。不得把精选数当作已精读或已读评论数。请求默认并发 2，最多 3。连续两轮无新 ID、预算耗尽或超时停止派发。遇 403、429、验证或登录墙立即停，说明覆盖缺口。
 
-在首篇原帖核验登录与可见回答（导航后可用 `wait .aw-question-detail` 或 `wait div.aw-item[id^="answer_list_"]`，若索引标示 `replies > 0` 但提取 `answer: 0`，先检查加载/折叠/登录墙；**切勿把 `tab close` 串在容易超时的 `wait` 后面**，失败后务必单独兜底关页）。存在未展开楼中楼时先执行 `node scripts/wearesellers-scan.mjs expand-js`（CDP 加 `--cdp`）自动点击非零楼中楼按钮并 `wait 1000`，再运行常规轻量提取 `node scripts/wearesellers-scan.mjs comments-js --slim`（返回体自动保留 `author`、服务商疑似标记 `v:1` 与晚于父回答 ≥30 天的后续标记 `f:1`；<1.9 KB 单行 JS，免 `--queries`），需要打分排序与跨 Batch 续读时再用 `comments-js --queries "办公软件,协同"`（对应输出 `maybeVendor: true` 与 `followUp: true`）。只提取当前已加载 DOM，按回答 ID、评论 ID 或时间与正文去重；若返回 `unexpandedComments > 0`，说明仍有折叠楼中楼未展开。相同文本合并，最多展示四个来源，`copies` 不代表独立卖家数。核对父回答归属、日期和反例。结果有 `next` 时可在同一未变页面用 `--offset N` 续读，页面变化后按 ID 去重，不能把重叠批次相加。摘要截断或重要观点须回原帖查证。只在任务内复用，登录正文不落盘。
+在首篇原帖核验登录与可见回答（导航后可用 `wait .aw-question-detail` 或 `wait div.aw-item[id^="answer_list_"]`，若索引标示 `replies > 0` 但提取 `answer: 0`，先检查加载/折叠/登录墙；**切勿把 `tab close` 串在容易超时的 `wait` 后面**，失败后务必单独兜底关页）。存在未展开楼中楼时先执行 `node scripts/wearesellers-scan.mjs expand-js`（CDP 加 `--cdp`）自动点击非零楼中楼按钮并 `wait 1000`，再运行常规轻量提取 `node scripts/wearesellers-scan.mjs comments-js --slim`（返回体自动保留 `opDate`、`replies`、`author`、回答/楼中楼时间、服务商疑似标记 `v:1` 与晚于父回答 ≥30 天的后续标记 `f:1`；默认已剥离楼中楼操作栏“回复 举报”；超 20 条回答的热帖加 `--limit 15 --offset 0` 避免输出落盘截断，免 `--queries`），需要打分排序与跨 Batch 续读时再用 `comments-js --queries "办公软件,协同"`（对应输出 `maybeVendor: true` 与 `followUp: true`）。只提取当前已加载 DOM，按回答 ID、评论 ID 或时间与正文去重；若返回 `unexpandedComments > 0`，说明仍有折叠楼中楼未展开。相同文本合并，最多展示四个来源，`copies` 不代表独立卖家数。核对父回答归属、日期和反例。结果有 `next` 时可在同一未变页面用 `--offset N` 续读，页面变化后按 ID 去重，不能把重叠批次相加。摘要截断或重要观点须回原帖查证。只在任务内复用，登录正文不落盘。
 
 回答时若精读到高质量原帖，按来源指南在「检索覆盖」上方单列 **`值得点开原帖深读`**（1～3 篇），写清具体理由（优先挑有 `f:1`/`followUp` 后续反转、多方实操交锋、数据/清单密集、`高收藏`/`低回复遗珠` 或已核实精华的帖子）。
 
@@ -69,12 +69,14 @@ updated: 2026-12-22
 
 ## 页面提取与来源审视
 
-4. 在登录页面中先读取完整 DOM snapshot。当前验证可用的结构提示如下（2026-12-08 复核），但只能作为可能变化的定位线索：
+4. 在登录页面中先读取完整 DOM snapshot。当前验证可用的结构提示如下（2026-12-23 复核），但只能作为可能变化的定位线索：
+   - 主帖日期：`.aw-question-detail .meta .text-color-999`
+   - 顶层回复总数标题：`.aw-mod.aw-question-comment .mod-head h2`（如 `41 个回复`）
    - 静态/登录主帖正文：`.content.markitup-box`（嵌套 `<div>` 需完整提取，避免提前截断）
-   - 顶层回答容器：`div.aw-item[id^="answer_list_"]`
+   - 顶层回答容器：`div.aw-item[id^="answer_list_"]`（回答时间在 `.mod-footer .meta .text-color-999.pull-right`，注意 `.mod-head .text-color-999` 是用户签名而非日期）
    - 顶层回答正文：回答容器内的 `.markitup-box`
    - 楼中楼容器：`.aw-comment-box .aw-comment-list`
-   - 单条楼中楼评论：`.aw-comment-list li`
+   - 单条楼中楼评论：`.aw-comment-list li`（首段 `p.clearfix` 含操作按钮与时间 `span`，正文在非 meta 的 `<p>` 中）
 5. 每篇精读帖子分别记录：页面标示回复数、实际顶层回答数、实际楼中楼评论数、帖子日期，以及与结论直接相关的原话。显示数量与提取数量不一致时保留差异，不强行补齐。
 6. 回答者简介出现“检测认证”、电话、微信、实验室、服务商或广告性签名时，标为潜在商业利益来源；仍可引用其事实陈述，但不能仅凭身份提高可信度。第一手卖家案例应尽量包含触发原因、提交材料、申诉次数和最终结果。
 7. 排序、展开或翻页优先点击页面实际生成的控件或使用其完整链接，不自行拼接参数。只读调研不得操作回复编辑器、关注、点赞、举报或发布按钮。

@@ -109,6 +109,8 @@ export function boundedReport(stats, items, offset = 0, bytes = 7500) {
 export async function survey(options, get, parseIndex, parseBody) {
   const { queries, terms, pages, limit, depth, top, concurrency, delay, year } = options;
   const must = options.must || [];
+  const exactAny = Boolean(options.exactAny);
+  const exactPhrases = exactAny ? queries.map(q => q.toLowerCase().replace(/\s+/g, '')).filter(Boolean) : [];
   const since = options.since || '';
   const indexBudgetMs = options.indexBudgetMs ?? 10000;
   const totalBudgetMs = options.totalBudgetMs ?? 21000;
@@ -129,6 +131,7 @@ export async function survey(options, get, parseIndex, parseBody) {
   const skip = new Set(options.skip);
   const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, titleOnly: 0, stopped: null };
   if (since) stats.skippedOld = 0;
+  if (exactAny) stats.skippedLoose = 0;
   let lastStart = 0;
   const pace = async () => {
     if (!delay) return;
@@ -203,6 +206,7 @@ export async function survey(options, get, parseIndex, parseBody) {
       for (const row of list) {
         if (seen.size >= limit) break;
         if (skip.has(row.id) || options.exclude.some(term => row.title.toLowerCase().includes(term))) continue;
+        if (exactAny && !exactPhrases.some(p => row.title.toLowerCase().replace(/\s+/g, '').includes(p))) { stats.skippedLoose++; continue; }
         if (since && row.date && String(row.date).slice(0, since.length) < since) { stats.skippedOld++; continue; }
         if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year, must, coreTerms) });
       }
@@ -288,17 +292,45 @@ export function discussion(doc, path, terms, offset) {
   const counts = { answer: 0, comment: 0, followUp: 0 };
   const answerDates = new Map();
   const vendorRe = /检测|认证|实验室|服务商|会计|税务|律所|知识产权|代理|咨询|欧税通|跨信通|加v|微信|vx:|\b1[3-9]\d{9}\b/i;
+  const dateRe = /\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?/;
   const parseDay = s => { const m = /\d{4}-\d{2}-\d{2}/.exec(s || ''); return m ? Date.parse(m[0] + 'T00:00:00Z') : NaN; };
+  const extractDate = (owner, sel) => {
+    const nodes = owner?.querySelectorAll ? [...owner.querySelectorAll(sel)] : [];
+    if (!nodes.length && owner?.querySelector) {
+      const one = owner.querySelector(sel) || owner.querySelector('time,.aw-text-color-999');
+      if (one) nodes.push(one);
+    }
+    for (const n of nodes) {
+      if (n.classList?.contains?.('pull-right') && /回复|举报/.test(n.textContent || '')) continue;
+      const m = dateRe.exec((n.textContent || '').replace(/\s+/g, ' ').trim());
+      if (m) return m[0].slice(0, 32);
+    }
+    return '';
+  };
+  const pickCommentBody = li => {
+    const direct = li.querySelector?.('.aw-comment-txt,.aw-comment-content');
+    if (direct) return direct;
+    const ps = li.querySelectorAll ? [...li.querySelectorAll('p')] : [];
+    for (let i = ps.length - 1; i >= 0; i--) {
+      const p = ps[i];
+      if (!p.querySelector?.('.pull-right') && !p.querySelector?.('.aw-user-name')) return p;
+    }
+    return li;
+  };
   const add = (element, kind, parent, id, host) => {
     if (!element) return;
     const owner = host || element.closest?.('li,div.aw-item');
     const author = (owner?.querySelector?.('.aw-user-name')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24);
-    const sig = (owner?.querySelector?.('.aw-signature,.aw-user-intro')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const sigSel = kind === 'answer' ? '.aw-signature,.aw-user-intro,.mod-head .text-color-999' : '.aw-signature,.aw-user-intro';
+    const sig = (owner?.querySelector?.(sigSel)?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const copy = element.cloneNode(true);
-    copy.querySelectorAll('script,style,form,button,.aw-comment-box,.aw-user-name,.aw-signature,.aw-comment-actions').forEach(n => n.remove());
-    const text = copy.textContent.replace(/\s+/g, ' ').trim();
+    copy.querySelectorAll('script,style,form,button,.aw-comment-box,.aw-user-name,.aw-signature,.aw-comment-actions,.pull-right').forEach(n => n.remove());
+    const text = copy.textContent.replace(/\s+/g, ' ').replace(/^(?:回复\s*举报|回复|举报)?\s*(?:[•·]\s*)?(?:\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\s*[:：]?\s*)?/, '').trim();
     if (!text) return;
-    const time = (owner?.querySelector?.('time,.aw-text-color-999')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 32);
+    const timeSel = kind === 'answer'
+      ? '.mod-footer .meta .text-color-999.pull-right,.mod-footer .text-color-999,time,.aw-text-color-999'
+      : 'time,.aw-text-color-999,.text-color-999,p.clearfix span,span';
+    const time = extractDate(owner, timeSel);
     const key = JSON.stringify([kind, parent, id || [time, text]]);
     if (unique.has(key)) return;
     unique.add(key);
@@ -332,12 +364,17 @@ export function discussion(doc, path, terms, offset) {
   }
   for (const li of doc.querySelectorAll('.aw-comment-list li')) {
     const parent = li.closest('[id^="answer_list_"]')?.id.replace('answer_list_', '') || 'question:' + post;
-    add(li.querySelector('.aw-comment-txt,.aw-comment-content') || li, 'comment', parent, li.id || li.getAttribute('data-id'), li);
+    add(pickCommentBody(li), 'comment', parent, li.id || li.getAttribute('data-id'), li);
   }
   const items = [...groups.values()].sort((a, b) => b.score - a.score);
   const comment = items.findIndex(r => r.refs.some(ref => ref.kind === 'comment'));
   if (comment > 1) items.splice(1, 0, ...items.splice(comment, 1));
+  const opDate = extractDate(doc, '.aw-question-detail .meta .text-color-999,.aw-question-detail .meta time,.aw-question-detail .meta .aw-text-color-999');
+  const repliesHead = doc.querySelector?.('.aw-mod.aw-question-comment .mod-head h2')?.textContent || '';
+  const repliesOnPage = Number(/(\d+)\s*个回复/.exec(repliesHead)?.[1] || 0);
   const meta = { post, answer: counts.answer, comment: counts.comment, scope: 'loaded DOM only' };
+  if (opDate) meta.opDate = opDate;
+  if (repliesOnPage > 0) meta.repliesOnPage = repliesOnPage;
   if (counts.followUp > 0) meta.followUp = counts.followUp;
   if (unexpandedComments > 0) meta.unexpandedComments = unexpandedComments;
   return boundedReport(meta, items, offset);

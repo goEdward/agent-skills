@@ -392,11 +392,13 @@ function printHelp() {
   node wearesellers-scan.mjs search --queries "词1,词2,词3" [选项]
   node wearesellers-scan.mjs enrich --in index.json [选项]
 
-  node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--mode quick|normal|deep|large]
+  node wearesellers-scan.mjs probe --queries "词1,词2,词3" [--exact] [--limit 6] [--delay 350] [--json]
+  node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--exact-any] [--mode quick|normal|deep|large]
   node wearesellers-scan.mjs expand-js [--cdp]
+  probe 仅拉第 1 页标题与状态（区分空结果/限流/登录墙），适合多词快速摸底；--exact 要求标题命中完整词组。
   survey 直接读取公开索引和主帖。*-js 只生成单行 Browser MCP 命令，--cdp 输出表达式。
-  expand-js 点击当前页所有未展开的非零楼中楼按钮；comments-js --slim 返回精简回答与楼中楼（含服务商 v 与 ≥30 天后续 f 标记）。
-  --must 逗号分隔必含维度、| 分隔同义词（复合查询防跑偏）；--start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
+  expand-js 点击当前页所有未展开的非零楼中楼按钮；comments-js --slim [--max-chars 420] [--offset 0] [--limit 15] 返回精简回答与楼中楼（含 opDate、回复时间、服务商 v 与 ≥30 天后续 f 标记）。
+  --must 逗号分隔必含维度、| 分隔同义词（复合查询防跑偏）；--exact-any 要求标题命中至少一个完整查询词组；--start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
 
 search 选项（L1 索引发现层）：
   --queries <列表>     必填，逗号分隔的中文关键词
@@ -417,6 +419,96 @@ enrich 选项（L2 主帖静态淘金层）：
   --out <路径>         输出打分结果 JSON 路径
 `;
   process.stdout.write(text);
+}
+
+export async function probeQueries(opts, fetchImpl = fetch) {
+  const queries = [...new Set(String(opts.queries || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean))];
+  if (!queries.length || queries.length > 12 || opts.queries === true) {
+    throw new Error('probe 需要 --queries 参数（1–12 个逗号分隔关键词）');
+  }
+  const exact = Boolean(opts.exact);
+  const limit = Math.max(1, Math.min(20, Number(opts.limit) || 6));
+  const delayMs = Math.max(250, Number(opts.delay) || 350);
+  const results = [];
+  let consecutiveErrors = 0;
+  let stoppedReason = null;
+
+  for (let i = 0; i < queries.length; i += 1) {
+    const q = queries[i];
+    if (stoppedReason) {
+      results.push({ query: q, status: 'skipped', httpStatus: null, rawHits: 0, matchedHits: 0, items: [] });
+      continue;
+    }
+    if (i > 0) await sleep(jitter(delayMs));
+    const url = `${BASE_URL}/esearch/ajax/search_result_v2/?q=${encodeURIComponent(q)}&search_type=questions&time_filter=all&page=1`;
+    try {
+      const res = await fetchImpl(url, {
+        redirect: 'error',
+        headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (res.status === 401 || res.status === 403 || res.status === 429) {
+        stoppedReason = `rate_limited_${res.status}`;
+        results.push({ query: q, status: 'rate_limited', httpStatus: res.status, rawHits: 0, matchedHits: 0, items: [] });
+        continue;
+      }
+      if (!res.ok) {
+        consecutiveErrors += 1;
+        results.push({ query: q, status: 'http_error', httpStatus: res.status, rawHits: 0, matchedHits: 0, items: [] });
+        if (consecutiveErrors >= 3) stoppedReason = `http_${res.status}`;
+        continue;
+      }
+      consecutiveErrors = 0;
+      const html = await res.text();
+      if (/验证码验证|访问过于频繁|正在验证您是否是真人|验证您是真人|<title>[^<]*(?:安全验证|请稍候|Just a moment)/i.test(html)) {
+        stoppedReason = 'challenge';
+        results.push({ query: q, status: 'challenge', httpStatus: res.status, rawHits: 0, matchedHits: 0, items: [] });
+        continue;
+      }
+      if (/account\/login|请先登录/i.test(html) && !html.includes('/question/')) {
+        stoppedReason = 'login_wall';
+        results.push({ query: q, status: 'login_wall', httpStatus: res.status, rawHits: 0, matchedHits: 0, items: [] });
+        continue;
+      }
+      const parsed = parseSearchResultHtml(html, q);
+      const needle = q.toLowerCase().replace(/\s+/g, '');
+      const matched = exact
+        ? parsed.filter((row) => row.title.toLowerCase().replace(/\s+/g, '').includes(needle))
+        : parsed;
+      results.push({
+        query: q,
+        status: matched.length ? 'ok' : parsed.length ? 'empty_after_exact' : 'empty',
+        httpStatus: res.status,
+        rawHits: parsed.length,
+        matchedHits: matched.length,
+        items: matched.slice(0, limit).map(({ id, date, replies, followers, views, title }) => ({
+          id, date, replies, followers, views, title
+        }))
+      });
+    } catch (err) {
+      consecutiveErrors += 1;
+      results.push({ query: q, status: 'error', error: err.message, httpStatus: null, rawHits: 0, matchedHits: 0, items: [] });
+      if (consecutiveErrors >= 3) stoppedReason = `network_error:${err.message}`;
+    }
+  }
+  return { layer: 'probe_page1', exact, stoppedReason, results };
+}
+
+async function runProbe(opts) {
+  const payload = await probeQueries(opts);
+  if (opts.json) {
+    process.stdout.write(JSON.stringify(payload) + '\n');
+    return;
+  }
+  for (const r of payload.results) {
+    process.stdout.write(`=== ${r.query} [${r.status}] http=${r.httpStatus ?? '-'} raw=${r.rawHits} matched=${r.matchedHits}\n`);
+    for (const it of r.items) {
+      process.stdout.write(`  ${it.id} ${it.date} r=${it.replies} f=${it.followers} v=${it.views} ${it.title}\n`);
+    }
+  }
+  if (payload.stoppedReason) {
+    process.stdout.write(`STOPPED: ${payload.stoppedReason}\n`);
+  }
 }
 
 async function runSearch(opts) {
@@ -680,7 +772,7 @@ async function main() {
     return;
   }
   // Read the invoked client's overlay, not the real path behind a symlink.
-  if (['survey','search','enrich'].includes(command)) {
+  if (['probe','survey','search','enrich'].includes(command)) {
     const policy = path.resolve(path.dirname(process.argv[1]), '../references/site-patterns/wearesellers.com.md');
     if (/^browser_only: true\s*$/m.test(fs.readFileSync(policy,'utf8'))) {
       throw Error('Browser only: use survey-js or comments-js in the local browser');
@@ -689,6 +781,8 @@ async function main() {
   if (['survey', 'survey-js', 'comments-js', 'expand-js'].includes(command)) {
     const parsers = [decodeHtmlEntities, stripHtml, extractBalancedDivByMarker, parseSearchResultHtml, parseQuestionStaticHtml];
     process.stdout.write(await runSurvey(command, opts, parsers) + '\n');
+  } else if (command === 'probe') {
+    await runProbe(opts);
   } else if (command === 'search') {
     await runSearch(opts);
   } else if (command === 'enrich') {

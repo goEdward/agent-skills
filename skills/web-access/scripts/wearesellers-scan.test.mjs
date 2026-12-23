@@ -7,7 +7,8 @@ import {
   parseQuestionStaticHtml,
   scorePostQuality,
   selectL2Targets,
-  buildBalancedSelection
+  buildBalancedSelection,
+  probeQueries
 } from './wearesellers-scan.mjs';
 
 test('parseSearchResultHtml extracts url, metadata, and cleans entities', () => {
@@ -193,4 +194,25 @@ test('parseQuestionStaticHtml supports single-quoted class attributes and parseC
   const cli = parseCliArgs(['survey', '--queries=精铺,测款', '--mode=quick', '--no-cache', '--pages', '3']);
   assert.equal(cli.command, 'survey');
   assert.deepEqual(cli.opts, { queries: '精铺,测款', mode: 'quick', 'no-cache': true, pages: '3' });
+});
+
+test('probeQueries distinguishes ok, empty_after_exact, empty, and stops cleanly on rate limit', async () => {
+  const responses = [
+    { status: 200, ok: true, text: async () => '<div class="aw-item"><a href="/question/1">真空压缩袋红海复盘</a> 3 个回复 • 5 人关注 • 100 次浏览 • 发布于 2025-05-01</div>' },
+    { status: 200, ok: true, text: async () => '<div class="aw-item"><a href="/question/2">怎么刷高质量review</a> 8 个回复 • 2 人关注 • 50 次浏览 • 发布于 2024-01-01</div>' },
+    { status: 429, ok: false, text: async () => 'Too Many Requests' }
+  ];
+  let idx = 0;
+  const out = await probeQueries(
+    { queries: '真空压缩袋,缝隙刷,电钻刷,烘干机', exact: true, limit: 3, delay: 250 },
+    async () => responses[idx++]
+  );
+  assert.equal(out.stoppedReason, 'rate_limited_429');
+  assert.equal(out.results[0].status, 'ok');
+  assert.equal(out.results[0].matchedHits, 1);
+  assert.equal(out.results[1].status, 'empty_after_exact');
+  assert.equal(out.results[1].rawHits, 1);
+  assert.equal(out.results[1].matchedHits, 0);
+  assert.equal(out.results[2].status, 'rate_limited');
+  assert.equal(out.results[3].status, 'skipped');
 });

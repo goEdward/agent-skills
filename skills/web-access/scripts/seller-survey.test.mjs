@@ -293,7 +293,7 @@ test('survey --since filters stale posts before fetching bodies, returns tags/fo
 
   const slimLine = execFileSync(process.execPath, [scan, 'comments-js', '--slim'], { encoding: 'utf8' }).trim();
   assert.doesNotMatch(slimLine, /[\n\r]/);
-  assert.ok(Buffer.byteLength(slimLine, 'utf8') < 1850, `expected slim < 1850B, got ${Buffer.byteLength(slimLine, 'utf8')}`);
+  assert.ok(Buffer.byteLength(slimLine, 'utf8') < 3200, `expected slim < 3200B, got ${Buffer.byteLength(slimLine, 'utf8')}`);
   const code = '(' + slimLine.slice(6, -1).replace(/\\([^])/g, (m, c) => c === '"' ? c : m) + ')()';
   const mkEl = (text, id = '', meta = {}) => ({
     id, getAttribute: () => '', textContent: text, closest: () => null,
@@ -348,4 +348,84 @@ test('survey --since filters stale posts before fetching bodies, returns tags/fo
     assert.equal(expOut.clicked, 1);
     assert.equal(clicks, 1);
   }
+});
+
+test('real WeAreSellers DOM extracts answer/op dates, strips comment action bar, flags follow-ups, supports slim pagination and --exact-any', async () => {
+  const mkNode = (text, q = {}, qa = {}) => ({
+    id: '',
+    getAttribute: () => '',
+    textContent: text,
+    classList: { contains: () => false },
+    closest: () => null,
+    querySelector: sel => q[sel] || null,
+    querySelectorAll: sel => qa[sel] || [],
+    cloneNode: () => ({ querySelectorAll: () => [], textContent: text }),
+  });
+  const metaP = mkNode('回复 举报 Alice • 2023-12-25 09:59', { '.pull-right': {}, '.aw-user-name': {} });
+  const bodyP = mkNode('已经在封店了，悠着点');
+  const realComment = {
+    id: 'c_99',
+    getAttribute: () => '',
+    textContent: '回复 举报 Alice • 2023-12-25 09:59 已经在封店了，悠着点',
+    querySelector: sel => sel === '.aw-user-name' ? { textContent: 'Alice' } : null,
+    querySelectorAll: sel => sel === 'p' ? [metaP, bodyP]
+      : sel.includes('span') ? [{ textContent: '回复 举报' }, { textContent: '2023-12-25 09:59' }] : [],
+    closest: sel => sel.startsWith('[id') ? ans1 : null,
+  };
+  const ans1 = {
+    id: 'answer_list_101',
+    querySelector: sel => sel === '.markitup-box' ? mkNode('不要做，有专利风险')
+      : sel === '.aw-add-comment' ? { textContent: '1 条评论' }
+      : sel === '.aw-user-name' ? { textContent: 'SellerA' }
+      : sel.includes('.mod-head .text-color-999') ? { textContent: '个人签名无日期' }
+      : null,
+    querySelectorAll: sel => sel === '.aw-comment-list li' ? [realComment]
+      : sel.includes('.mod-footer') ? [{ textContent: '2023-09-28' }] : [],
+  };
+  const ans2 = {
+    id: 'answer_list_102',
+    querySelector: sel => sel === '.markitup-box' ? mkNode('第二条回答')
+      : sel === '.aw-add-comment' ? { textContent: '0 条评论' }
+      : sel === '.aw-user-name' ? { textContent: 'SellerB' } : null,
+    querySelectorAll: sel => sel.includes('.mod-footer') ? [{ textContent: '2023-09-29' }] : [],
+  };
+  const doc = {
+    querySelector: sel => sel === '.content.markitup-box' ? mkNode('缝隙清洁刷能做吗')
+      : sel === '.aw-mod.aw-question-comment .mod-head h2' ? { textContent: '2 个回复' } : null,
+    querySelectorAll: sel => sel === 'div.aw-item[id^="answer_list_"]' ? [ans1, ans2]
+      : sel.includes('.aw-question-detail .meta') ? [{ textContent: '2023-09-27' }]
+      : sel === '.aw-comment-list li' ? [realComment] : [],
+  };
+
+  const slimAll = execFileSync(process.execPath, [scan, 'comments-js', '--slim'], { encoding: 'utf8' }).trim();
+  const slimCode = '(' + slimAll.slice(6, -1).replace(/\\([^])/g, (m, c) => c === '"' ? c : m) + ')()';
+  const out = await vm.runInNewContext(slimCode, { document: doc, location: { origin, pathname: '/question/82044' } });
+  assert.equal(out.opDate, '2023-09-27');
+  assert.equal(out.replies, 2);
+  assert.equal(out.answers[0].time, '2023-09-28');
+  assert.equal(out.answers[0].comments[0].text, '已经在封店了，悠着点');
+  assert.equal(out.answers[0].comments[0].time, '2023-12-25 09:59');
+  assert.equal(out.answers[0].comments[0].f, 1);
+
+  const slimPaged = execFileSync(process.execPath, [scan, 'comments-js', '--slim', '--offset', '0', '--limit', '1'], { encoding: 'utf8' }).trim();
+  const pagedCode = '(' + slimPaged.slice(6, -1).replace(/\\([^])/g, (m, c) => c === '"' ? c : m) + ')()';
+  const page0 = await vm.runInNewContext(pagedCode, { document: doc, location: { origin, pathname: '/question/82044' } });
+  assert.equal(page0.answer, 1);
+  assert.equal(page0.totalAnswers, 2);
+  assert.equal(page0.next, 1);
+
+  const fullOut = await vm.runInNewContext(generated('comments-js'), { document: doc, location: { origin, pathname: '/question/82044' } });
+  assert.equal(fullOut.opDate, '2023-09-27');
+  assert.equal(fullOut.repliesOnPage, 2);
+  assert.equal(fullOut.followUp, 1);
+  assert.equal(fullOut.items.find(x => x.refs[0].kind === 'comment').excerpt, '已经在封店了，悠着点');
+
+  const exactOpts = { ...plan({ queries: '真空压缩袋,缝隙刷', 'exact-any': true, pages: 1, concurrency: 1 }), delay: 0 };
+  const exactRows = [
+    { id: '1', title: '怎么刷高质量review', date: '2025-01-01', replies: 10, followers: 2 },
+    { id: '2', title: '真空压缩袋红海复盘', date: '2025-01-01', replies: 5, followers: 10 },
+  ];
+  const exactRes = await survey(exactOpts, async path => reply(path.startsWith('/question/') ? body : ''), (html, kw) => kw === '真空压缩袋' ? exactRows : [], parseQuestionStaticHtml);
+  assert.equal(exactRes.skippedLoose, 1);
+  assert.deepEqual(exactRes.items.map(x => x.id), ['2']);
 });
