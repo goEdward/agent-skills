@@ -1,6 +1,6 @@
 // Node transport and offline Browser MCP / CDP expression generator. No browser state on disk.
 import { evaluatePost, balanced, clipEvidence, boundedReport, survey, discussion } from './seller-evidence.mjs';
-import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache } from './lib/cache.mjs';
+import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, invalidateCache } from './lib/cache.mjs';
 
 const budgets = {
   quick: [150, 12, 4, 8000, 16000],
@@ -122,6 +122,8 @@ export async function runSurvey(command, opts, parsers) {
         /验证码验证|访问过于频繁|正在验证您是否是真人|验证您是真人|<title>[^<]*(?:登录|安全验证|请稍候|Just a moment)/i.test(html);
       if (!privateHeader && !isLoginWall && !isChallenge) {
         writeCache(cacheFile, { url, html }, SURVEY_CACHE_TTL_MS);
+      } else if (!refresh) {
+        invalidateCache(cacheFile);
       }
       return { ok: res.ok, status: res.status, redirected: res.redirected, text: async () => html };
     }

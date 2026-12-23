@@ -16,6 +16,7 @@ import {
   prepareCache,
   readCache,
   writeCache,
+  invalidateCache,
   DEFAULT_CACHE_TTL_MS,
 } from './lib/cache.mjs';
 const DEFAULT_MAX_CHARS = 8000;
@@ -36,7 +37,15 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   const cacheFile = cachePathFor((options.whole ? 'whole:' : '') + validated, cacheDir);
   const cacheReady = typeof options.cachePrepared === 'boolean' ? options.cachePrepared : prepareCache(cacheDir);
   const eligible = useCache && cacheReady && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
-  let record = eligible ? readCache(cacheFile, cacheTtlMs, options.refresh) : null;
+  let invalidation = null;
+  let record = null;
+  if (eligible) {
+    if (options.refresh) {
+      invalidation = invalidateCache(cacheFile);
+    } else {
+      record = readCache(cacheFile, cacheTtlMs, false);
+    }
+  }
   const fromCache = Boolean(record);
   let cached = fromCache;
 
@@ -56,11 +65,17 @@ export async function fetchCleanPage(rawUrl, options = {}) {
       issue: pageIssue(res.status, extracted),
       fetchedAt: new Date().toISOString(),
     };
-    if (eligible && !record.issue && res.ok && res.cacheable)
+    if (eligible && !record.issue && res.ok && res.cacheable) {
       cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
+    } else if (eligible && !res.cacheable && !invalidation) {
+      invalidation = invalidateCache(cacheFile);
+    }
   }
 
   const result = selectPage(record, options);
+  if (invalidation && !invalidation.ok && !cached) {
+    result.warnings = [...result.warnings, 'cache_invalidation_failed'];
+  }
   if (options.fingerprint && !record.issue) {
     const { fingerprint } = await import('./lib/dedupe.mjs');
     result.fingerprint = fingerprint(record.lines);

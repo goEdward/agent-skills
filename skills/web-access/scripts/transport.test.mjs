@@ -159,3 +159,230 @@ test('writeCache and readCache retry transient sharing errors only on win32', as
   assert.equal(persistentAttempts, 12);
   assert.deepEqual(await fs.readdir(dir), ['entry.json']);
 });
+
+test('refresh retries transient win32 unlink errors and fences persistent unlink failures on private responses', async (t) => {
+  const syncFs = (await import('node:fs')).default;
+  const { cachePathFor, readCache } = await import('./lib/cache.mjs');
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-win-unlink-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const url = 'https://example.org/win-unlink';
+  const cacheFile = cachePathFor(url, cacheDir);
+
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', originalPlatform));
+  const setPlatform = (value) =>
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value });
+  const transient = (code) => Object.assign(new Error(`simulated ${code}`), { code });
+  const realUnlink = syncFs.unlinkSync;
+  const realRename = syncFs.renameSync;
+
+  // 1) Transient EBUSY on win32: retry succeeds, private response does not resurrect public-old
+  setPlatform('win32');
+  let seq = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    seq++;
+    if (seq === 1) return new Response('public-old');
+    if (seq === 2) return new Response('private-new', { headers: { 'Cache-Control': 'private' } });
+    return new Response('fresh-public');
+  });
+  let unlinkAttempts = 0;
+  t.mock.method(syncFs, 'unlinkSync', (target) => {
+    if (target === cacheFile && ++unlinkAttempts === 1) throw transient('EBUSY');
+    return realUnlink(target);
+  });
+
+  assert.equal((await fetchCleanPage(url, { cacheDir })).text, 'public-old');
+  const refreshed = await fetchCleanPage(url, { cacheDir, refresh: true });
+  assert.equal(refreshed.text, 'private-new');
+  assert.equal(refreshed.cacheFile, null);
+  assert.deepEqual(refreshed.warnings, []);
+  assert.equal(unlinkAttempts, 2);
+  const afterTransient = await fetchCleanPage(url, { cacheDir });
+  assert.equal(afterTransient.fromCache, false);
+  assert.equal(afterTransient.text, 'fresh-public');
+  assert.equal(seq, 3);
+
+  // 2) Persistent unlink EBUSY (rename still works -> tombstone replaces stale content + explicit warning)
+  t.mock.restoreAll();
+  seq = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    seq++;
+    if (seq === 1) return new Response('public-old-2');
+    if (seq === 2) return new Response('private-new-2', { headers: { 'Cache-Control': 'private' } });
+    return new Response('fresh-public-2');
+  });
+  const first2 = await fetchCleanPage(url, { cacheDir, refresh: true });
+  assert.equal(first2.text, 'public-old-2');
+  unlinkAttempts = 0;
+  t.mock.method(syncFs, 'unlinkSync', (target) => {
+    if (target === cacheFile) {
+      unlinkAttempts++;
+      throw transient('EBUSY');
+    }
+    return realUnlink(target);
+  });
+  const priv2 = await fetchCleanPage(url, { cacheDir, refresh: true });
+  assert.equal(priv2.text, 'private-new-2');
+  assert.equal(priv2.cacheFile, null);
+  assert.equal(unlinkAttempts, 12);
+  assert.ok(priv2.warnings.includes('cache_invalidation_failed'));
+  assert.equal(readCache(cacheFile, 60000), null);
+  const rawTombstone = JSON.parse(await fs.readFile(cacheFile, 'utf8'));
+  assert.equal(rawTombstone.invalidated, true);
+  assert.equal(rawTombstone.expiresAt, 0);
+  const afterTombstone = await fetchCleanPage(url, { cacheDir });
+  assert.equal(afterTombstone.fromCache, false);
+  assert.equal(afterTombstone.text, 'fresh-public-2');
+
+  // 3) Persistent unlink + rename EBUSY -> stale file fenced on disk/memory, never resurrected, recovers on next write
+  t.mock.restoreAll();
+  seq = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    seq++;
+    if (seq === 1) return new Response('public-old-3');
+    if (seq === 2) return new Response('private-new-3', { headers: { 'Cache-Control': 'private' } });
+    return new Response('fresh-public-3');
+  });
+  assert.equal((await fetchCleanPage(url, { cacheDir, refresh: true })).text, 'public-old-3');
+  let blocked = true;
+  t.mock.method(syncFs, 'unlinkSync', (target) => {
+    if (blocked && target === cacheFile) throw transient('EBUSY');
+    return realUnlink(target);
+  });
+  t.mock.method(syncFs, 'renameSync', (src, dst) => {
+    if (blocked && dst === cacheFile) throw transient('EBUSY');
+    return realRename(src, dst);
+  });
+  const priv3 = await fetchCleanPage(url, { cacheDir, refresh: true });
+  assert.equal(priv3.text, 'private-new-3');
+  assert.equal(priv3.cacheFile, null);
+  assert.ok(priv3.warnings.includes('cache_invalidation_failed'));
+  // Even while the old file bytes remain on disk, normal readCache must refuse to trust public-old-3.
+  assert.match(await fs.readFile(cacheFile, 'utf8'), /public-old-3/);
+  assert.equal(readCache(cacheFile, 60000), null);
+  blocked = false;
+  const afterFence = await fetchCleanPage(url, { cacheDir });
+  assert.equal(afterFence.fromCache, false);
+  assert.equal(afterFence.text, 'fresh-public-3');
+  const cachedAgain = await fetchCleanPage(url, { cacheDir });
+  assert.equal(cachedAgain.fromCache, true);
+  assert.equal(cachedAgain.text, 'fresh-public-3');
+});
+
+test('writeCache retries transient win32 temp writes with fresh paths, cleans partial files, and never breaks fetch', async (t) => {
+  const syncFs = (await import('node:fs')).default;
+  const { writeCache, readCache } = await import('./lib/cache.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-win-temp-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'entry.json');
+  const url = 'https://example.org/win-temp';
+
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', originalPlatform));
+  const setPlatform = (value) =>
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value });
+  const transient = (code) => Object.assign(new Error(`simulated ${code}`), { code });
+  const realWrite = syncFs.writeFileSync;
+
+  // Simulate partial write on attempt 1 + EACCES: must clean temp1 and retry with a distinct temp2
+  setPlatform('win32');
+  const seenTemps = [];
+  t.mock.method(syncFs, 'writeFileSync', (target, data, opts) => {
+    if (String(target).endsWith('.tmp')) {
+      seenTemps.push(String(target));
+      if (seenTemps.length === 1) {
+        realWrite(target, '{"partial":', opts);
+        throw transient('EACCES');
+      }
+    }
+    return realWrite(target, data, opts);
+  });
+  assert.equal(writeCache(file, { url, v: 1 }, 60000), true);
+  assert.equal(seenTemps.length, 2);
+  assert.notEqual(seenTemps[0], seenTemps[1]);
+  assert.equal(readCache(file, 60000)?.v, 1);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+
+  // Non-win32 must not retry temp write EACCES
+  setPlatform('darwin');
+  seenTemps.length = 0;
+  t.mock.restoreAll();
+  t.mock.method(syncFs, 'writeFileSync', (target, data, opts) => {
+    if (String(target).endsWith('.tmp')) {
+      seenTemps.push(String(target));
+      realWrite(target, '{"partial":', opts);
+      throw transient('EACCES');
+    }
+    return realWrite(target, data, opts);
+  });
+  assert.equal(writeCache(file, { url, v: 2 }, 60000), false);
+  assert.equal(seenTemps.length, 1);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+
+  // Persistent temp write failure on win32 retries 12x with fresh paths, returns false, and fetchCleanPage still succeeds
+  setPlatform('win32');
+  seenTemps.length = 0;
+  t.mock.restoreAll();
+  t.mock.method(syncFs, 'writeFileSync', (target, data, opts) => {
+    if (String(target).endsWith('.tmp')) {
+      seenTemps.push(String(target));
+      throw transient('EACCES');
+    }
+    return realWrite(target, data, opts);
+  });
+  t.mock.method(globalThis, 'fetch', async () => new Response('fetched-ok'));
+  const page = await fetchCleanPage('https://example.org/temp-fail', { cacheDir: dir });
+  assert.equal(page.text, 'fetched-ok');
+  assert.equal(page.cacheFile, null);
+  assert.equal(seenTemps.length, 12);
+  assert.equal(new Set(seenTemps).size, 12);
+  assert.deepEqual(await fs.readdir(dir), ['entry.json']);
+});
+
+test('expired readCache and prepareCache never delete a concurrently published newer cache record', async (t) => {
+  const syncFs = (await import('node:fs')).default;
+  const { cachePathFor, prepareCache, readCache, writeCache } = await import('./lib/cache.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-race-evict-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const url = 'https://example.org/evict-race';
+  const file = cachePathFor(url, dir);
+
+  // 1) Expired readCache interleaved with concurrent writeCache v2
+  assert.equal(writeCache(file, { url, v: 1 }, 60000), true);
+  const expiredData = JSON.parse(await fs.readFile(file, 'utf8'));
+  expiredData.expiresAt = Date.now() - 1000;
+  await fs.writeFile(file, JSON.stringify(expiredData), 'utf8');
+
+  const realReadFile = syncFs.readFileSync;
+  let injectedRead = false;
+  t.mock.method(syncFs, 'readFileSync', (target, enc) => {
+    const raw = realReadFile(target, enc);
+    if (!injectedRead && target === file) {
+      injectedRead = true;
+      assert.equal(writeCache(file, { url, v: 2 }, 60000), true);
+    }
+    return raw;
+  });
+  assert.equal(readCache(file, 60000), null);
+  t.mock.restoreAll();
+  assert.equal(readCache(file, 60000)?.v, 2);
+
+  // 2) Expired prepareCache interleaved with concurrent writeCache v3
+  const expiredData2 = JSON.parse(await fs.readFile(file, 'utf8'));
+  expiredData2.expiresAt = Date.now() - 1000;
+  await fs.writeFile(file, JSON.stringify(expiredData2), 'utf8');
+
+  const realReadSync = syncFs.readSync;
+  let injectedPrepare = false;
+  t.mock.method(syncFs, 'readSync', (...args) => {
+    const n = realReadSync(...args);
+    if (!injectedPrepare) {
+      injectedPrepare = true;
+      assert.equal(writeCache(file, { url, v: 3 }, 60000), true);
+    }
+    return n;
+  });
+  assert.equal(prepareCache(dir), true);
+  t.mock.restoreAll();
+  assert.equal(readCache(file, 60000)?.v, 3);
+});

@@ -1,4 +1,4 @@
-import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache } from './cache.mjs';
+import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, invalidateCache } from './cache.mjs';
 import { safeFetch } from './http-client.mjs';
 export function requestOptions({ timeoutMs, allowPrivate, maxBytes, retries }) {
   return { timeoutMs, allowPrivate, maxBytes, retries };
@@ -76,6 +76,8 @@ export function discussionCache(options) {
     const detail = project(data);
     if (file && res.cacheable && res.url === url && detail != null) {
       writeCache(file, { url, detail }, Math.min(ttl, res.maxAgeMs));
+    } else if (file && !res.cacheable && !options.refresh) {
+      invalidateCache(file);
     }
     return detail;
   };
