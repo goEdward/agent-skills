@@ -354,6 +354,49 @@ class FeeBoundaries(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 fce.evaluate_batch([dict(cost_rmb=12, vol=.1, **fields)])
 
+    def test_unambiguous_oversize_without_dimensions(self):
+        for market, limit in (("US", 20 * fce.LB_TO_G), ("DE", 11900), ("UK", 11900)):
+            self.assertEqual(fce.detect_size_tier(market, None, limit)[0], "standard")
+            self.assertEqual(fce.detect_size_tier(market, None, limit + 1)[0], "oversize")
+        rows = [dict(vol=vol, site="DE", cost_rmb=100, start_month=1, weight_g=13000,
+                     expected_net_payout=-23) for vol in (.02, "40x25x20cm")]
+        result = fce.evaluate_batch(rows)["items"]
+        for field in ("status", "disposal_fee", "advantage_vs_disposal"):
+            self.assertEqual(result[0][field], result[1][field])
+
+    def test_incomplete_dimensions(self):
+        for value in ("10cm", "10in", "10 inch", "10 inches"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                fce.parse_volume_input(value, "m3")
+
+    def test_excel_boolean_is_not_a_number(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.xlsx"
+            for field in ("cost", "vol", "qty", "weight_g"):
+                names = ("cost", "vol", "qty", "weight_g", "unrelated")
+                with zipfile.ZipFile(path, "w") as z:
+                    z.writestr("xl/worksheets/sheet1.xml", "<sheet><row>" +
+                               "".join(f'<c t="inlineStr"><is><t>{n}</t></is></c>' for n in names) +
+                               "</row><row>" + "".join(
+                                   '<c t="b"><v>1</v></c>' if n in (field, "unrelated") else "<c><v>1</v></c>"
+                                   for n in names) + "</row></sheet>")
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    fce.table_to_batch_items(path)
+
+    def test_sparse_xlsx_keeps_original_zero_inventory_row_number(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.xlsx"
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("xl/worksheets/sheet1.xml", '<sheet><row r="1">' +
+                           "".join(f'<c t="inlineStr"><is><t>{name}</t></is></c>'
+                                   for name in ("qty", "cost", "vol")) +
+                           '</row><row r="4"><c><v>0</v></c></row>'
+                           '<row r="8"><c><v>1</v></c><c><v>10</v></c><c><v>0.01</v></c></row></sheet>')
+            skipped = []
+            rows = fce.table_to_batch_items(path, skipped_zero=skipped)
+            self.assertEqual(skipped, [4])
+            self.assertEqual(rows[0]["sku"], "ROW-8")
+
     def test_typed_cells(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / 'data.xlsx'

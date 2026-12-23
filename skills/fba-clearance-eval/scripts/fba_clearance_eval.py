@@ -484,6 +484,8 @@ def parse_volume_input(
 
     text = str(raw).strip().lower().replace("×", "x").replace("*", "x")
     is_inch = text.endswith("in") or text.endswith("inch") or text.endswith("inches")
+    if "x" not in text and (is_inch or text.endswith("cm")):
+        raise ValueError("单个长度不是体积，请提供完整长宽高或体积数值")
     if is_inch:
         for suffix in ("inches", "inch", "in"):
             if text.endswith(suffix):
@@ -519,6 +521,9 @@ def detect_size_tier(
     Returns (billing_size_tier ['standard'|'oversize'], detailed_label).
     """
     if dims is None:
+        limit = 20 * LB_TO_G if site_code == "US" else 11900
+        if weight_g is not None and weight_g > limit:
+            return "oversize", "大件 (重量超过标准尺寸上限)"
         return "standard", "标准尺寸 (未提供长宽高，按默认标准尺寸)"
 
     d1, d2, d3, dim_unit = dims
@@ -682,7 +687,9 @@ def evaluate_clearance(
     category = normalize_category(category)
     if size_tier is None or str(size_tier).strip().lower() == "auto":
         size_tier, detected_size_label = detect_size_tier(code, dims, weight_g)
-        size_tier_source = "auto_from_dims" if dims is not None else "default"
+        size_tier_source = "auto_from_dims" if dims is not None else (
+            "auto_from_weight" if size_tier == "oversize" else "default"
+        )
     else:
         size_tier = normalize_size_tier(size_tier)
         detected_size_label = size_tier
@@ -830,26 +837,7 @@ def evaluate_clearance(
         cross = usd_fx / fx
     threshold_local = threshold_usd_equiv * cross
 
-    disposal_fee = None
-    removal_fee = None
-    if weight_g and weight_g > 0:
-        if size_tier == "oversize" and site.oversize_removal_fn is not None:
-            removal_fee = site.oversize_removal_fn(weight_g)
-            disposal_fee = (
-                site.oversize_disposal_fn(weight_g)
-                if site.oversize_disposal_fn is not None
-                else site.disposal_fn(weight_g)
-            )
-        elif category in ("apparel", "hazmat") and site.special_removal_fn is not None:
-            disposal_fee = site.special_removal_fn(weight_g)
-            removal_fee = site.special_removal_fn(weight_g)
-        else:
-            disposal_fee = site.disposal_fn(weight_g)
-            removal_fee = site.removal_fn(weight_g)
-    liquidation = site.liquidation_proc_fn
-    if size_tier == "oversize" and site.oversize_liquidation_fn:
-        liquidation = site.oversize_liquidation_fn
-    liq_proc_fee = liquidation(weight_g) if weight_g and liquidation else None
+    removal_fee, disposal_fee, liq_proc_fee = _exit_fees(site, weight_g, size_tier, category)
 
     net_after_storage = (
         (expected_net_payout - total_storage) if expected_net_payout is not None else None
@@ -959,13 +947,55 @@ def evaluate_clearance(
     }
 
 
-def _weight_grams(grams, pounds):
-    if pounds is None:
-        return float(grams) if grams is not None else None
-    converted = float(pounds) * LB_TO_G
-    if grams is not None and not math.isclose(float(grams), converted, rel_tol=0.001):
-        raise ValueError("weight_g 和 weight_lb 数值冲突")
-    return float(grams) if grams is not None else converted
+def _exit_fees(site, weight_g, size_tier, category):
+    disposal_fee = None
+    removal_fee = None
+    if weight_g and weight_g > 0:
+        if size_tier == "oversize" and site.oversize_removal_fn is not None:
+            removal_fee = site.oversize_removal_fn(weight_g)
+            disposal_fee = (
+                site.oversize_disposal_fn(weight_g)
+                if site.oversize_disposal_fn is not None
+                else site.disposal_fn(weight_g)
+            )
+        elif category in ("apparel", "hazmat") and site.special_removal_fn is not None:
+            disposal_fee = site.special_removal_fn(weight_g)
+            removal_fee = site.special_removal_fn(weight_g)
+        else:
+            disposal_fee = site.disposal_fn(weight_g)
+            removal_fee = site.removal_fn(weight_g)
+    liquidation = site.liquidation_proc_fn
+    if size_tier == "oversize" and site.oversize_liquidation_fn:
+        liquidation = site.oversize_liquidation_fn
+    liq_proc_fee = liquidation(weight_g) if weight_g and liquidation else None
+    return removal_fee, disposal_fee, liq_proc_fee
+
+
+def _resolve_weights(weights, site_code, dims, size_tier, category):
+    """Prefer grams, but never use rounding tolerance to cross a billing boundary."""
+    if not weights:
+        return None
+    if any(not math.isfinite(w) or w <= 0 for w in weights):
+        raise ValueError("重量必须为正有限数值")
+    if len(weights) == 1:
+        return weights[0]
+
+    def charges(weight):
+        tier = (detect_size_tier(site_code, dims, weight)[0] if not size_tier or str(size_tier).strip().lower() == "auto"
+                else normalize_size_tier(size_tier))
+        return tier, _exit_fees(SITES[site_code], weight, tier, normalize_category(category or "standard"))
+
+    low, high = min(weights), max(weights)
+    if not math.isclose(low, high, rel_tol=0.001) or charges(low) != charges(high):
+        raise ValueError("重量数值或收费档位冲突，请核对单位和精度")
+    return weights[0]
+
+
+def _weight_grams(grams, pounds, site_code, dims, size_tier, category):
+    weights = [float(grams)] if grams is not None else []
+    if pounds is not None:
+        weights.append(float(pounds) * LB_TO_G)
+    return _resolve_weights(weights, site_code, dims, size_tier, category)
 
 
 def _payout(values, row):
@@ -979,9 +1009,17 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
     """Evaluate a list of SKU dicts and aggregate totals by currency and RMB."""
     fx_cache: dict[str, tuple[float, str]] = {}
     results = []
+    skipped_zero = []
     for idx, item in enumerate(items, start=1):
-        if not isinstance(item, dict) or item.get("cost_rmb") is None:
-            raise ValueError(f"第 {idx} 条应为包含 cost_rmb 的对象")
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {idx} 条应为对象")
+        if item.get("qty") is not None and _integer(item["qty"], "库存") == 0:
+            if item.get("age_buckets"):
+                raise ValueError(f"第 {idx} 条库龄桶与零库存不符")
+            skipped_zero.append(idx)
+            continue
+        if item.get("cost_rmb") is None:
+            raise ValueError(f"第 {idx} 条缺少 cost_rmb")
         for key in ("vol", "volume", "cost_rmb", "weight_g", "weight_lb", "fx", "daily_sales",
                     "expected_net_payout", "net_payout"):
             if isinstance(item.get(key), (bool, list, dict)):
@@ -1004,7 +1042,8 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             season_override=item.get("season"),
             fx_override=float(item["fx"]) if item.get("fx") is not None else None,
             use_live_fx=use_live_fx,
-            weight_g=_weight_grams(item.get("weight_g"), item.get("weight_lb")),
+            weight_g=_weight_grams(item.get("weight_g"), item.get("weight_lb"), site_code, dims,
+                                   item.get("size_tier"), item.get("category")),
             qty=item.get("qty"),
             daily_sales=float(item["daily_sales"]) if item.get("daily_sales") is not None else None,
             expected_net_payout=_payout((item.get("expected_net_payout"), item.get("net_payout")), idx),
@@ -1017,7 +1056,11 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
         )
         results.append(res)
 
+    if skipped_zero and not results:
+        raise ValueError("全部为零库存，无可评估商品")
     summary_rmb = {
+        "skipped_zero_qty_count": len(skipped_zero),
+        "skipped_zero_qty_rows": skipped_zero,
         "count": len(results),
         "needs_age_confirmation": sum(r["status"] == "NEEDS_AGE_CONFIRMATION" for r in results),
         "needs_horizon": sum(r["status"] == "NEEDS_HORIZON" for r in results),
@@ -1052,7 +1095,7 @@ class _ExcelNumber(str):
     """Preserve raw identifier spelling and distinguish numeric XML from localized text."""
 
 
-def _read_xlsx_rows(path: Path) -> list[list[str]]:
+def _read_xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
     """Read the first worksheet of an .xlsx file using Python stdlib only."""
     with zipfile.ZipFile(path, "r") as zf:
         shared_strings: list[str] = []
@@ -1074,7 +1117,7 @@ def _read_xlsx_rows(path: Path) -> list[list[str]]:
             raise ValueError("XLSX 文件中未找到工作表")
         ws_root = ET.fromstring(zf.read(sheet_names[0]))
 
-        rows: list[list[str]] = []
+        rows: list[tuple[int, list[str]]] = []
         for row_el in ws_root.iter():
             if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
                 continue
@@ -1103,13 +1146,16 @@ def _read_xlsx_rows(path: Path) -> list[list[str]]:
                         if ctype == "s" and raw_v.isdigit():
                             s_idx = int(raw_v)
                             val = shared_strings[s_idx] if s_idx < len(shared_strings) else raw_v
+                        elif ctype == "b":
+                            val = "TRUE" if raw_v == "1" else "FALSE"
                         elif ctype in ("", "n"):
                             val = _ExcelNumber(raw_v.strip())
                         else:
                             val = raw_v
                 row_map[col_idx] = val if isinstance(val, _ExcelNumber) else val.strip()
             if max_col >= 0:
-                rows.append([row_map.get(i, "") for i in range(max_col + 1)])
+                line = int(row_el.get("r", len(rows) + 1))
+                rows.append((line, [row_map.get(i, "") for i in range(max_col + 1)]))
         return rows
 
 
@@ -1120,10 +1166,10 @@ def _read_table_dicts(path: Path) -> list[dict[str, str]]:
         raw_rows = _read_xlsx_rows(path)
         if not raw_rows:
             return []
-        headers = [h.strip() for h in raw_rows[0]]
+        headers = [h.strip() for h in raw_rows[0][1]]
         return [
             {"__line__": str(n), **{headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}}
-            for n, r in enumerate(raw_rows[1:], 2)
+            for n, r in raw_rows[1:]
             if any(cell.strip() for cell in r)
         ]
 
@@ -1185,7 +1231,7 @@ def _parse_float_cell(raw: Optional[str], site: str = "US", currency: str = "",
     if "," in text:
         if german and re.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", text):
             text = text.replace(".", "").replace(",", ".")
-        elif not german and re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", text):
+        elif not german and re.fullmatch(r"[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?", text):
             text = text.replace(",", "")
         else:
             raise ValueError(f"数字格式不明 {raw!r}，请核对站点和小数点")
@@ -1281,9 +1327,15 @@ def table_to_batch_items(
     skipped: Optional[list[int]] = None,
     default_unit: Optional[str] = None,
     number_format: str = "auto",
+    weight_number_format: Optional[str] = None,
+    skipped_zero: Optional[list[int]] = None,
+    default_size_tier: str = "auto",
+    default_category: str = "standard",
 ) -> list[dict[str, Any]]:
     """Convert Amazon Seller Central CSV/TSV/XLSX (with cost column) to batch items."""
     raw_rows = _read_table_dicts(path)
+    if skipped_zero is None:
+        skipped_zero = []
     items: list[dict[str, Any]] = []
 
     for idx, row in enumerate(raw_rows, start=2):
@@ -1298,6 +1350,28 @@ def table_to_batch_items(
 
             def number(raw, currency=""):
                 return _parse_float_cell(raw, site_code, currency, number_format)
+
+            qty_val = number(
+                _pick_col(
+                    norm,
+                    (
+                        "qty",
+                        "quantity",
+                        "available",
+                        "afn_fulfillable_quantity",
+                        "average_quantity_on_hand",
+                        "库存",
+                        "数量",
+                    ),
+                )
+            )
+            if qty_val is not None:
+                qty_val = _integer(qty_val, "库存")
+                if qty_val == 0:
+                    if table_buckets(norm, number):
+                        raise ValueError("库龄桶与零库存不符")
+                    skipped_zero.append(idx)
+                    continue
 
             cost_val = number(
                 _pick_col(
@@ -1368,7 +1442,10 @@ def table_to_batch_items(
                     buckets[0].update(low=age_val, high=age_val, age=age_val)
                 age_val = buckets[0]["age"]
 
-            w_g = None
+            def weight_number(raw):
+                return _parse_float_cell(raw, site_code, number_format=weight_number_format or number_format)
+
+            weights = []
             w_unit = _pick_col(norm, ("weight_unit", "weight_units", "重量单位"))
             for default, names in (
                 ("g", ("weight_g", "克重", "重量(g)", "重量g")),
@@ -1377,29 +1454,18 @@ def table_to_batch_items(
                 ("kg", ("weight_kg", "重量(kg)")),
                 ("", ("weight", "item_weight", "重量")),
             ):
-                raw = _pick_col(norm, names)
-                if raw:
+                for name in names:
+                    raw = norm.get(name)
+                    if not raw:
+                        continue
                     if default and w_unit and WEIGHTS.get(w_unit.lower()) != WEIGHTS[default]:
                         raise ValueError("重量列单位冲突")
-                    n, factor = measurement(raw, default or w_unit or "", WEIGHTS, number)
-                    if w_g is not None and not math.isclose(w_g, n * factor, rel_tol=0.001):
-                        raise ValueError("重量列数值冲突")
-                    w_g = n * factor
+                    try:
+                        n, factor = measurement(raw, default or w_unit or "", WEIGHTS, weight_number)
+                    except ValueError as exc:
+                        raise ValueError(f"重量列（可单独指定 --weight-number-format）：{exc}") from exc
+                    weights.append(n * factor)
 
-            qty_val = number(
-                _pick_col(
-                    norm,
-                    (
-                        "qty",
-                        "quantity",
-                        "available",
-                        "afn_fulfillable_quantity",
-                        "average_quantity_on_hand",
-                        "库存",
-                        "数量",
-                    ),
-                )
-            )
             daily_val = number(_pick_col(norm, ("daily_sales", "日销", "日均销量")))
             if daily_val is None:
                 t30 = number(_pick_col(norm, ("units_shipped_t30", "30天销量")))
@@ -1430,8 +1496,10 @@ def table_to_batch_items(
                 item["months"] = int(months_val)
             elif default_months is not None:
                 item["months"] = default_months
-            if w_g is not None:
-                item["weight_g"] = w_g
+            if weights:
+                dims = parse_volume_input(vol_field, unit_field)[2] if len(weights) > 1 else None
+                item["weight_g"] = _resolve_weights(weights, site_code, dims, size_raw or default_size_tier,
+                                                    cat_raw or default_category)
             for field, raw in (
                 ("fx", _pick_col(norm, ("fx", "汇率"))),
                 ("start_month", _pick_col(norm, ("start_month", "month", "起始月份"))),
@@ -1448,7 +1516,7 @@ def table_to_batch_items(
                 qty_val = count
                 item["age_buckets"] = buckets
             if qty_val is not None:
-                item["qty"] = _integer(qty_val, "库存", 1)
+                item["qty"] = qty_val
             if daily_val is not None:
                 item["daily_sales"] = daily_val
             if season := _pick_col(norm, ("season", "季节")):
@@ -1466,6 +1534,8 @@ def table_to_batch_items(
             raise ValueError(f"第 {idx} 行：{exc}") from exc
 
     if not items:
+        if skipped_zero:
+            raise ValueError(f"无可评估商品，跳过零库存 {len(skipped_zero)} 行，其余行缺少有效成本")
         raise ValueError(f"表格中未找到有效 RMB 成本，跳过 {len(raw_rows)} 行")
     return items
 
@@ -1645,6 +1715,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--batch-stdin", action="store_true", help="从 stdin 读取批量 JSON 数组")
     p.add_argument("--number-format", choices=("auto", "de", "decimal-dot"), default="auto",
                    help="表格文本数字格式。德站三位小数有歧义时需明确指定，XLSX 数值按原值读取")
+    p.add_argument("--weight-number-format", choices=("auto", "de", "decimal-dot"),
+                   help="只覆盖重量列的文本数字格式，例如德式金额搭配点小数重量")
     p.add_argument("--table-file", type=str, help="直接读取卖家后台导出的 CSV/TSV/XLSX 表格路径")
     p.add_argument("--out-csv", type=str, help="可选：将批量计算结果导出为 CSV 路径")
     p.add_argument("--default-site", type=str, default="US", help="表格缺站点列时的默认站点 (默认 US)")
@@ -1660,11 +1732,12 @@ def main() -> int:
             stream.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args()
-    if args.number_format != "auto" and not args.table_file:
-        parser.error("--number-format 仅适用于表格")
+    if (args.number_format != "auto" or args.weight_number_format) and not args.table_file:
+        parser.error("--number-format 和 --weight-number-format 仅适用于表格")
 
     if args.table_file or args.batch_file or args.batch_stdin:
         skipped = []
+        skipped_zero = []
         if sum(map(bool, (args.table_file, args.batch_file, args.batch_stdin))) != 1:
             parser.error("只能选择一个批量入口")
         if any(
@@ -1690,6 +1763,10 @@ def main() -> int:
                 skipped=skipped,
                 default_unit=args.unit,
                 number_format=args.number_format,
+                weight_number_format=args.weight_number_format,
+                skipped_zero=skipped_zero,
+                default_size_tier=args.size_tier,
+                default_category=args.category,
             )
         else:
             raw_text = (
@@ -1699,8 +1776,8 @@ def main() -> int:
         if not isinstance(items, list) or not items:
             parser.error("批量输入必须是非空数据列表")
         for row in items:
-            if not isinstance(row, dict) or row.get("cost_rmb") is None:
-                parser.error("每行必须是包含 cost_rmb 的对象")
+            if not isinstance(row, dict):
+                parser.error("每行必须是对象")
             if not row.get("site") and not row.get("site_code"):
                 row["site"] = args.site or args.default_site
             for k, v in dict(
@@ -1716,6 +1793,8 @@ def main() -> int:
                 if row.get(k) is None and v is not None:
                     row[k] = v
         batch_res = evaluate_batch(items, use_live_fx=args.live_fx)
+        if skipped_zero:
+            batch_res["summary"].update(skipped_zero_qty_count=len(skipped_zero), skipped_zero_qty_rows=skipped_zero)
         batch_res["summary"].update(skipped_cost_count=len(skipped), skipped_cost_rows=skipped)
         if args.out_csv:
             export_batch_csv(batch_res, Path(args.out_csv))
@@ -1733,7 +1812,7 @@ def main() -> int:
     site_code = normalize_site(args.site)
     default_unit = normalize_vol_unit(args.unit, SITES[site_code].vol_unit)
     vol_val, parsed_unit, dims = parse_volume_input(args.vol, default_unit)
-    weight_g = _weight_grams(args.weight_g, args.weight_lb)
+    weight_g = _weight_grams(args.weight_g, args.weight_lb, site_code, dims, args.size_tier, args.category)
 
     res = evaluate_clearance(
         site_code=site_code,

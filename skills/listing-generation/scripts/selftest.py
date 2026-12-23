@@ -4948,6 +4948,48 @@ class PlanBRegressionTests(unittest.TestCase):
             [2],
         )
 
+    def test_unit_words_pack_counts_and_electrical_specs(self):
+        for source, target, valid in [
+            ("10 centimeters", "10厘米", True), ("5 pounds", "5磅", True),
+            ("500 milliliters", "500毫升", True), ("1 kilogram", "1千克", True),
+            ("1 kg", "1千克", True), ("1 kg", "1 千克", True),
+            ("2x500ml", "2瓶，每瓶500毫升", True), ("2x500ml", "2瓶，每瓶600毫升", False),
+            ("2x500ml", "3瓶，每瓶500毫升", False),
+            ("Version 2.10", "版本2.1", False), ("USB 3.0", "USB 3", False),
+            ("Version 2.10", "版本2.10", True), ("1.0 kg", "1公斤", True),
+            ("", "功率1000 W", False), ("", "电压24V", False), ("", "电池容量5000 mAh", False),
+            ("24 V and 100 watts", "24伏特和100瓦", True), ("24V", "24瓦", False),
+            ("5000 mAh", "5000毫安时", True), ("5G", "5G", True),
+        ]:
+            with self.subTest(source=source, target=target):
+                data = valid_us_data()
+                if source:
+                    data["bullets"][1] += " " + source
+                data["translations"]["bullets"][1] += "，" + target
+                codes = failure_codes(data)
+                self.assertEqual(not codes, valid, codes)
+
+    def test_decimal_identifiers_and_measures_are_independent(self):
+        for source, target, valid in [
+            ("USB 3.0", "USB3.0", True), ("USB3.0", "USB3", False),
+            ("24 V 1.0 A", "24伏 1安", True), ("24 V 1.0 A", "24伏 2安", False),
+            ("V 1.0", "版本1", False), ("USB 3.0,1.0 kg", "USB 3.0，1千克", True),
+            ("2x4 in black", "黑色 2×4", True), ("2x4 in black", "黑色 3×4", False),
+            ("2x4 in", "2×4 英寸", True), ("2x4 in", "2×4", False),
+            ("Model 1.0, 1.0 kg", "型号1，1.0 kg", False),
+            ("Version 2.10", "版本 2.1，重量 2.10 kg", False),
+            ("2x2ml", "3瓶，每瓶2毫升", False), ("2x2ml", "两瓶，每瓶2毫升", True),
+            ("2x500ml", "2×500毫升", True), ("2 A", "2安", True),
+            ("1 kg", "一千克", True), ("1.0 kW", "1千瓦", True),
+            ("1 installation kit", "1安装套件", True), ("2 tiles", "2瓦片", True),
+            ("2.4 GHz", "2.4千赫兹", False), ("5G", "5G", True),
+            ("10 Zentimeter", "10厘米", True), ("1 Kilogramm", "1千克", True),
+        ]:
+            with self.subTest(source=source, target=target):
+                results = []
+                validate_final.translation_consistency(results, "Title", source, target, [])
+                self.assertEqual(not any(r.level == "FAIL" for r in results), valid, results)
+
     def test_bidirectional_specs(self):
         data = valid_us_data()
         data["translations"]["bullets"][1] += "，容量 500 ml"

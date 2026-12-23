@@ -2113,6 +2113,18 @@ def attribution_headers(headers: list[str]) -> list[str]:
     return resolve_attribution(headers)[0]
 
 
+def _shop_names(record: dict[str, Any]) -> set[str]:
+    """Retain contradictory aliases instead of silently choosing the first one."""
+    names = {clean_text(record.get(column)) for column in PLACEMENT_SHOP_COLUMNS}
+    names.discard("")
+    return names
+
+
+def _report_shop(record: dict[str, Any]) -> str:
+    names = _shop_names(record)
+    return next(iter(names)) if len(names) == 1 else ""
+
+
 def validated_ad_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ad_tables = [table for table in tables if all(col in table["headers"] for col in REQUIRED_AD_COLUMNS)]
     windows = {table.get("attribution_window") or "unspecified" for table in ad_tables if table.get("records")}
@@ -2122,6 +2134,20 @@ def validated_ad_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "广告工作表或对比期的归因窗口不同，请统一订单和销售额的统计天数。",
             {"reason": "ambiguous_attribution_window", "windows": sorted(windows)},
         )
+    # Campaign-level metrics have no store dimension. Never pool known
+    # distinct stores, including an explicitly supplied comparison period.
+    shops = set()
+    for table in ad_tables:
+        if not any(col in table["headers"] for col in PLACEMENT_SHOP_COLUMNS):
+            continue
+        for record in table.get("records", []):
+            shops.update(_shop_names(record))
+            if len(shops) > 1:
+                raise ActionRequired(
+                    "fix_input_file", "搜索词报表或对比期包含不同店铺，请按同一店铺拆分后分析。",
+                    {"reason": "multiple_search_shops", "sheet": table.get("sheet"),
+                     "row": record.get("__source_row")},
+                )
     return ad_tables
 
 
@@ -4474,18 +4500,16 @@ def placement_metric_row() -> dict[str, Any]:
 
 def aggregate_placement_rows(
     tables: list[dict[str, Any]],
-    columns: dict[str, str | None],
     campaigns: set[str],
     start: str | None = None,
     end: str | None = None,
     marketplace: str | None = None,
 ) -> list[dict[str, Any]]:
-    if not columns.get("date") or not columns.get("campaign") or not columns.get("placement"):
-        return []
     start_date = date.fromisoformat(start) if start else None
     end_date = date.fromisoformat(end) if end else None
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     for table in tables:
+        columns = table["placement_columns"]
         for record in table.get("records", []):
             parsed_dates = parse_date_candidates(record.get(columns["date"]), marketplace)
             if len(parsed_dates) != 1:
@@ -4559,66 +4583,77 @@ def build_placement_analysis(
             "placement_actions": [],
             "campaign_placement_metrics": [],
         }
-    table = next((item for item in placement_tables if item.get("records")), None)
-    if not table:
-        return {"status": "invalid_schema", "enabled": False, "reason": "empty_placement_workbook"}
-    columns = placement_columns(table.get("headers", []))
-    required = ["date", "shop", "campaign", "placement", "impressions", "clicks", "spend", "orders", "sales"]
-    missing = [key for key in required if not columns.get(key)]
-    if missing:
-        return {
-            "status": "invalid_schema",
-            "enabled": False,
-            "reason": "missing_required_placement_columns",
-            "missing_columns": missing,
-            "headers": table.get("headers", []),
-        }
-    placement_shops = {
-        clean_text(record.get(columns["shop"]))
-        for item in placement_tables
-        for record in item.get("records", [])
-        if clean_text(record.get(columns["shop"]))
-    }
+    # Later bid recommendations are keyed by campaign name. Establish a
+    # single search shop before joining or aggregating any placement rows.
+    try:
+        source_ad_tables = validated_ad_tables(source_ad_tables)
+    except ActionRequired as exc:
+        if exc.details.get("reason") != "multiple_search_shops":
+            raise
+        return {"status": "shop_unverifiable", "enabled": False, **exc.details}
     search_shops = {
-        clean_text(record.get(column))
-        for item in source_ad_tables
-        for record in item.get("records", [])
-        for column in (columns_present(item.get("headers", []), ["店铺名称", "店铺", "Store"]))
-        if clean_text(record.get(column))
+        _report_shop(record)
+        for item in source_ad_tables for record in item.get("records", [])
     }
-    if not placement_shops or not search_shops:
+    if len(search_shops) != 1 or "" in search_shops:
         return {
-            "status": "shop_unverifiable",
-            "enabled": False,
-            "reason": "placement_or_search_term_shop_missing",
-            "placement_shops": sorted(placement_shops),
-            "search_shops": sorted(search_shops),
+            "status": "shop_unverifiable", "enabled": False,
+            "reason": "search_term_single_shop_required", "search_shops": sorted(search_shops),
         }
-    if placement_shops and search_shops and not placement_shops.intersection(search_shops):
+    shop = next(iter(search_shops))
+    placement_shops = set()
+    selected = []
+    required = ["date", "shop", "campaign", "placement", "impressions", "clicks", "spend", "orders", "sales"]
+    for item in placement_tables:
+        if not item.get("records"):
+            continue
+        columns = placement_columns(item["headers"])
+        records = []
+        for record in item["records"]:
+            owner = _report_shop(record)
+            if not owner:
+                return {"status": "shop_unverifiable", "enabled": False,
+                        "reason": "placement_shop_missing_or_conflicting", "sheet": item.get("sheet"),
+                        "row": record.get("__source_row")}
+            placement_shops.add(owner)
+            if owner == shop:
+                records.append(record)
+        if not records:
+            continue
+        missing = [key for key in required if not columns.get(key)]
+        if missing:
+            return {
+                "status": "invalid_schema", "enabled": False,
+                "reason": "missing_required_placement_columns", "missing_columns": missing,
+                "sheet": item.get("sheet"), "headers": item["headers"],
+            }
+        selected.append({**item, "records": records, "placement_columns": columns})
+    if not placement_shops:
+        return {"status": "invalid_schema", "enabled": False, "reason": "empty_placement_workbook"}
+    if not selected:
         return {
-            "status": "shop_mismatch",
-            "enabled": False,
+            "status": "shop_mismatch", "enabled": False,
             "reason": "placement_shop_does_not_match_search_term_shop",
-            "placement_shops": sorted(placement_shops),
-            "search_shops": sorted(search_shops),
+            "placement_shops": sorted(placement_shops), "search_shops": sorted(search_shops),
         }
-    search_campaign_column = next(
-        (column for column in CAMPAIGN_COLUMNS if any(column in item.get("headers", []) for item in source_ad_tables)),
-        None,
-    )
+    placement_tables = selected
+    windows = {item.get("attribution_window") or "unspecified"
+               for item in source_ad_tables + placement_tables if item.get("records")}
+    if len(windows) > 1:
+        return {
+            "status": "attribution_mismatch", "enabled": False,
+            "reason": "placement_and_search_term_attribution_windows_differ", "windows": sorted(windows),
+        }
+    columns = selected[0]["placement_columns"]
     search_campaigns = {
-        normalize_campaign_name(record.get(search_campaign_column))
-        for item in source_ad_tables
-        for record in item.get("records", [])
-        if search_campaign_column and normalize_campaign_name(record.get(search_campaign_column))
+        normalize_campaign_name(first_text(record, CAMPAIGN_COLUMNS))
+        for item in source_ad_tables for record in item.get("records", [])
     }
     placement_campaigns = {
-        normalize_campaign_name(record.get(columns["campaign"]))
-        for item in placement_tables
-        for record in item.get("records", [])
-        if normalize_campaign_name(record.get(columns["campaign"]))
+        normalize_campaign_name(record.get(item["placement_columns"]["campaign"]))
+        for item in placement_tables for record in item["records"]
     }
-    campaigns = search_campaigns.intersection(placement_campaigns)
+    campaigns = search_campaigns.intersection(placement_campaigns) - {""}
     if not campaigns:
         return {
             "status": "no_campaign_overlap",
@@ -4652,7 +4687,6 @@ def build_placement_analysis(
         }
     recent_metrics = aggregate_placement_rows(
         placement_tables,
-        columns,
         campaigns,
         (recent_range or {}).get("start"),
         (recent_range or {}).get("end"),
@@ -4660,7 +4694,6 @@ def build_placement_analysis(
     )
     baseline_metrics = aggregate_placement_rows(
         placement_tables,
-        columns,
         campaigns,
         (baseline_range or {}).get("start"),
         (baseline_range or {}).get("end"),
@@ -4920,7 +4953,9 @@ def build_placement_analysis(
         "enabled": True,
         "reason": "placement_file_valid_and_campaigns_joined",
         "columns": columns,
-        "placement_shops": sorted(placement_shops),
+        "placement_shops": [shop],
+        "excluded_placement_shops": sorted(placement_shops - search_shops),
+        "attribution_window": next(iter(windows)),
         "search_shops": sorted(search_shops),
         "campaign_count": len(campaigns),
         "campaigns": sorted(campaigns),
@@ -10509,11 +10544,15 @@ def _run_analysis() -> int:
         profit_acos_cap,
     )
     if args.placement_file and placement_analysis.get("status") != "ok":
-        raise ActionRequired(
-            "fix_placement_input",
-            f"广告位报表无法作为匹配证据：{placement_analysis.get('reason') or placement_analysis.get('status')}。",
-            placement_analysis,
-        )
+        reason = placement_analysis.get("reason") or placement_analysis.get("status")
+        guidance = {
+            "placement_and_search_term_attribution_windows_differ": "请统一广告位和搜索词报表各工作表的订单、销售额归因天数。",
+            "search_term_single_shop_required": "请提供带有同一店铺名称的搜索词报表。",
+            "placement_shop_missing_or_conflicting": "请补齐广告位报表的店铺名称，并核对同一行的店铺列是否一致。",
+            "placement_shop_does_not_match_search_term_shop": "请提供与搜索词报表同一店铺的广告位报表。",
+        }
+        raise ActionRequired("fix_placement_input", guidance.get(reason, f"广告位报表无法作为匹配证据：{reason}。"),
+                             placement_analysis)
     enrich_ad_data_with_action_eligibility(ad_data, profit_acos_cap)
     enrich_ad_data_with_action_eligibility(baseline_ad_data, profit_acos_cap)
     scoped_conflict_evidence = build_scoped_conflict_evidence(
