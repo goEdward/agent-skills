@@ -31,7 +31,7 @@ Instead, always extract the raw inputs from the user and run `scripts/fba_cleara
 - `UK` (`GBP`, billed per `ft³`, aged surcharge starts at day 241)
 - Default size tier: **Auto-detected when `LxWxH` dimensions are given** (`--size-tier auto`, default):
   - When `LxWxH` (e.g. `20x15x5` cm or `19x10x5in`) is passed, the script automatically classifies **Small Standard / Large Standard / Envelope / Small Parcel / Standard Parcel** (`standard` billing) vs. **Oversize** (`oversize` billing) using US (`18"×14"×8"` / 20 lb) and DE/UK (`45×34×26 cm` / 11.9 kg / 7.96 kg dim-weight) limits.
-  - When only scalar volume (`0.142`) is given without dimensions, it defaults to `standard` unless `--size-tier oversize` is specified.
+  - When only scalar volume (`0.142`) is given without dimensions, the calculator rules out standard size when the volume or weight exceeds its envelope. Otherwise verify the assumed size tier.
 - Category supports `--category standard` (general), `--category apparel` (clothing/shoes/bags), and `--category hazmat` (dangerous goods). Both English and Chinese aliases are accepted directly by the script. See `references/fee-schedules-2026.md`.
 
 ## Batch checks
@@ -52,9 +52,9 @@ Verify the user provided:
    - Dimensions (`20x15x5` in cm, or `10x8x2in` in inches).
 
 Optional inputs (pass directly to script whenever mentioned, without pre-converting):
-- `age_days`: current inventory age in days (if omitted and user asks about aged stock, run with `0` or ask; if user provides a range/tier like "270天+", clarify or pass the boundary and note it).
+- `age_days`: current inventory age in days (if omitted, preserve the unknown age and ask; if user provides a range/tier like "270天+", clarify or pass the boundary and note it).
 - `months`: expected months left to clear (or pass `qty` + `daily_sales` so the script computes months automatically).
-- `weight_g` or `weight_lb`: enables exact removal / disposal / liquidation fee comparison.
+- `weight_g` or `weight_lb`: enables exit fee estimates. Verify chargeable weight and liquidation eligibility.
 - `expected_net_payout` (JSON/table alias `net_payout`, CLI `--net-payout`; never pass conflicting values): expected post-fee net cash payout per unit in marketplace currency (selling price minus referral fee, FBA fulfillment fee, and ad spend).
 - `fx` / `--live-fx`: use `--live-fx` when user asks for current exchange rate or wants fresh conversion (falls back cleanly to built-in rates if offline).
 
@@ -95,7 +95,7 @@ If `--months` is not specified for a slow SKU, you may run `--months 1` and `--m
 Using only the exact numbers from the JSON output:
 - 零日销且无期限时，`NEEDS_HORIZON` 仅预览首月成本，不建议继续或移除。另算 1、3 个月持有情景，明确无清完日期。用户已定期限则只按指定期限试算。分批卖出时注明整批费用按期初件数全程在库，不能当作逐月售出预测。
 - 标明 2026 费表。美国站观察期跨入 2027 年 2 月及以后时，先核实适用的官方费表，未核实时只列旧费表情景，不作确定性结论。
-- For a defined horizon, lead with the **verdict** (`KEEP_CLEARING` / `BORDERLINE` / `STOP_OR_FLASH_CLEAR`) and the **50% landed-cost remaining value & retention %**.
+- Only when issues is empty, lead with the **verdict** (`KEEP_CLEARING` / `BORDERLINE` / `STOP_OR_FLASH_CLEAR`) and the **50% landed-cost remaining value & retention %**.
 - Show a compact breakdown: exchange rate used, converted total cost & 50% benchmark, monthly base storage + aged surcharge (explicitly highlight if `min_unit_triggered` is `true` at 366+ days), and cumulative cost over the clearance window.
 - If `weight_g` was provided, show disposal vs. local removal vs. liquidation fee reference.
 - Remind about key operational dates when relevant: aged inventory snapshots occur on the **15th of each month**, and Amazon US has announced consolidating aged/utilization fees into age-based storage rates starting **February 1, 2027**.
@@ -104,3 +104,9 @@ Using only the exact numbers from the JSON output:
 
 - 同一份德站表格混用德式金额与点小数重量时，确认重量格式后单独加 `--weight-number-format decimal-dot`。例如 `€2,50` 和 `1.250 kg` 可一起读取。多列重量若跨计费档位，先核对原始重量。
 - 批量结果的 `skipped_zero_qty_rows` 列出跳过的零库存行（表格行号或从 1 开始的 JSON 序号）。负库存和库龄桶合计冲突需要核对。只提供体积时，重量超过标准件上限按大件计，其他商品仍需长宽高确认尺寸档。
+
+### 费用证据与输入安全
+
+- 用 --as-of YYYY-MM-DD 指明站点当地的库龄日期。已知最后在库日时一并传入 --exit-date YYYY-MM-DD，包含当天，不同时传 --months。仅提供 --year 和 --month 时，按月中快照库龄和整月持有计算。美国站 2027 年 2 月及以后、德英站 2027 年 4 月及以后只显示旧费率对照。存在 issues 时先报告原因和缺口，不给确定结论。未提供日期时核对默认本机日期与站点时差。
+- 美国站用 --utilization-rate 提供已核实的每月每立方英尺附加费率。确认不适用时填 0，未知时只展示未含该项的基线。--billed-weight-g 填后台核实的退出计费重，另需实重。核查清算资格，未覆盖的特殊清算费率留空。库龄未知、期限不足、尺寸冲突时先补证。
+- 多个可见工作表用 --sheet 选定。公式请重算后提供值表。总成本列用 --cost-basis batch 或 unit，混合格式用 --cost-number-format decimal-dot 或 de。核对平均在库量与当前件数，重复 SKU 需补店铺、仓库或批次。CSV 须指定新文件，公式前缀及前导零会加单引号，请以 JSON 核对原始标识并复核 excluded 和 known_subtotal。

@@ -9,6 +9,11 @@ and batch totals are computed deterministically without LLM mental arithmetic.
 from __future__ import annotations
 
 import argparse
+import calendar
+import io
+import os
+import posixpath
+import tempfile
 import csv
 from dataclasses import dataclass
 from datetime import date
@@ -373,8 +378,20 @@ CATEGORY_ALIASES: dict[str, str] = {
     "footwear": "apparel",
     "bags": "apparel",
     "handbags": "apparel",
-    "jewelry": "apparel",
-    "watches": "apparel",
+    "jewelry": "accessory",
+    "jewellery": "accessory",
+    "watches": "accessory",
+    "watch": "accessory",
+    "luggage": "accessory",
+    "行李箱": "accessory",
+    "行李": "accessory",
+    "suitcases": "accessory",
+    "手袋": "apparel",
+    "背包": "apparel",
+    "accessory": "accessory",
+    "eyewear": "apparel",
+    "眼镜": "apparel",
+    "backpacks": "apparel",
     "服装": "apparel",
     "服饰": "apparel",
     "衣服": "apparel",
@@ -382,8 +399,8 @@ CATEGORY_ALIASES: dict[str, str] = {
     "鞋靴": "apparel",
     "箱包": "apparel",
     "包": "apparel",
-    "珠宝": "apparel",
-    "手表": "apparel",
+    "珠宝": "accessory",
+    "手表": "accessory",
     "hazmat": "hazmat",
     "dangerous": "hazmat",
     "dangerous goods": "hazmat",
@@ -453,10 +470,13 @@ def fetch_live_fx_to_cny(currency: str, timeout_sec: float = 3.0) -> Optional[fl
     try:
         with urlopen(url, timeout=timeout_sec) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
-        rate = payload.get("rates", {}).get("CNY")
-        if isinstance(rate, (int, float)) and rate > 0:
+        if (not isinstance(payload, dict) or payload.get("result") != "success"
+                or payload.get("base_code") != currency.upper() or not isinstance(payload.get("rates"), dict)):
+            return None
+        rate = payload["rates"].get("CNY")
+        if type(rate) in (int, float) and math.isfinite(rate) and round(rate, 4) > 0:
             return round(float(rate), 4)
-    except (URLError, TimeoutError, ValueError, OSError):
+    except (URLError, TimeoutError, ValueError, OSError, OverflowError):
         return None
     return None
 
@@ -588,6 +608,8 @@ def compute_month_fees(
     size_tier: str = "standard",
 ) -> tuple[float, float, bool, AgedTier]:
     """Return (base_fee, aged_fee, min_unit_triggered, tier) for one month."""
+    if season_override not in (None, "peak", "offpeak"):
+        raise ValueError("季节应为 peak 或 offpeak")
     if season_override == "peak":
         peak = True
     elif season_override == "offpeak":
@@ -596,14 +618,14 @@ def compute_month_fees(
         peak = is_peak_month(month_num)
 
     offpeak_rate, peak_rate = site.base_rates.get(
-        (size_tier.lower(), category.lower()),
+        (size_tier.lower(), "standard" if category == "accessory" else category.lower()),
         site.base_rates[("standard", "standard")],
     )
     base_rate = peak_rate if peak else offpeak_rate
     base_fee = vol_in_site_unit * base_rate
 
     tier = get_aged_tier(site, age_days)
-    if category.lower() == "apparel" and age_days <= site.apparel_exempt_max_days:
+    if category.lower() in ("apparel", "accessory") and age_days <= site.apparel_exempt_max_days:
         return base_fee, 0.0, False, AgedTier(0, site.apparel_exempt_max_days, 0.0)
 
     vol_aged = vol_in_site_unit * tier.rate_per_unit_vol
@@ -645,7 +667,7 @@ def evaluate_clearance(
     cost_rmb: float,
     volume_val: float,
     volume_unit: str,
-    age_days: int = 0,
+    age_days: Optional[int] = None,
     months: Optional[int] = None,
     start_month: Optional[int] = None,
     season_override: Optional[str] = None,
@@ -663,10 +685,25 @@ def evaluate_clearance(
     threshold_ratio: float = 0.70,
     fx_cache: Optional[dict[str, tuple[float, str]]] = None,
     age_buckets: Optional[list[dict[str, int]]] = None,
+    start_year: Optional[int] = None,
+    as_of: Optional[str] = None,
+    utilization_rate: Optional[float] = None,
+    billed_weight_g: Optional[float] = None,
+    exit_date: Optional[str] = None,
 ) -> dict[str, Any]:
     """Run full clearance vs. removal evaluation and return structured results."""
     code = normalize_site(site_code)
-    age_days = _integer(age_days, "age_days")
+    explicit_age = age_days is not None
+    age_days = _integer(age_days, "age_days") if explicit_age else 0
+    issues = []
+    notes = []
+    for name, value in (("utilization_rate", utilization_rate), ("billed_weight_g", billed_weight_g)):
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            raise ValueError(f"{name} 应为非负有限数值")
+    if billed_weight_g == 0 or (billed_weight_g and weight_g and billed_weight_g < weight_g):
+        raise ValueError("计费重须大于零且不低于实重")
+    if utilization_rate is not None and code != "US":
+        raise ValueError("仅支持美国站提供利用率附加费率")
     if qty is not None:
         qty = _integer(qty, "qty", 1)
     if months is not None:
@@ -677,6 +714,13 @@ def evaluate_clearance(
         raise ValueError("重量必须为正数")
     if age_buckets is not None:
         age_buckets = _validated_buckets(age_buckets, qty)
+        if age_buckets and explicit_age:
+            if len(age_buckets) != 1 or not age_buckets[0]["low"] <= age_days <= age_buckets[0]["high"]:
+                raise ValueError("明确库龄与库龄桶冲突")
+            age_buckets[0].update(low=age_days, high=age_days, age=age_days)
+    if not explicit_age and not age_buckets:
+        issues.append("NEEDS_AGE_CONFIRMATION")
+        notes.append("库龄未知，仅展示假设初始库龄为零的基线")
     for name, value in (("cost_rmb", cost_rmb), ("volume", volume_val), ("weight_g", weight_g),
                         ("threshold_ratio", threshold_ratio), ("threshold_usd_equiv", threshold_usd_equiv),
                         ("qty", qty), ("age_days", age_days), ("months", months)):
@@ -715,6 +759,8 @@ def evaluate_clearance(
             if live:
                 fx = live
                 fx_source = "live"
+            else:
+                fx_source = "default_after_invalid_or_unavailable_quote"
             if fx_cache is not None:
                 fx_cache[site.currency] = (fx, fx_source)
 
@@ -735,10 +781,47 @@ def evaluate_clearance(
         raise ValueError("日销必须是非负有限数值")
     if expected_net_payout is not None and not math.isfinite(expected_net_payout):
         raise ValueError("净回款必须是有限数值")
+    as_of_date = date.fromisoformat(as_of) if isinstance(as_of, str) else None
+    if as_of is not None and as_of_date is None:
+        raise ValueError("as_of 需为站点当地日期 YYYY-MM-DD")
+    if start_year is not None:
+        start_year = _integer(start_year, "start_year", 1)
+    if as_of_date and (start_month not in (None, as_of_date.month) or start_year not in (None, as_of_date.year)):
+        raise ValueError("库龄日期与起始年月冲突")
+    whole_months = not as_of_date and (start_month is not None or start_year is not None)
+    if not as_of_date:
+        today = date.today()
+        if start_month is None and start_year is None:
+            as_of_date = today
+            notes.append("未提供站点当地日期，按本机当天作为库龄起点")
+        else:
+            # Monthly projections use a snapshot age unless an actual date was provided.
+            as_of_date = date(start_year or today.year, start_month or today.month, 15)
+            notes.append("未指定 as_of，按起始月 15 日库龄和整月基础费试算")
+    cur_month = as_of_date.month
+    if as_of_date.year > 9996:
+        raise ValueError("起始年份超出范围")
+    first_offset = 0 if whole_months else as_of_date.day - 1
     months_source = "explicit"
+    last_day = None
+    if exit_date is not None:
+        if not isinstance(exit_date, str) or not as_of or months is not None:
+            raise ValueError("exit_date 需与 as_of 同用，且不与 months 同用")
+        last_day = date.fromisoformat(exit_date)
+        if last_day < as_of_date:
+            raise ValueError("最后在库日不得早于库龄日期")
+        months = (last_day.year - as_of_date.year) * 12 + last_day.month - cur_month + 1
+        months_source = "exit_date"
     if months is None:
         if qty and qty > 0 and daily_sales and daily_sales > 0:
-            months = max(1, math.ceil(qty / (daily_sales * 30.0)))
+            horizon = -first_offset
+            for months in range(1, 37):
+                year_delta, month_index = divmod(cur_month + months - 2, 12)
+                horizon += calendar.monthrange(as_of_date.year + year_delta, month_index + 1)[1]
+                if daily_sales * horizon >= qty:
+                    break
+            else:
+                raise ValueError("自动预测超过36个月，请指定较短观察期 --months")
             months_source = "estimated_from_sales"
         elif daily_sales == 0:
             # Keep a one-month cost preview without implying sell-through.
@@ -749,10 +832,44 @@ def evaluate_clearance(
             months_source = "default"
     months = max(1, int(months))
 
-    cur_month = start_month or date.today().month
+    if months > 36:
+        raise ValueError("单次最多试算36个月，请缩短观察期")
     vol_m3 = convert_volume(volume_val, volume_unit, "m3")
     vol_ft3 = convert_volume(volume_val, volume_unit, "ft3")
     vol_site = vol_ft3 if site.vol_unit == "ft3" else vol_m3
+
+    too_large = vol_ft3 > 18 * 14 * 8 / 1728 if code == "US" else vol_m3 > 45 * 34 * 26 / 1e6
+    inferred = "oversize" if too_large else detect_size_tier(code, dims, weight_g)[0]
+    if size_tier_source == "explicit" and (dims or inferred == "oversize") and inferred != size_tier:
+        issues.append("SIZE_CONFLICT")
+        notes.append(f"指定尺寸档 {size_tier} 与推算 {inferred} 冲突，仅按指定档试算，需复核")
+    elif size_tier_source == "default" and too_large:
+        size_tier, size_tier_source = "oversize", "volume_exceeds_standard"
+        detected_size_label = "大件（体积超过标准件上限，需核实三边）"
+        notes.append("已按体积排除标准件，请补充实际三边和账单费档")
+    if billed_weight_g is not None and not weight_g:
+        raise ValueError("计费重不能代替实重，请补充实重")
+    weight_basis = "confirmed" if billed_weight_g else "actual" if weight_g else "unknown"
+    if code == "US" and weight_g and not billed_weight_g:
+        weight_basis = "estimated"
+        if not dims:
+            if expected_net_payout is not None:
+                issues.append("VERIFY_BILLED_WEIGHT")
+            notes.append("缺三边，移除和弃置费用仅按实重估算，核实计费重后再比较")
+        else:
+            scale = 1 if dims[3] == "in" else 1 / 2.54
+            longest, middle, shortest = sorted((d * scale for d in dims[:3]), reverse=True)
+            if size_tier == "oversize":
+                middle, shortest = max(middle, 2), max(shortest, 2)
+            dim_lb = longest * middle * shortest / 139
+            if size_tier == "oversize" or weight_g > LB_TO_G:
+                billed_weight_g = math.ceil(max(weight_g / LB_TO_G, dim_lb)) * LB_TO_G
+                notes.append("计费重按尺寸与实重估算，特殊重件需另核后台")
+            if weight_g > 150 * LB_TO_G:
+                issues.append("VERIFY_BILLED_WEIGHT")
+    billed_weight_g = billed_weight_g or weight_g
+    if not weight_g and not dims and size_tier_source == "default":
+        notes.append("未提供重量和三边，标准件仅为假设")
 
     cost_local = cost_rmb / fx
     half_cost_local = cost_local * 0.5
@@ -763,9 +880,24 @@ def evaluate_clearance(
     total_aged = 0.0
 
     low_storage = high_storage = 0.0
+    end_of_schedule = date(2027, 2 if code == "US" else 4, 1)
+    days_held = 0
+    total_utilization = 0.0
     for i in range(months):
         m_num = ((cur_month - 1 + i) % 12) + 1
-        eff_age = age_days + i * 30
+        snapshot = date(as_of_date.year + (cur_month - 1 + i) // 12, m_num, 15)
+        in_schedule = date(2026, 1, 1) <= snapshot < end_of_schedule
+        if not in_schedule and "VERIFY_FEE_SCHEDULE" not in issues:
+            issues.append("VERIFY_FEE_SCHEDULE")
+            notes.append("超出已支持期间，仅以 2026 费率作对照，不代表实际应收费")
+        age_delta = (snapshot - as_of_date).days
+        eff_age = max(0, age_days + age_delta)
+        month_days = calendar.monthrange(snapshot.year, m_num)[1]
+        held = month_days - first_offset if i == 0 else month_days
+        if last_day and i == months - 1:
+            held -= month_days - last_day.day
+        days_held += held
+        include_snapshot = age_delta >= 0 and (not last_day or snapshot <= last_day)
         base_f, aged_f, min_trig, tier = compute_month_fees(
             site,
             vol_site,
@@ -775,6 +907,16 @@ def evaluate_clearance(
             category=category,
             size_tier=size_tier,
         )
+        utilization = 0.0
+        if code == "US" and in_schedule:
+            if utilization_rate is None and "VERIFY_UTILIZATION" not in issues:
+                issues.append("VERIFY_UTILIZATION")
+                notes.append("未核实利用率附加费，以下不含该费用。请按后台费率输入，确定豁免时填 0")
+            utilization = (utilization_rate or 0) * vol_site * held / month_days
+        total_utilization += utilization
+        base_f *= held / month_days
+        if not include_snapshot:
+            aged_f, min_trig = 0.0, False
         bucket_fees = []
         if age_buckets:
             aged_f = 0.0
@@ -782,21 +924,23 @@ def evaluate_clearance(
             for bucket in age_buckets:
 
                 def fee_at(days):
+                    if not include_snapshot:
+                        return 0.0, 0.0, False, None
                     return compute_month_fees(
-                        site, vol_site, days + i * 30, m_num, season_override, category, size_tier
+                        site, vol_site, days + age_delta, m_num, season_override, category, size_tier
                     )
 
                 _, fee, minimum, _ = fee_at(bucket["age"])
                 units = bucket["qty"]
                 aged_f += fee * units / qty
                 min_trig |= minimum
-                low_storage += (base_f + fee_at(bucket["low"])[1]) * units
-                high_storage += (base_f + fee_at(bucket["high"])[1]) * units
+                low_storage += (base_f + utilization + fee_at(bucket["low"])[1]) * units
+                high_storage += (base_f + utilization + fee_at(bucket["high"])[1]) * units
                 bucket_fees.append(
                     {
                         **bucket,
-                        "age_days": bucket["age"] + i * 30,
-                        "storage_local": round((base_f + fee) * units, 6),
+                        "age_days": max(0, bucket["age"] + age_delta),
+                        "storage_local": round((base_f + utilization + fee) * units, 6),
                     }
                 )
         total_base += base_f
@@ -809,6 +953,12 @@ def evaluate_clearance(
             {
                 "month_index": i + 1,
                 "calendar_month": m_num,
+                "snapshot": snapshot.isoformat(),
+                "snapshot_already_passed": age_delta < 0,
+                "snapshot_in_window": include_snapshot,
+                "in_schedule": in_schedule,
+                "days_held": held,
+                "utilization_fee": round(utilization, 6) if utilization_rate is not None and in_schedule else None,
                 "season": "peak" if is_pk else "offpeak",
                 "season_zh": "旺季" if is_pk else "淡季",
                 "age_days": eff_age if not age_buckets else None,
@@ -820,12 +970,12 @@ def evaluate_clearance(
                 ),
                 "base_fee": round(base_f, 6),
                 "aged_fee": round(aged_f, 6),
-                "month_total": round(base_f + aged_f, 6),
+                "month_total": round(base_f + aged_f + utilization, 6),
                 "min_unit_triggered": min_trig,
             }
         )
 
-    total_storage = total_base + total_aged
+    total_storage = total_base + total_aged + total_utilization
     remaining_half_local = half_cost_local - total_storage
     remaining_half_rmb = remaining_half_local * fx
     retention_ratio = (remaining_half_local / half_cost_local) if half_cost_local > 0 else 0.0
@@ -837,7 +987,12 @@ def evaluate_clearance(
         cross = usd_fx / fx
     threshold_local = threshold_usd_equiv * cross
 
-    removal_fee, disposal_fee, liq_proc_fee = _exit_fees(site, weight_g, size_tier, category)
+    removal_fee, disposal_fee, liq_proc_fee = _exit_fees(site, billed_weight_g, size_tier, category)
+    liquidation_status = "VERIFY_ELIGIBILITY"
+    if code == "US" and category == "hazmat":
+        liquidation_status = "INELIGIBLE_HAZMAT"
+    elif liq_proc_fee is None:
+        liquidation_status = "VERIFY_FEE_AND_ELIGIBILITY"
 
     net_after_storage = (
         (expected_net_payout - total_storage) if expected_net_payout is not None else None
@@ -895,8 +1050,41 @@ def evaluate_clearance(
         if not math.isclose(low_storage, high_storage):
             status = "NEEDS_AGE_CONFIRMATION"
             verdict = "库龄区间跨收费档，请确认各档实际天数后决策。"
+    if status in ("NEEDS_HORIZON","NEEDS_AGE_CONFIRMATION") and status not in issues:
+        issues.append(status)
+    if months_source == "zero_sales_preview" and "NEEDS_HORIZON" not in issues:
+        issues.append("NEEDS_HORIZON")
+    if net_after_storage is not None and net_after_storage < 0 and disposal_fee is None:
+        issues.append("NEEDS_EXIT_FEES")
+        notes.append("扣仓储净回款为负，缺少计费重量，不能与退出费用比较")
+    remaining_units = None
+    if qty is not None and daily_sales is not None:
+        remaining_units = max(0, qty - math.floor(min(qty, daily_sales * days_held)))
+    if remaining_units or daily_sales == 0:
+        issues.append("UNSOLD_STOCK")
+        notes.append("按当前日销无法在观察期内售罄，需比较剩余库存退出成本")
+    if issues:
+        status = ("NEEDS_HORIZON" if "NEEDS_HORIZON" in issues else
+                  "NEEDS_AGE_CONFIRMATION" if "NEEDS_AGE_CONFIRMATION" in issues else
+                  "NEEDS_CONFIRMATION")
+        verdict = "仅列情景，不作确定建议。请核对 " + ", ".join(issues)
     return {
         "sku": sku,
+        "issues": issues,
+        "notes": notes,
+        "as_of": as_of_date.isoformat(),
+        "last_day_in_stock": (last_day or snapshot.replace(day=month_days)).isoformat(),
+        "age_basis": "buckets" if age_buckets else "specified" if explicit_age else "unknown",
+        "utilization_rate": utilization_rate,
+        "total_utilization": round(total_utilization, 6) if utilization_rate is not None else None,
+        "weight_basis": weight_basis,
+        "billed_weight_g": round(billed_weight_g, 4) if billed_weight_g else None,
+        "liquidation_status": liquidation_status,
+        "liquidation_referral_pct": None if liquidation_status == "INELIGIBLE_HAZMAT" else 15,
+        "remaining_units": remaining_units,
+        "required_daily_sales": round(qty / days_held, 5) if qty else None,
+        "remaining_disposal_local": round(remaining_units * disposal_fee, 2)
+            if remaining_units is not None and disposal_fee is not None else None,
         "category": category,
         "size_tier": size_tier,
         "size_tier_label": detected_size_label,
@@ -918,6 +1106,8 @@ def evaluate_clearance(
         "months": months,
         "months_source": months_source,
         "fee_schedule": "2026",
+        "reference_only_months": [m["snapshot"][:7] for m in monthly_breakdown if not m["in_schedule"]],
+        "sales_horizon_days": days_held,
         "inventory_basis": "按期初数量全期在库计算，未扣减期间售出量",
         "monthly_breakdown": monthly_breakdown,
         "total_base": round(total_base, 4),
@@ -958,7 +1148,7 @@ def _exit_fees(site, weight_g, size_tier, category):
                 if site.oversize_disposal_fn is not None
                 else site.disposal_fn(weight_g)
             )
-        elif category in ("apparel", "hazmat") and site.special_removal_fn is not None:
+        elif category in ("apparel", "hazmat", "accessory") and site.special_removal_fn is not None:
             disposal_fee = site.special_removal_fn(weight_g)
             removal_fee = site.special_removal_fn(weight_g)
         else:
@@ -968,6 +1158,9 @@ def _exit_fees(site, weight_g, size_tier, category):
     if size_tier == "oversize" and site.oversize_liquidation_fn:
         liquidation = site.oversize_liquidation_fn
     liq_proc_fee = liquidation(weight_g) if weight_g and liquidation else None
+    if site.code == "US" and (size_tier == "oversize" or category != "standard"):
+        # Only the <= 1 lb special-handling band has been confirmed here.
+        liq_proc_fee = 0.60 if category != "hazmat" and weight_g and weight_g <= LB_TO_G else None
     return removal_fee, disposal_fee, liq_proc_fee
 
 
@@ -1010,9 +1203,11 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
     fx_cache: dict[str, tuple[float, str]] = {}
     results = []
     skipped_zero = []
+    seen = set()
     for idx, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             raise ValueError(f"第 {idx} 条应为对象")
+        item = {k:v for k,v in item.items() if not isinstance(v,str) or v.strip()}
         if item.get("qty") is not None and _integer(item["qty"], "库存") == 0:
             if item.get("age_buckets"):
                 raise ValueError(f"第 {idx} 条库龄桶与零库存不符")
@@ -1025,18 +1220,36 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             if isinstance(item.get(key), (bool, list, dict)):
                 raise ValueError(f"第 {idx} 条 {key} 不接受布尔值或复合类型")
         site_code = normalize_site(str(item.get("site") or item.get("site_code") or "US"))
+        if item.get("site_code") and normalize_site(item["site_code"]) != site_code:
+            raise ValueError(f"第 {idx} 条站点字段冲突")
+        if item.get("sku"):
+            identity = tuple(str(item.get(k) or "").strip() for k in
+                             ("store","warehouse","sku","fnsku","period","lot"))
+            if (site_code, identity) in seen:
+                raise ValueError(f"第 {idx} 条 SKU 重复，需核实店铺、仓库、时段与批次")
+            seen.add((site_code, identity))
         default_unit = normalize_vol_unit(item.get("unit"), SITES[site_code].vol_unit)
         vol_raw = item.get("vol") if item.get("vol") is not None else item.get("volume")
         if vol_raw is None:
             raise ValueError(f"第 {idx} 条缺少 vol/volume 字段")
         vol_val, parsed_unit, dims = parse_volume_input(vol_raw, default_unit)
 
+        if item.get("vol") is not None and item.get("volume") is not None:
+            other, unit, alt_dims = parse_volume_input(item["volume"], default_unit)
+            if (not math.isclose(vol_val, convert_volume(other, unit, parsed_unit), rel_tol=0.001)
+                    or (dims and alt_dims and not compatible_dims(dims, alt_dims))):
+                raise ValueError(f"第 {idx} 条体积字段冲突")
+            dims = dims or alt_dims
         res = evaluate_clearance(
+            start_year=item.get("start_year"),
+            as_of=item.get("as_of"), exit_date=item.get("exit_date"),
+            utilization_rate=item.get("utilization_rate"),
+            billed_weight_g=item.get("billed_weight_g"),
             site_code=site_code,
             cost_rmb=float(item["cost_rmb"]),
             volume_val=vol_val,
             volume_unit=parsed_unit,
-            age_days=item.get("age_days", 0),
+            age_days=item.get("age_days"),
             months=item.get("months"),
             start_month=item.get("start_month"),
             season_override=item.get("season"),
@@ -1054,6 +1267,12 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             fx_cache=fx_cache,
             age_buckets=item.get("age_buckets"),
         )
+        res.update({k: item[k] for k in ("source_line", "sheet", "cost_basis", "store", "warehouse",
+                                         "fnsku", "period", "lot", "defaults_used") if k in item})
+        if item.get("average_only") and not item.get("qty"):
+            res["notes"].append("期间平均在库数量不能用于推算当前库存，请补充当前件数")
+            res["issues"].append("MISSING_CURRENT_QTY")
+            res.update(status="NEEDS_CONFIRMATION", verdict="缺少当前库存，仅列单件费用")
         results.append(res)
 
     if skipped_zero and not results:
@@ -1062,8 +1281,8 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
         "skipped_zero_qty_count": len(skipped_zero),
         "skipped_zero_qty_rows": skipped_zero,
         "count": len(results),
-        "needs_age_confirmation": sum(r["status"] == "NEEDS_AGE_CONFIRMATION" for r in results),
-        "needs_horizon": sum(r["status"] == "NEEDS_HORIZON" for r in results),
+        "needs_age_confirmation": sum("NEEDS_AGE_CONFIRMATION" in r["issues"] for r in results),
+        "needs_horizon": sum("NEEDS_HORIZON" in r["issues"] for r in results),
         "keep_clearing": sum(1 for r in results if r["status"] == "KEEP_CLEARING"),
         "borderline": sum(1 for r in results if r["status"] == "BORDERLINE"),
         "stop_or_flash": sum(1 for r in results if r["status"] == "STOP_OR_FLASH_CLEAR"),
@@ -1079,7 +1298,20 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
         summary_rmb["total_remaining_half_rmb"] = round(
             sum(r["batch_totals"]["total_remaining_half_rmb"] for r in results), 2
         )
+    known = [r["batch_totals"] for r in results if r["batch_totals"]]
+    summary_rmb["missing_quantity"] = [r["sku"] for r in results if not r["batch_totals"]]
+    summary_rmb["known_subtotal"] = {
+        name: round(sum(entry[name] for entry in known), 2)
+        for name in ("qty", "total_cost_rmb", "total_storage_rmb")
+    }
+    summary_rmb["needs_confirmation"] = sum(bool(r["issues"]) for r in results)
     return {"items": results, "summary": summary_rmb}
+
+
+def compatible_dims(a, b):
+    def cm(dims):
+        return sorted(n * (2.54 if dims[3] == "in" else 1) for n in dims[:3])
+    return all(math.isclose(u, v, rel_tol=0.001) for u, v in zip(cm(a), cm(b)))
 
 
 def _col_letters_to_index(col_ref: str) -> int:
@@ -1095,8 +1327,8 @@ class _ExcelNumber(str):
     """Preserve raw identifier spelling and distinguish numeric XML from localized text."""
 
 
-def _read_xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
-    """Read the first worksheet of an .xlsx file using Python stdlib only."""
+def _read_xlsx_rows(path: Path, sheet=None, source=None) -> list[tuple[int, list[str]]]:
+    """Read an explicitly selected or sole visible worksheet of an .xlsx file using Python stdlib only."""
     with zipfile.ZipFile(path, "r") as zf:
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
@@ -1113,9 +1345,26 @@ def _read_xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
         sheet_names = sorted(
             n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
         )
-        if not sheet_names:
-            raise ValueError("XLSX 文件中未找到工作表")
-        ws_root = ET.fromstring(zf.read(sheet_names[0]))
+        if "xl/workbook.xml" in zf.namelist():
+            book = ET.fromstring(zf.read("xl/workbook.xml"))
+            rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            targets = {r.get("Id"): posixpath.normpath(posixpath.join("xl", r.get("Target"))).lstrip("/")
+                       for r in rels if r.get("Type","").endswith("/worksheet")
+                       and r.get("TargetMode") != "External"}
+            visible = {}
+            for s in book.findall(".//{*}sheet"):
+                rid = next((v for k,v in s.attrib.items() if k.endswith("}id")), None)
+                if s.get("state","visible") == "visible" and rid in targets:
+                    visible[s.get("name")] = targets[rid]
+        else:
+            visible = {name:name for name in sheet_names}
+        if sheet is None and len(visible) == 1:
+            sheet = next(iter(visible))
+        if sheet not in visible:
+            raise ValueError(f"请用 --sheet 指定有效可见工作表 {list(visible)}")
+        if source is not None:
+            source["sheet"] = sheet
+        ws_root = ET.fromstring(zf.read(visible[sheet]))
 
         rows: list[tuple[int, list[str]]] = []
         for row_el in ws_root.iter():
@@ -1130,6 +1379,12 @@ def _read_xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
                 col_idx = _col_letters_to_index(ref) if ref else (max_col + 1)
                 max_col = max(max_col, col_idx)
                 ctype = cell.attrib.get("t", "")
+                if ctype == "e" or cell.find("{*}f") is not None:
+                    raise ValueError(f"{sheet} {ref} 公式或错误单元格，请重算并提供粘贴为值的文件")
+                if ctype == "s":
+                    raw_index = cell.findtext("{*}v") or ""
+                    if not raw_index.isdigit() or int(raw_index) >= len(shared_strings):
+                        raise ValueError(f"{sheet} {ref} 无效共享字符串索引")
                 val = ""
                 if ctype == "inlineStr":
                     val = "".join(
@@ -1145,7 +1400,7 @@ def _read_xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
                         raw_v = v_el.text
                         if ctype == "s" and raw_v.isdigit():
                             s_idx = int(raw_v)
-                            val = shared_strings[s_idx] if s_idx < len(shared_strings) else raw_v
+                            val = shared_strings[s_idx]
                         elif ctype == "b":
                             val = "TRUE" if raw_v == "1" else "FALSE"
                         elif ctype in ("", "n"):
@@ -1159,14 +1414,21 @@ def _read_xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
         return rows
 
 
-def _read_table_dicts(path: Path) -> list[dict[str, str]]:
+def checked_headers(headers):
+    keys = [re.sub(r"[\s\-]+", "_", name.strip().lower()) for name in headers if name.strip()]
+    if len(keys) != len(set(keys)) or "__line__" in keys:
+        raise ValueError("重复或冲突表头，请核对列名")
+
+
+def _read_table_dicts(path: Path, sheet=None, source=None, delimiter=None) -> list[dict[str, str]]:
     """Read CSV, TSV, TXT, or XLSX file into a list of normalized header->value dicts."""
     suffix = path.suffix.lower()
     if suffix == ".xlsx":
-        raw_rows = _read_xlsx_rows(path)
+        raw_rows = _read_xlsx_rows(path, sheet, source)
         if not raw_rows:
             return []
         headers = [h.strip() for h in raw_rows[0][1]]
+        checked_headers(headers)
         return [
             {"__line__": str(n), **{headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}}
             for n, r in raw_rows[1:]
@@ -1184,9 +1446,17 @@ def _read_table_dicts(path: Path) -> list[dict[str, str]]:
     if text is None:
         raise ValueError(f"无法解码表格文件: {path}")
 
-    sample = text.splitlines()[0] if text else ""
-    delimiter = "\t" if "\t" in sample else ";" if ";" in sample else ","
-    reader = csv.DictReader(text.splitlines(), delimiter=delimiter)
+    if not delimiter:
+        possible = []
+        for candidate in ("\t",";",","):
+            headers = next(csv.reader(io.StringIO(text), delimiter=candidate), [])
+            if len(headers) > 1:
+                possible.append(candidate)
+        if len(possible) != 1:
+            raise ValueError("无法唯一确定分隔符，请提供 --delimiter")
+        delimiter = possible[0]
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter, strict=True)
+    checked_headers(reader.fieldnames or [])
     rows = []
     for row in reader:
         if None in row:
@@ -1199,6 +1469,11 @@ def _read_table_dicts(path: Path) -> list[dict[str, str]]:
 
 def _pick_col(row_norm: dict[str, str], candidates: tuple[str, ...]) -> Optional[str]:
     """Find first non-empty value matching normalized header candidates."""
+    values = {c: row_norm[c].strip() for c in candidates if c in row_norm and row_norm[c].strip()}
+    if candidates[0] not in ("sku",):
+        normalized = {normalize_site(v) if candidates[0] == "site" else v for v in values.values()}
+        if len(normalized) > 1:
+            raise ValueError(f"别名列冲突 {list(values)}")
     for c in candidates:
         val = row_norm.get(c)
         if val is not None and val.strip() != "":
@@ -1322,7 +1597,7 @@ def table_buckets(norm, number):
 def table_to_batch_items(
     path: Path,
     default_site: str = "US",
-    default_age_days: int = 0,
+    default_age_days: Optional[int] = None,
     default_months: Optional[int] = None,
     skipped: Optional[list[int]] = None,
     default_unit: Optional[str] = None,
@@ -1331,9 +1606,17 @@ def table_to_batch_items(
     skipped_zero: Optional[list[int]] = None,
     default_size_tier: str = "auto",
     default_category: str = "standard",
+    sheet=None,
+    delimiter=None,
+    cost_basis=None,
+    cost_number_format=None,
+    excluded=None,
 ) -> list[dict[str, Any]]:
     """Convert Amazon Seller Central CSV/TSV/XLSX (with cost column) to batch items."""
-    raw_rows = _read_table_dicts(path)
+    source = {}
+    raw_rows = _read_table_dicts(path, sheet, source, delimiter)
+    if excluded is None:
+        excluded = []
     if skipped_zero is None:
         skipped_zero = []
     items: list[dict[str, Any]] = []
@@ -1351,6 +1634,8 @@ def table_to_batch_items(
             def number(raw, currency=""):
                 return _parse_float_cell(raw, site_code, currency, number_format)
 
+            sku = _pick_col(norm, ("sku", "seller_sku", "merchant_sku", "fnsku", "asin", "product_name", "品名")) or f"ROW-{idx}"
+            origin = dict(sku=sku, source_line=idx, site_code=site_code, **source)
             qty_val = number(
                 _pick_col(
                     norm,
@@ -1359,7 +1644,6 @@ def table_to_batch_items(
                         "quantity",
                         "available",
                         "afn_fulfillable_quantity",
-                        "average_quantity_on_hand",
                         "库存",
                         "数量",
                     ),
@@ -1371,36 +1655,29 @@ def table_to_batch_items(
                     if table_buckets(norm, number):
                         raise ValueError("库龄桶与零库存不符")
                     skipped_zero.append(idx)
+                    excluded.append(dict(origin,status="ZERO_QTY"))
                     continue
 
-            cost_val = number(
-                _pick_col(
-                    norm,
-                    (
-                        "cost_rmb",
-                        "cost",
-                        "成本",
-                        "总成本",
-                        "商品总成本",
-                        "采购成本",
-                        "头程+采购",
-                        "cost(rmb)",
-                        "成本(rmb)",
-                        "成本(元)",
-                    ),
-                ), "CNY"
-            )
+            ambiguous = _pick_col(norm, ("总成本","商品总成本"))
+            unit_cost = _pick_col(norm, ("cost_rmb","cost","成本","采购成本","头程+采购",
+                                        "cost(rmb)","成本(rmb)","成本(元)"))
+            if ambiguous and (unit_cost or cost_basis not in ("unit","batch")):
+                raise ValueError("总成本需单独选择 --cost-basis unit 或 batch，不能与单价列混用")
+            source_cost = ambiguous or unit_cost
+            fmt = cost_number_format or number_format
+            if (site_code == "DE" and fmt == "auto" and source_cost and not isinstance(source_cost, _ExcelNumber)
+                    and re.search(r"\d+,\d{3}(?!\d)",source_cost)):
+                raise ValueError("成本数字存在歧义，请指定 --cost-number-format")
+            cost_val = _parse_float_cell(source_cost, site_code, "CNY", fmt)
+            if ambiguous and cost_basis == "batch" and cost_val is not None:
+                if not qty_val:
+                    raise ValueError("整批成本需当前库存件数")
+                cost_val /= qty_val
             if cost_val is None or cost_val <= 0:
                 if skipped is not None:
                     skipped.append(idx)
+                excluded.append(dict(origin,status="MISSING_COST"))
                 continue
-
-            sku = (
-                _pick_col(
-                    norm, ("sku", "seller_sku", "merchant_sku", "asin", "fnsku", "product_name", "品名")
-                )
-                or f"ROW-{idx}"
-            )
 
             sides = [
                 _pick_col(norm, keys)
@@ -1413,7 +1690,8 @@ def table_to_batch_items(
             dim = _pick_col(norm, ("measurement_units", "dimension_unit", "unit_of_dimension", "尺寸单位"))
             unit = _pick_col(norm, ("volume_units", "volume_unit", "unit", "体积单位"))
             raw = _pick_col(norm, ("vol", "volume", "item_volume", "体积", "尺寸", "长宽高"))
-            if not any(sides) and raw and re.search(r"[x×*]", raw.lower()):
+            separate_sides = any(sides)
+            if not separate_sides and raw and re.search(r"[x×*]", raw.lower()):
                 sides = re.split(r"[x×*]", raw.lower())
                 suffix = re.search(r"([a-z一-龥]+)$", sides[-1])
                 dim = dim or unit or (suffix[1] if suffix else "cm")
@@ -1423,6 +1701,18 @@ def table_to_batch_items(
                 lengths = [measurement(v, dim or unit or "", LENGTHS, number) for v in sides]
                 vol_field = "x".join(str(n * factor) for n, factor in lengths) + "cm"
                 unit_field = "m3"
+                if separate_sides and raw:
+                    measured, _, measured_dims = parse_volume_input(vol_field, unit_field)
+                    if re.search(r"[x×*]", raw.lower()):
+                        value, actual_unit, other_dims = parse_volume_input(raw, unit_field)
+                        if not compatible_dims(measured_dims, other_dims):
+                            raise ValueError("两组三边尺寸冲突")
+                    else:
+                        fallback = "" if re.search(r"[^0-9.,+\-eE]", raw.strip()) else default_unit or SITES[site_code].vol_unit
+                        value, (actual_unit, factor) = measurement(raw, unit or fallback, VOLUMES, number)
+                        value *= factor
+                    if not math.isclose(measured,convert_volume(value, actual_unit,"m3"),rel_tol=.01):
+                        raise ValueError("体积与三边尺寸冲突")
             elif raw:
                 inline = re.search(r"[^0-9.,+\-eE]", raw.strip())
                 fallback = "" if inline else (default_unit or SITES[site_code].vol_unit)
@@ -1433,6 +1723,9 @@ def table_to_batch_items(
 
             age_val = number(_pick_col(norm, ("age_days", "age", "库龄", "库龄天数")))
             buckets = table_buckets(norm, number)
+            bucket_age = bool(buckets and age_val is None and default_age_days is None)
+            if age_val is None:
+                age_val = default_age_days
             if age_val is not None and (age_val < 0 or int(age_val) != age_val):
                 raise ValueError("库龄应为非负整数")
             if buckets:
@@ -1473,20 +1766,37 @@ def table_to_batch_items(
                     daily_val = t30 / 30.0
             months_val = number(_pick_col(norm, ("months", "预计月数", "清库月数")))
 
-            cat_raw = _pick_col(norm, ("category", "品类", "dangerous_goods_storage_type"))
-            if cat_raw and "non" in cat_raw.lower():
-                cat_raw = "standard"
+            cat_raw = _pick_col(norm, ("category", "品类"))
+            hazard = _pick_col(norm, ("dangerous_goods_storage_type","危险品储存类型"))
+            if hazard:
+                if hazard.lower() in {"non-hazmat","non-dangerous goods","non-dangerous","non_hazmat",
+                                      "non-dangerous goods storage","standard","普通","非危险品"}:
+                    if normalize_category(cat_raw or default_category) == "hazmat":
+                        raise ValueError("危险品标记冲突")
+                elif normalize_category(hazard) == "hazmat":
+                    cat_raw = "hazmat"
+                else:
+                    raise ValueError("未知危险品标记")
             size_raw = _pick_col(norm, ("size_tier", "product_size_tier", "尺寸分段"))
             net_pay = _payout(
                 (number(norm.get(key), SITES[site_code].currency) for key in ("expected_net_payout", "net_payout", "预期净回款")), idx
             )
 
             item: dict[str, Any] = {
+                **source, "source_line": idx,
+                "average_only": bool(norm.get("average_quantity_on_hand") and qty_val is None),
+                "cost_basis": cost_basis if ambiguous else "unit",
+                "representative_age_days": age_val if bucket_age else None,
                 "sku": sku,
+                "store": _pick_col(norm, ("store","shop","店铺")),
+                "warehouse": _pick_col(norm, ("warehouse","fulfillment_center","仓库")),
+                "lot": _pick_col(norm, ("lot","批次")),
+                "fnsku": norm.get("fnsku"),
+                "period": _pick_col(norm, ("period","report_date","报表期间")),
                 "site": site_code,
                 "cost_rmb": cost_val,
                 "vol": vol_field,
-                "age_days": int(age_val) if age_val is not None else default_age_days,
+                "age_days": int(age_val) if age_val is not None and not bucket_age else default_age_days,
             }
             if unit_field:
                 item["unit"] = unit_field
@@ -1500,13 +1810,19 @@ def table_to_batch_items(
                 dims = parse_volume_input(vol_field, unit_field)[2] if len(weights) > 1 else None
                 item["weight_g"] = _resolve_weights(weights, site_code, dims, size_raw or default_size_tier,
                                                     cat_raw or default_category)
+            for key in ("as_of", "exit_date"):
+                if norm.get(key):
+                    item[key] = norm[key]
             for field, raw in (
+                ("start_year", _pick_col(norm, ("start_year", "起始年份"))),
+                ("utilization_rate", norm.get("utilization_rate")),
+                ("billed_weight_g", norm.get("billed_weight_g")),
                 ("fx", _pick_col(norm, ("fx", "汇率"))),
                 ("start_month", _pick_col(norm, ("start_month", "month", "起始月份"))),
             ):
                 if raw:
                     value = number(raw)
-                    if value is None or value <= 0 or (field == "start_month" and value not in range(1, 13)):
+                    if value is None or value < 0 or (value == 0 and field != "utilization_rate") or (field == "start_month" and value not in range(1, 13)):
                         raise ValueError(f"{field} 数值错误")
                     item[field] = value
             if buckets:
@@ -1543,7 +1859,9 @@ def table_to_batch_items(
 def export_batch_csv(batch_res: dict[str, Any], out_path: Path) -> None:
     """Write batch evaluation results to a UTF-8-BOM CSV file for Excel opening."""
     fieldnames = [
-        "sku",
+        "source_line", "sheet", "sku", "store","warehouse","fnsku","lot","period","cost_basis",
+        "batch_qty","batch_cost_rmb","batch_storage_local","batch_storage_rmb",
+        "storage_range_local_min","storage_range_local_max","issues","notes","liquidation_status",
         "site_code",
         "size_tier_label",
         "category",
@@ -1567,11 +1885,55 @@ def export_batch_csv(batch_res: dict[str, Any], out_path: Path) -> None:
         "status",
         "verdict",
     ]
-    with out_path.open("w", encoding="utf-8-sig", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames)
-        writer.writeheader()
-        for item in batch_res["items"]:
-            writer.writerow({k: item.get(k) for k in fieldnames})
+    def safe(value):
+        if isinstance(value, list):
+            value = " / ".join(value)
+        if isinstance(value, str) and (value.lstrip().startswith(("=", "+", "-", "@"))
+                                      or re.fullmatch(r"0\d+", value)):
+            return "'" + value
+        return value
+
+    # Same-directory publication never overwrites another file, including
+    # aliases of the input, symlinks, and files created during export.
+    if out_path.exists() or out_path.is_symlink():
+        raise ValueError("输出目标已存在或是链接，请使用新文件名")
+    stream = tempfile.NamedTemporaryFile("w", dir=out_path.parent, encoding="utf-8-sig",
+                                         newline="", delete=False)
+    path = Path(stream.name)
+    identity = os.fstat(stream.fileno())
+    try:
+        with stream as fh:
+            writer = csv.DictWriter(fh, fieldnames=fieldnames)
+            writer.writeheader()
+            for item in (*batch_res["items"], *batch_res.get("excluded", [])):
+                totals = item.get("batch_totals") or {}
+                low, high = totals.get("storage_range_local", (None,None))
+                row = dict(item, batch_qty=totals.get("qty"), batch_cost_rmb=totals.get("total_cost_rmb"),
+                           batch_storage_local=totals.get("total_storage_local"),
+                           batch_storage_rmb=totals.get("total_storage_rmb"),
+                           storage_range_local_min=low,storage_range_local_max=high)
+                writer.writerow({k:safe(row.get(k)) for k in fieldnames})
+        if not os.path.samestat(path.lstat(), identity):
+            raise ValueError("临时文件身份已变")
+        if os.name == "nt":
+            os.rename(path, out_path)
+        else:
+            os.link(path, out_path)
+    finally:
+        try:
+            if os.path.samestat(path.lstat(), identity):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def strict_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"重复 JSON 字段 {key!r}")
+        result[key] = value
+    return result
 
 
 def print_report(res: dict[str, Any]) -> None:
@@ -1597,6 +1959,8 @@ def print_report(res: dict[str, Any]) -> None:
         f"📅 首月费用 ({m1['calendar_month']}月·{m1['season_zh']} | 库龄 {m1['age_days'] if not m1['age_buckets'] else '分桶估算'}, 档位 {m1['tier_range']}):"
     )
     print(f"   • 基础仓储费: {s}{m1['base_fee']:.4f} /件/月 (¥{m1['base_fee']*fx:.2f})")
+    if m1["utilization_fee"] is not None:
+        print(f"   • 利用率附加费: {s}{m1['utilization_fee']:.4f}")
     if m1["age_buckets"]:
         print("   库龄分桶估算，整批全期仓储范围", res["batch_totals"]["storage_range_local"], res["currency"])
     aged_note = " [触发按件最低收费!]" if m1["min_unit_triggered"] else ""
@@ -1611,11 +1975,12 @@ def print_report(res: dict[str, Any]) -> None:
     if res["months"] > 1:
         print(f"\n⏳ 累计 {res['months']} 个月清库周期预测 ({res['months_source']}):")
         for row in res["monthly_breakdown"]:
+            extra = f" + 利用率 {s}{row['utilization_fee']:.4f}" if row["utilization_fee"] is not None else ""
             flag = " [最低按件]" if row["min_unit_triggered"] else ""
             print(
                 f"   第{row['month_index']}月 ({row['calendar_month']}月/{row['season_zh']}, "
                 f"{row['age_days'] if not row['age_buckets'] else '分桶估算'}): 基础 {s}{row['base_fee']:.4f} + 超龄 {s}{row['aged_fee']:.4f}{flag}"
-                f" = {s}{row['month_total']:.4f}"
+                f"{extra} = {s}{row['month_total']:.4f}"
             )
         print(
             f"   ▶ {res['months']}个月累计仓储+超龄费: {s}{res['total_storage']:.4f}"
@@ -1643,7 +2008,7 @@ def print_report(res: dict[str, Any]) -> None:
         )
         if res["liq_proc_fee"] is not None:
             print(
-                f"   • 官方批量清货处理费: {s}{res['liq_proc_fee']:.2f}/件 + 15%回收佣金"
+                f"   • 清算参考处理费（资格待核实）: {s}{res['liq_proc_fee']:.2f}/件 + 15%回收佣金"
             )
 
     if res["net_after_storage"] is not None:
@@ -1673,6 +2038,12 @@ def print_report(res: dict[str, Any]) -> None:
 
     print("-" * 64)
     print(f"费表版本 {res['fee_schedule']}。整批费用{res['inventory_basis']}。")
+    for note in res["notes"]:
+        print(note)
+    print("库龄基准日", res["as_of"], "情景最后在库日", res["last_day_in_stock"])
+    if res["remaining_units"] is not None:
+        print("期末剩余件数", res["remaining_units"], "目标日销", res["required_daily_sales"])
+    print("清算资格", res["liquidation_status"], "计费重量 g", res["billed_weight_g"])
     print(f"🧭 建议结论: {res['verdict']}")
     print("=" * 64 + "\n")
 
@@ -1686,8 +2057,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cost", type=float, help="单件总成本 (采购+头程, RMB)")
     p.add_argument("--vol", type=str, help="单件体积或长x宽x高, 如 0.001, 20x15x5, 10x8x2in")
     p.add_argument("--unit", type=str, help="体积单位 (m3/立方米, ft3/立方英尺; 默认跟随站点)")
-    p.add_argument("--age", type=int, help="当前库龄天数 (默认 0)")
+    p.add_argument("--age", type=int, help="当前库龄天数 (缺失则仅列参考)")
     p.add_argument("--months", type=int, help="预计清库月数 (不传且有qty+daily-sales时自动估算)")
+    p.add_argument("--year", type=int, help="起始年份")
+    p.add_argument("--exit-date", help="预计最后在库日（含当天），配合 --as-of 使用")
+    p.add_argument("--as-of", help="库龄对应的站点当地日期 YYYY-MM-DD")
+    p.add_argument("--utilization-rate", type=float, help="已确认 US 利用率附加费 USD/ft³/月，豁免填 0")
+    p.add_argument("--billed-weight-g", type=float, help="后台核实的单件退出计费重（克）")
+    p.add_argument("--cost-basis", choices=("unit","batch"), help="总成本列是单件还是整批")
+    p.add_argument("--cost-number-format", choices=("de","decimal-dot"))
+    p.add_argument("--sheet",help="XLSX 可见工作表名")
+    p.add_argument("--delimiter", choices=("tab",",",";"))
     p.add_argument("--month", type=int, choices=range(1, 13), help="起始月份 1-12 (默认当前月)")
     p.add_argument("--season", choices=["peak", "offpeak"], help="强制指定旺季/淡季")
     p.add_argument("--weight-g", type=float, help="单件重量(克)")
@@ -1720,7 +2100,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-file", type=str, help="直接读取卖家后台导出的 CSV/TSV/XLSX 表格路径")
     p.add_argument("--out-csv", type=str, help="可选：将批量计算结果导出为 CSV 路径")
     p.add_argument("--default-site", type=str, default="US", help="表格缺站点列时的默认站点 (默认 US)")
-    p.add_argument("--default-age", type=int, default=0, help="表格缺库龄列时的默认库龄天数 (默认 0)")
+    p.add_argument("--default-age", type=int, help="明确指定表格缺库龄时的假设天数")
     p.add_argument("--default-months", type=int, help="表格缺月数列时的默认清库月数")
     return p
 
@@ -1735,8 +2115,13 @@ def main() -> int:
     if (args.number_format != "auto" or args.weight_number_format) and not args.table_file:
         parser.error("--number-format 和 --weight-number-format 仅适用于表格")
 
+    if args.sheet and (not args.table_file or Path(args.table_file).suffix.lower() != ".xlsx"):
+        parser.error("--sheet 仅适用 XLSX")
+    if (args.cost_number_format or args.cost_basis or args.delimiter) and not args.table_file:
+        parser.error("成本列和分隔符选项仅适用于表格")
     if args.table_file or args.batch_file or args.batch_stdin:
         skipped = []
+        excluded = []
         skipped_zero = []
         if sum(map(bool, (args.table_file, args.batch_file, args.batch_stdin))) != 1:
             parser.error("只能选择一个批量入口")
@@ -1747,6 +2132,7 @@ def main() -> int:
                 args.vol,
                 args.weight_g,
                 args.weight_lb,
+                args.billed_weight_g,
                 args.qty,
                 args.daily_sales,
                 args.net_payout,
@@ -1767,22 +2153,32 @@ def main() -> int:
                 skipped_zero=skipped_zero,
                 default_size_tier=args.size_tier,
                 default_category=args.category,
+                sheet=args.sheet, delimiter="\t" if args.delimiter=="tab" else args.delimiter,
+                cost_basis=args.cost_basis,cost_number_format=args.cost_number_format,excluded=excluded,
             )
         else:
             raw_text = (
                 Path(args.batch_file).read_text(encoding="utf-8") if args.batch_file else sys.stdin.read()
             )
-            items = json.loads(raw_text)
+            items = json.loads(raw_text, object_pairs_hook=strict_json_object)
         if not isinstance(items, list) or not items:
             parser.error("批量输入必须是非空数据列表")
-        for row in items:
+        for idx, row in enumerate(items,1):
             if not isinstance(row, dict):
                 parser.error("每行必须是对象")
+            for key in list(row):
+                if isinstance(row[key], str) and not row[key].strip():
+                    del row[key]
+            row.setdefault("source_line",idx)
+            row["defaults_used"] = []
+            if not args.table_file and row.get("qty") is not None and _integer(row["qty"],"库存") == 0:
+                excluded.append(dict(row,status="ZERO_QTY"))
             if not row.get("site") and not row.get("site_code"):
                 row["site"] = args.site or args.default_site
             for k, v in dict(
                 fx=args.fx,
                 start_month=args.month,
+                start_year=args.year, as_of=args.as_of, exit_date=args.exit_date, utilization_rate=args.utilization_rate,
                 season=args.season,
                 unit=args.unit,
                 age_days=args.age if args.age is not None else args.default_age,
@@ -1792,18 +2188,22 @@ def main() -> int:
             ).items():
                 if row.get(k) is None and v is not None:
                     row[k] = v
+                    row["defaults_used"].append(k)
         batch_res = evaluate_batch(items, use_live_fx=args.live_fx)
+        batch_res["excluded"] = excluded
+        batch_res["summary"]["input_count"] = len(batch_res["items"]) + len(excluded)
         if skipped_zero:
             batch_res["summary"].update(skipped_zero_qty_count=len(skipped_zero), skipped_zero_qty_rows=skipped_zero)
         batch_res["summary"].update(skipped_cost_count=len(skipped), skipped_cost_rows=skipped)
         if args.out_csv:
+            json.dumps(batch_res, allow_nan=False)
             export_batch_csv(batch_res, Path(args.out_csv))
         if args.json:
-            print(json.dumps(batch_res, ensure_ascii=False, indent=2))
+            print(json.dumps(batch_res, ensure_ascii=False, allow_nan=False, indent=2))
         else:
             for item_res in batch_res["items"]:
                 print_report(item_res)
-            print("汇总:", json.dumps(batch_res["summary"], ensure_ascii=False))
+            print("汇总:", json.dumps(batch_res["summary"], ensure_ascii=False, allow_nan=False))
         return 0
 
     if not (args.site and args.cost is not None and args.vol):
@@ -1819,7 +2219,9 @@ def main() -> int:
         cost_rmb=args.cost,
         volume_val=vol_val,
         volume_unit=parsed_unit,
-        age_days=args.age or 0,
+        age_days=args.age,
+        start_year=args.year, as_of=args.as_of, exit_date=args.exit_date, utilization_rate=args.utilization_rate,
+        billed_weight_g=args.billed_weight_g,
         months=args.months,
         start_month=args.month,
         season_override=args.season,
@@ -1835,7 +2237,7 @@ def main() -> int:
         dims=dims,
     )
     if args.json:
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(res, ensure_ascii=False, allow_nan=False, indent=2))
     else:
         print_report(res)
     return 0
@@ -1844,5 +2246,5 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except ValueError as exc:
+    except (ValueError, TypeError, KeyError, OverflowError, OSError, csv.Error, zipfile.BadZipFile, ET.ParseError) as exc:
         sys.exit(str(exc))

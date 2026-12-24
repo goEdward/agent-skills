@@ -53,7 +53,7 @@ class ImportRegression(unittest.TestCase):
         self.assertIn("不符", self.table(data.replace("100", "110"), success=False))
 
     def test_threshold_and_defaults(self):
-        row = self.cli("--site", "US", "--fx", "7", "--cost", "13.5", "--vol", "0.001", "--month", "10")
+        row = self.cli("--site", "US", "--fx", "7", "--cost", "13.5", "--vol", "0.001", "--month", "10", "--year", "2026", "--age", "0", "--utilization-rate", "0")
         self.assertEqual((row["status"], row["threshold_local"]), ("BORDERLINE", 1))
         flags = ("--month", "3", "--months", "2", "--fx", "7.30")
         batch = self.cli(

@@ -8,6 +8,7 @@ No network calls or scraping are performed by this script.
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import re
 import sys
@@ -200,6 +201,7 @@ def parse_seller_target(raw: str, default_site: str = "US") -> dict[str, Any]:
 
     site = normalize_site(default_site)
     seller_id = ""
+    site_basis = "default"
 
     # Case 1: bare Seller ID
     if SELLER_ID_RE.match(text.upper()):
@@ -215,10 +217,12 @@ def parse_seller_target(raw: str, default_site: str = "US") -> dict[str, Any]:
         if site is None:
             raise ValueError(f"Unrecognized Amazon domain: {host}")
 
-        qs = parse_qs(parsed.query)
-        mp_values = qs.get("marketplaceID") or qs.get("marketplaceId") or []
-        if mp_values and mp_values[0] in MARKETPLACE_ID_TO_SITE:
-            site = MARKETPLACE_ID_TO_SITE[mp_values[0]]
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        mp_values = {value.strip().upper() for key, values in qs.items()
+                     if key.casefold() == "marketplaceid" for value in values}
+        if mp_values and mp_values != {MARKETPLACES[site]["marketplace_id"]}:
+            raise ValueError("Unknown or conflicting marketplace ID for Amazon domain")
+        site_basis = "domain_and_id" if mp_values else "domain"
 
         ids = {value.strip().upper() for key, values in qs.items()
                if key.lower() in {"seller", "me", "merchant", "smid"}
@@ -235,6 +239,7 @@ def parse_seller_target(raw: str, default_site: str = "US") -> dict[str, Any]:
     mp_id = cfg["marketplace_id"]
     return {
         "input": raw,
+        "site_basis": site_basis,
         "seller_id": seller_id,
         "site": site,
         "domain": domain,
@@ -267,10 +272,17 @@ def estimate_seller_scale(
             fb = 0
             basis = "none"
 
-    if fb < 0:
-        raise ValueError("Feedback count cannot be negative")
-    if sku_count is not None and sku_count < 0:
-        raise ValueError("SKU count cannot be negative")
+    for value in (feedback_12m, feedback_lifetime, sku_count):
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("Expected a non-negative integer count")
+    if feedback_12m is not None and feedback_lifetime is not None and feedback_12m > feedback_lifetime:
+        raise ValueError("12-month feedback exceeds lifetime feedback")
+    for price in (min_price, max_price):
+        if price is not None and (type(price) not in (float, int) or not math.isfinite(price)
+                                  or round(price, 2) <= 0):
+            raise ValueError("Price must be positive and finite")
+    if min_price is not None and max_price is not None and min_price > max_price:
+        raise ValueError("Minimum price exceeds maximum")
 
     rate_low = cfg["feedback_rate_low"]
     rate_high = cfg["feedback_rate_high"]
@@ -295,15 +307,19 @@ def estimate_seller_scale(
         est_gmv_low = round(est_orders_low * avg_price, 2)
         est_gmv_high = round(est_orders_high * avg_price, 2)
 
-    # Baseline tier heuristic
+        if not math.isfinite(est_gmv_high):
+            raise ValueError("GMV estimate out of range")
+
+    # Historical feedback is evidence for lifetime orders only.
+    current = feedback_12m or 0
     skus = sku_count or 0
-    if fb == 0 and sku_count is None:
+    if not current and sku_count is None:
         tier = "未知（缺少反馈与 SKU 规模证据）"
-    elif fb <= 15 and skus <= 20:
+    elif current <= 15 and skus <= 20:
         tier = "新店测款 / 小微卖家"
-    elif fb >= 500 or skus >= 500:
+    elif current >= 500 or skus >= 500:
         tier = "大卖 / 泛铺大号"
-    elif fb >= 50 or skus >= 50:
+    elif current >= 50 or skus >= 50:
         tier = "成熟中型精铺 / 精品卖家"
     else:
         tier = "成长期中小卖家"
@@ -315,13 +331,14 @@ def estimate_seller_scale(
         "feedback_used": fb,
         "feedback_rate_range": [rate_low, rate_high],
         "sku_count": sku_count,
-        "est_annual_orders": [est_orders_low, est_orders_high] if basis == "12m" else None,
-        "est_lifetime_orders": [est_orders_low, est_orders_high] if basis == "lifetime_fallback" else None,
+        "est_annual_orders": [est_orders_low, est_orders_high] if basis == "12m" and fb else None,
+        "est_lifetime_orders": [est_orders_low, est_orders_high] if basis == "lifetime_fallback" and fb else None,
         "est_lifetime_gmv": [est_gmv_low, est_gmv_high] if basis == "lifetime_fallback" and est_gmv_low is not None else None,
-        "est_monthly_orders": [est_monthly_low, est_monthly_high] if basis == "12m" else None,
+        "est_monthly_orders": [est_monthly_low, est_monthly_high] if basis == "12m" and fb else None,
         "midpoint_price": avg_price,
         "est_annual_gmv": [est_gmv_low, est_gmv_high] if basis == "12m" and est_gmv_low is not None else None,
         "baseline_tier": tier,
+        "tier_basis": "12m" if current else "sku_only" if sku_count is not None else "unknown",
     }
 
 
@@ -349,14 +366,20 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "parse":
-            items = [parse_seller_target(t, default_site=args.site) for t in args.targets]
+            unique = {}
+            for target in args.targets:
+                parsed = parse_seller_target(target, default_site=args.site)
+                row = unique.setdefault((parsed["site"], parsed["seller_id"]), parsed)
+                row.setdefault("aliases", []).append(target)
+            items = list(unique.values())
             payload = {
                 "mode": "compare" if len(items) >= 2 else "single",
                 "count": len(items),
+                "input_count": len(args.targets),
                 "sellers": items,
             }
             if args.json:
-                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                print(json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2))
             else:
                 for item in items:
                     print(
@@ -374,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_price=args.max_price,
             )
             if args.json:
-                print(json.dumps(res, ensure_ascii=False, indent=2))
+                print(json.dumps(res, ensure_ascii=False, allow_nan=False, indent=2))
             else:
                 key = "est_lifetime_orders" if res["feedback_basis"] == "lifetime_fallback" else "est_annual_orders"
                 span = "-".join(map(str, res[key])) if res[key] is not None else "unknown"
@@ -382,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"{res['site']} | tier={res['baseline_tier']} | {key}={span}"
                 )
             return 0
-    except ValueError as exc:
+    except (OverflowError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 

@@ -17,7 +17,7 @@ class TestFbaClearanceEval(unittest.TestCase):
 
     def test_payout_alias_and_zero_sales(self):
         row = dict(site="US", cost_rmb=100, vol="30x20x10", age_days=300,
-                   weight_g=200, qty=120, start_month=12, fx=7)
+                   weight_g=200, qty=120, start_month=12, start_year=2026, utilization_rate=0, fx=7)
         def evaluate(**kw):
             return fce.evaluate_batch([{**row, **kw}])["items"][0]
         for amount in (0, 0.2, -3):
@@ -107,6 +107,7 @@ class TestFbaClearanceEval(unittest.TestCase):
             volume_val=0.001,
             volume_unit="ft3",
             age_days=280,
+            start_year=2026,
             months=4,
             start_month=12,
             fx_override=6.67,
@@ -118,7 +119,8 @@ class TestFbaClearanceEval(unittest.TestCase):
         self.assertFalse(m1["min_unit_triggered"])
         self.assertTrue(m4["min_unit_triggered"])
         self.assertAlmostEqual(m4["aged_fee"], 0.30, places=4)
-        self.assertEqual(res["status"], "KEEP_CLEARING")
+        self.assertEqual(res["status"], "NEEDS_CONFIRMATION")
+        self.assertIn("VERIFY_FEE_SCHEDULE", res["issues"])
 
     def test_de_0001_m3_and_batch(self) -> None:
         batch = fce.evaluate_batch(
@@ -273,7 +275,7 @@ class TestFbaClearanceEval(unittest.TestCase):
             items = fce.table_to_batch_items(csv_path)
             self.assertEqual(len(items), 2)
             self.assertEqual(items[0]["site"], "US")
-            self.assertEqual(items[0]["age_days"], 275)
+            self.assertEqual(items[0]["representative_age_days"], 275)
             batch = fce.evaluate_batch(items)
             self.assertEqual(batch["summary"]["count"], 2)
 

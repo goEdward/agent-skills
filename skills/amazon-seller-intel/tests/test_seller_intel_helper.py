@@ -93,5 +93,22 @@ class TestSellerIntelHelper(unittest.TestCase):
         self.assertEqual(data["count"], 2)
 
 
+    def test_estimate_conflicts(self):
+        for kw in [dict(min_price=float("inf")), dict(max_price=-2),
+                   dict(min_price=20, max_price=10), dict(feedback_12m=1, feedback_lifetime=0)]:
+            with self.assertRaises(ValueError):
+                helper.estimate_seller_scale("US", **kw)
+        self.assertIsNone(helper.estimate_seller_scale("US", 0)["est_annual_orders"])
+        self.assertIn("未知", helper.estimate_seller_scale("DE", None, 1000)["baseline_tier"])
+
+    def test_marketplace_consistency(self):
+        url = "https://amazon.de/sp?seller=A1EXAMPLE00001"
+        for suffix in ("unknown", "ATVPDKIKX0DER", "A1PA6795UKMFR9&marketplaceId=ATVPDKIKX0DER"):
+            with self.assertRaises(ValueError):
+                helper.parse_seller_target(url + "&marketplaceID=" + suffix)
+        result = subprocess.check_output([sys.executable, str(SCRIPT_PATH), "parse", "--json",
+                                          url, url.replace("seller=", "me=")])
+        self.assertEqual(json.loads(result)["mode"], "single")
+
 if __name__ == "__main__":
     unittest.main()
