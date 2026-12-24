@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { clean, command, chunk } from './linux-do.mjs';
+
+function fixture(handler, origin = 'https://linux.do') {
+  const calls = [];
+  let pending = 0, peak = 0;
+  const context = vm.createContext({
+    location: { origin }, window: {}, performance, TextEncoder,
+    document: { createElement(type) {
+      assert.equal(type, 'template');
+      return { set innerHTML(value) { this.content = { nodeType: 3, data: value }; } };
+    }},
+    async fetch(path, options) {
+      assert.equal(options.mode, 'same-origin');
+      assert.equal(options.redirect, 'error');
+      calls.push(path);
+      peak = Math.max(peak, ++pending);
+      const data = await handler(path);
+      pending--;
+      return typeof data === 'number' ? new Response('', {status:data}) : Response.json(data);
+    }
+  });
+  async function run(...args) {
+    const cmd = command('42', ...args);
+    const match = cmd.match(/^tab select 42\neval "([^"\n]+)" --max all$/);
+    assert.ok(match);
+    return JSON.parse(await vm.runInContext(match[1], context));
+  }
+  return {calls,run,peak:()=>peak};
+}
+
+function htmlFixture(html) {
+  const document = {
+    createElement() {
+      const fragment = { nodeType: 11, childNodes: [] };
+      const stack = [fragment];
+      const token = /<!--[\s\S]*?-->|<(\/)?([a-z][a-z0-9-]*)\b([^>]*)>|[^<]+/gi;
+      let match;
+      while ((match = token.exec(html))) {
+        if (match[0].startsWith('<!--')) continue;
+        if (match[2]) {
+          const closing = !!match[1], name = match[2].toLowerCase();
+          if (closing) {
+            for (let i = stack.length - 1; i > 0; i--) {
+              if (stack[i].localName === name) { stack.length = i; break; }
+            }
+            continue;
+          }
+          const attrs = Object.fromEntries([...match[3].matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(x => [x[1], x[2] || '']));
+          const node = {
+            nodeType: 1, localName: name, childNodes: [], dataset: {},
+            classList: { contains: value => (attrs.class || '').split(/\s+/).includes(value) },
+            matches: selector => selector === '.meta' && (attrs.class || '').split(/\s+/).includes('meta'),
+            get textContent() { return this.childNodes.map(child => child.textContent).join(''); },
+            alt: attrs.alt || ''
+          };
+          if (attrs['data-post']) node.dataset.post = attrs['data-post'];
+          stack.at(-1).childNodes.push(node);
+          if (!['img','br','hr','input','meta','link'].includes(name)) stack.push(node);
+        } else {
+          stack.at(-1).childNodes.push({nodeType:3, data:match[0], textContent:match[0]});
+        }
+      }
+      return {content:fragment, set innerHTML(value) { void value; }};
+    }
+  };
+  return document;
+}
+const session = {current_user:{id:1}};
+const post = id => ({id, post_number:id, username:'tester', created_at:'2025-02-01T13:45:00Z', cooked:'Return Client name'});
+const topic = n => ({id:7,title:'Example',post_stream:{stream:Array.from({length:n},(_,i)=>i+1), posts:[post(1)]}});
+
+test('reject unsafe inputs, wrong origin and anonymous requests', async () => {
+  assert.throws(()=>command('1\nreload','read','7'));
+  assert.throws(()=>command('1','read','1&x=2'));
+  assert.throws(()=>command('1','search','a','b','c','d'));
+  const wrong = fixture(()=>session,'https://example.org');
+  await assert.rejects(wrong.run('read','7'),/origin/);
+  assert.equal(wrong.calls.length,0);
+  const anon = fixture(()=>({}));
+  assert.deepEqual(await anon.run('search','a'),{login:false});
+  assert.deepEqual(anon.calls,['/session/current.json']);
+});
+
+test('empty results, safe query round trip and shared candidate ranks', async () => {
+  const query = 'x "it\'s"\\n \n示例';
+  const f = fixture(path=>path.startsWith('/session')?session:path.endsWith('empty')?{posts:[]}:
+    {topics:[{id:7,title:'sample'}],posts:[{topic_id:7,blurb:'Return Client name'}]});
+  const r = await f.run('search','empty',query,'control');
+  assert.equal(new URL(f.calls[2],'https://linux.do').searchParams.get('q'),query);
+  assert.deepEqual(r.counts,[0,1,1]);
+  assert.equal(r.candidates.length,1);
+  assert.deepEqual(r.candidates[0].ranks,[[2,1],[3,1]]);
+  assert.equal(r.candidates[0].hit,'Return Client name');
+});
+
+test('batch only missing IDs, reject duplicates and unexpected IDs, retry gaps once', async () => {
+  const seen = [];
+  const f=fixture(path=>{
+    if (path.startsWith('/session')) return session;
+    if (path==='/t/7.json') return topic(84);
+    const ids=new URL(path,'https://linux.do').searchParams.getAll('post_ids[]').map(Number);
+    const retry=seen.includes(2);
+    seen.push(...ids);
+    return {posts:[post(1),post(1000),...ids.filter(x=>x!==3 && (x!==2 || retry)).map(post)]};
+  });
+  const data=await f.run('read','7','7');
+  assert.equal(data.summary[0].missing,1);
+  assert.equal(data.summary[0].complete,false);
+  assert.deepEqual(seen.slice(-2),[2,3]);
+  assert.equal(new Set(seen).size,83);
+  assert.equal(seen.length,85);
+  assert.equal(f.peak(),3);
+});
+
+test('stop dispatch on 403, 429 and unexpected content', async () => {
+  for(const code of [403,429,200]){
+    const f=fixture(path=>path.startsWith('/session')?session:path==='/t/7.json'?topic(201):code);
+    await assert.rejects(f.run('read','7'),/HTTP|JSON/);
+    assert.equal(f.calls.length,5);
+  }
+});
+
+test('UTF-8 split, no lost text, follow-up parts use no requests', async () => {
+  const body = '配置🙂abcdef\n'.repeat(1600);
+  const parts = chunk([['H ',body]],100);
+  assert.ok(parts.every(p=>Buffer.byteLength(p)<=100));
+  assert.equal(parts.map(p=>p.replace(/^H (续 )?/,'')).join(''),body+'\n');
+  const f=fixture(path=>{
+    if(path.startsWith('/session'))return session;
+    const d=topic(1);
+    d.post_stream.posts[0].cooked=body;
+    return d;
+  });
+  const data=await f.run('read','7');
+  assert.equal(data.summary[0].complete,true);
+  const next=await f.run('part',...Array.from({length:data.parts-1},(_,i)=>String(i+1)));
+  assert.ok(next.length>1);
+  assert.equal(f.calls.length,2);
+});
+
+test('readable cleaning retains paragraphs, lists, quotes, code and image markers', async () => {
+  const html = '<p>Intro</p><blockquote data-post="8"><p>Quoted</p></blockquote>' +
+    '<ul><li>One</li><li>Two</li></ul><pre>first line\n  second line</pre>' +
+    '<p>See <code>quota_disable_threshold</code><br>after</p><img alt="diagram">';
+  const context = vm.createContext({document:htmlFixture(html),TextEncoder});
+  const output = vm.runInContext('(' + clean.toString() + ')(' + JSON.stringify(html) + ')', context);
+  assert.match(output,/Intro\n/);
+  assert.match(output,/> Quoted/);
+  assert.match(output,/- One/);
+  assert.match(output,/- Two/);
+  assert.match(output,/first line\n  second line/);
+  assert.match(output,/\x60quota_disable_threshold\x60\nafter/);
+  assert.match(output,/\[图片未读取 diagram\]/);
+});
