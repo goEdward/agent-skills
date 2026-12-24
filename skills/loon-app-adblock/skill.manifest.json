@@ -1,7 +1,7 @@
 {
   "name": "loon-app-adblock",
   "version": "1.0.0",
-  "description": "Diagnose and verify per-app ad blocking in Loon, then package standalone plugins.",
+  "description": "Diagnose per-app ads in Loon, search and verify existing rules, then package standalone plugins.",
   "agents": [
     "antigravity",
     "codex",
