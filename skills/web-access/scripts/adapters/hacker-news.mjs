@@ -7,7 +7,7 @@ import {
   normalizeQueries,
   preview,
   requestOptions,
-  runBounded,
+  runBounded, runQueries, sinceTimestamp, validateIndex,
   selectReplies,
 } from '../lib/discussion.mjs';
 
@@ -17,8 +17,8 @@ function external(raw) {
   const url = URL.parse(raw);
   return url && /^https?:$/.test(url.protocol) ? redactUrl(url.href) : '';
 }
-function project(data) {
-  if (!Array.isArray(data?.children)) throw Error('Invalid HN discussion');
+function project(data, id) {
+  if (!Array.isArray(data?.children) || String(data.id) !== String(id) || data.type !== 'story') throw Error('Invalid HN discussion');
   const rows = [];
   const stack = data.children
     .slice()
@@ -38,6 +38,7 @@ function project(data) {
     for (let i = (c.children?.length || 0) - 1; i >= 0; i--) stack.push([c.children[i], depth + 1, c.id]);
   }
   return {
+    id: data.id, type: data.type,
     author: data.author,
     title: data.title,
     rows,
@@ -68,7 +69,7 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
   if (!comments) return { ...item, status: 'not_requested' };
   let detail;
   try {
-    detail = await readDetail(hnBase + '/api/v1/items/' + id, 'HN item', project);
+    detail = await readDetail(hnBase + '/api/v1/items/' + id, 'HN item', data => project(data, id));
   } catch (err) {
     return { ...item, status: 'partial', error: err.message };
   }
@@ -103,23 +104,25 @@ export async function searchHackerNews(query, options = {}) {
   const queries = normalizeQueries(query);
   if (!queries.length) throw Error('Missing query for hn');
   const endpoint = sort === 'date' ? '/api/v1/search_by_date?' : '/api/v1/search?';
-  const sinceTs =
-    since && /^\d{4}-\d{2}-\d{2}$/.test(since) ? Math.floor(Date.parse(`${since}T00:00:00Z`) / 1000) : NaN;
-  const { results: batches } = await runBounded(queries, Math.min(4, concurrency), async (q) => {
+  const sinceTs = sinceTimestamp(since);
+  const { batches, queryErrors, stopped } = await runQueries(queries, Math.min(4, concurrency), async (q) => {
     const params = new URLSearchParams({ query: q, hitsPerPage: String(limit), tags: 'story' });
     if (Number.isFinite(sinceTs)) params.set('numericFilters', `created_at_i>=${sinceTs}`);
     const res = await safeFetch(hnBase + endpoint + params, requestOptions(options));
-    if (!res.ok) throw Error('HN Algolia HTTP ' + res.status);
+    if (!res.ok || res.partial) throw Error('HN Algolia HTTP ' + res.status);
     const data = JSON.parse(res.body);
-    return data.hits || [];
+    validateIndex(data, hit => hit?.objectID, 'nbHits');
+    return data.hits;
   });
   const { items: hits } = interleaveUnique(batches, (h) => h?.objectID, limit);
   const readDetail = discussionCache(options);
   const { results } = await runBounded(
-    hits,
+    stopped ? [] : hits,
     Math.min(6, Math.max(1, concurrency)),
     async (hit) => fetchHnItem(hit.objectID, { ...options, readDetail }, hit),
     (item) => Boolean(item?.error && RATE_LIMIT_RE.test(item.error)),
   );
-  return hits.map((hit, idx) => results[idx] || { ...baseHnItem(hit.objectID, hit), status: 'index_only' });
+  const items = hits.map((hit, idx) => results[idx] || { ...baseHnItem(hit.objectID, hit), status: 'index_only' });
+  if (queryErrors.length) items.queryErrors = queryErrors;
+  return items;
 }

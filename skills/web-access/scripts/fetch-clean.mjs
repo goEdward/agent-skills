@@ -16,7 +16,7 @@ import {
   prepareCache,
   readCache,
   writeCache,
-  invalidateCache,
+  invalidateCache, beginRequest, finishRequest,
   DEFAULT_CACHE_TTL_MS,
 } from './lib/cache.mjs';
 const DEFAULT_MAX_CHARS = 8000;
@@ -33,43 +33,51 @@ export async function fetchCleanPage(rawUrl, options = {}) {
     allowPrivate = false,
   } = options;
 
+  for (const key of ['whole','tables','outline','useCache','refresh','allowPrivate','fingerprint','cachePrepared']) {
+    if (options[key] !== undefined && typeof options[key] !== 'boolean') throw Error('Invalid ' + key);
+  }
+  if (options.match != null && !(options.match instanceof RegExp) && (typeof options.match !== 'string' || !options.match.trim())) throw Error('Invalid match');
+  if (options.section != null && !/^[1-9]\d*$/.test(String(options.section))) throw Error('Invalid section');
   const validated = validateFetchUrl(rawUrl, { allowPrivate }).href;
   const cacheFile = cachePathFor((options.whole ? 'whole:' : '') + validated, cacheDir);
-  const cacheReady = typeof options.cachePrepared === 'boolean' ? options.cachePrepared : prepareCache(cacheDir);
+  const cacheReady = useCache && (options.cachePrepared ?? prepareCache(cacheDir));
   const eligible = useCache && cacheReady && cacheTtlMs > 0 && classifyUrlForJina(validated).ok;
   let invalidation = null;
   let record = null;
-  if (eligible) {
-    if (options.refresh) {
-      invalidation = invalidateCache(cacheFile);
-    } else {
-      record = readCache(cacheFile, cacheTtlMs, false);
-    }
+  if (eligible && !options.refresh) {
+    record = readCache(cacheFile, cacheTtlMs);
+    if (!Array.isArray(record?.lines)) record = null;
   }
   const fromCache = Boolean(record);
   let cached = fromCache;
 
   if (!record) {
-    const res = await safeFetch(validated, {
-      timeoutMs,
-      allowPrivate,
-      maxBytes: options.maxBytes,
-      retries: options.retries,
-    });
-    const extracted = extractDocument(res.body, res.contentType || 'text/html', res.url, options);
-    record = {
-      url: res.url,
-      status: res.status,
-      contentType: res.contentType,
-      ...extracted,
-      issue: pageIssue(res.status, extracted),
-      fetchedAt: new Date().toISOString(),
-    };
-    if (eligible && !record.issue && res.ok && res.cacheable) {
-      cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs));
-    } else if (eligible && !res.cacheable && !invalidation) {
-      invalidation = invalidateCache(cacheFile);
-    }
+    const token = eligible && beginRequest(cacheFile);
+    try {
+      if (eligible && options.refresh) invalidation = invalidateCache(cacheFile, token);
+      const res = await safeFetch(validated, {
+        timeoutMs,
+        allowPrivate,
+        maxBytes: options.maxBytes,
+        blockedHosts: options.blockedHosts,
+        retries: options.retries,
+      });
+      const extracted = extractDocument(res.body, res.contentType || 'text/html', res.url, options);
+      record = {
+        url: res.url,
+        status: res.status,
+        contentType: res.contentType,
+        ...extracted,
+        issue: res.partial ? 'partial_response' : pageIssue(res.status, extracted),
+        fetchedAt: new Date().toISOString(),
+      };
+      if (record.issue === 'possible_access_wall') options.blockedHosts?.add(new URL(res.url).hostname);
+      if (eligible && !record.issue && res.ok && res.cacheable) {
+        cached = writeCache(cacheFile, record, Math.min(cacheTtlMs, res.maxAgeMs), token);
+      } else if (eligible && !res.cacheable && !invalidation) {
+        invalidation = invalidateCache(cacheFile, token);
+      }
+    } finally { finishRequest(cacheFile, token); }
   }
 
   const result = selectPage(record, options);
@@ -87,6 +95,13 @@ import { searchV2ex, fetchV2exTopic } from './adapters/v2ex.mjs';
 import { searchHackerNews, fetchHnItem } from './adapters/hacker-news.mjs';
 export { searchV2ex, fetchV2exTopic, searchHackerNews, fetchHnItem };
 
+function reportQueryErrors(result) {
+  if (result.queryErrors?.length) {
+    process.stderr.write(JSON.stringify(result.queryErrors) + '\n');
+    process.exitCode = 1;
+  }
+}
+
 function parseCliArgs(argv) {
   const positional = [];
   const flags = {};
@@ -103,7 +118,11 @@ function parseCliArgs(argv) {
     'json',
     'help',
   ]);
+  const valued = new Set('q cache-dir mode keyword reply-id preview-chars max-bytes retries timeout limit since min-replies replies sort concurrency comments max-chars section offset match context base'.split(' '));
   const setFlag = (key, val) => {
+    if (!booleanFlags.has(key) && !valued.has(key)) throw Error('Unknown --' + key);
+    if (booleanFlags.has(key) ? val !== true : typeof val !== 'string' || !val.trim()) throw Error('Invalid --' + key);
+    if (Object.hasOwn(flags, key) && !repeatable.has(key)) throw Error('Duplicate --' + key);
     if (repeatable.has(key)) {
       if (!Array.isArray(flags[key])) flags[key] = [];
       flags[key].push(val);
@@ -284,6 +303,7 @@ async function main() {
         timeoutMs,
         allowPrivate,
       });
+      reportQueryErrors(result);
       if (flags.json) {
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
       } else {
@@ -336,6 +356,7 @@ async function main() {
         cmd === 'hn-item'
           ? [await fetchHnItem(queries[0], opts)]
           : await searchHackerNews(queries.length === 1 ? queries[0] : queries, opts);
+      reportQueryErrors(items);
       if (flags.json) {
         process.stdout.write(JSON.stringify(items, null, 2) + '\n');
       } else {
@@ -415,5 +436,5 @@ function isDirectRun() {
 }
 
 if (isDirectRun()) {
-  await main();
+  await main().catch(err => { console.error(err.message); process.exitCode = 1; });
 }

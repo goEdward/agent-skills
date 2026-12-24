@@ -130,7 +130,7 @@ export async function survey(options, get, parseIndex, parseBody) {
   const seen = new Map();
   const skip = new Set(options.skip);
   const stats = { requests: 0, failed: 0, indexed: 0, screened: 0, titleOnly: 0, stopped: null };
-  if (since) stats.skippedOld = 0;
+  if (since) Object.assign(stats, { since, skippedOld: 0, skippedUnknown: 0 });
   if (exactAny) stats.skippedLoose = 0;
   let lastStart = 0;
   const pace = async () => {
@@ -158,7 +158,7 @@ export async function survey(options, get, parseIndex, parseBody) {
     } catch {
       stats.failed++;
       if (++failures >= 3 && !stats.stopped) stats.stopped = 'request_errors';
-      return '';
+      return null;
     }
   };
   const active = new Set(queries);
@@ -200,14 +200,33 @@ export async function survey(options, get, parseIndex, parseBody) {
     );
     for (let j = 0; j < keys.length; j++) {
       const html = results[j];
-      if (html === undefined) continue;
+      if (html == null) {
+        (stats.incompleteQueries ??= []).push({ query: keys[j], page, reason: stats.stopped || 'request_failed' });
+        active.delete(keys[j]);
+        continue;
+      }
       const list = parseIndex(html, keys[j]);
-      if (!list.length) active.delete(keys[j]);
+      if (!list.length) {
+        active.delete(keys[j]);
+        if (html.trim() && !/没有(?:找到|相关)|暂无(?:相关|结果)|未找到|无匹配|no results/i.test(html)) {
+          stats.failed++;
+          (stats.incompleteQueries ??= []).push({ query: keys[j], page, reason: 'parse_error' });
+        }
+      }
       for (const row of list) {
         if (seen.size >= limit) break;
         if (skip.has(row.id) || options.exclude.some(term => row.title.toLowerCase().includes(term))) continue;
         if (exactAny && !exactPhrases.some(p => row.title.toLowerCase().replace(/\s+/g, '').includes(p))) { stats.skippedLoose++; continue; }
-        if (since && row.date && String(row.date).slice(0, since.length) < since) { stats.skippedOld++; continue; }
+        if (since) {
+          const date = String(row.date || '');
+          const day = date + (date.length === 4 ? '-01-01' : date.length === 7 ? '-01' : '');
+          if (date.length < since.length || !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(date) ||
+              !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) {
+            stats.skippedUnknown++;
+            continue;
+          }
+          if (date.slice(0, since.length) < since) { stats.skippedOld++; continue; }
+        }
         if (!seen.has(row.id)) seen.set(row.id, { ...row, ...evaluatePost(row, terms, year, must, coreTerms) });
       }
     }
@@ -233,7 +252,9 @@ export async function survey(options, get, parseIndex, parseBody) {
     candidates = balanced(allRows, depth);
   }
   const bodies = await runPool(candidates, async row => {
-    const parsed = parseBody(await read('/question/' + row.id));
+    const body = await read('/question/' + row.id);
+    if (body === null) return;
+    const parsed = parseBody(body);
     if (parsed.reason === 'login_wall') stats.stopped = 'login_wall';
     return parsed;
   });
@@ -320,18 +341,18 @@ export function discussion(doc, path, terms, offset) {
   const add = (element, kind, parent, id, host) => {
     if (!element) return;
     const owner = host || element.closest?.('li,div.aw-item');
-    const author = (owner?.querySelector?.('.aw-user-name')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+    const author = (owner?.querySelector?.('.aw-user-name')?.textContent || '').replace(/\s+/g, ' ').trim();
     const sigSel = kind === 'answer' ? '.aw-signature,.aw-user-intro,.mod-head .text-color-999' : '.aw-signature,.aw-user-intro';
     const sig = (owner?.querySelector?.(sigSel)?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const copy = element.cloneNode(true);
     copy.querySelectorAll('script,style,form,button,.aw-comment-box,.aw-user-name,.aw-signature,.aw-comment-actions,.pull-right').forEach(n => n.remove());
-    const text = copy.textContent.replace(/\s+/g, ' ').replace(/^(?:回复\s*举报|回复|举报)?\s*(?:[•·]\s*)?(?:\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\s*[:：]?\s*)?/, '').trim();
+    const text = copy.textContent.replace(/\s+/g, ' ').trim();
     if (!text) return;
     const timeSel = kind === 'answer'
       ? '.mod-footer .meta .text-color-999.pull-right,.mod-footer .text-color-999,time,.aw-text-color-999'
       : 'time,.aw-text-color-999,.text-color-999,p.clearfix span,span';
     const time = extractDate(owner, timeSel);
-    const key = JSON.stringify([kind, parent, id || [time, text]]);
+    const key = JSON.stringify([kind, parent, id || [time, author, text]]);
     if (unique.has(key)) return;
     unique.add(key);
     counts[kind]++;

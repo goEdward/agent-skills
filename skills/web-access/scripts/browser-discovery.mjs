@@ -72,10 +72,11 @@ function readConfig() {
     .map(key => [key, readConfigPreference(key)]));
 }
 
-function parseConfiguredPort(rawPort) {
-  if (!rawPort) return null;
-  const port = parseInt(rawPort, 10);
-  return port > 0 && port < 65536 ? port : null;
+export function parseConfiguredPort(rawPort) {
+  if (rawPort == null || rawPort === '') return null;
+  if (!/^\d+$/.test(rawPort) || +rawPort < 1 || +rawPort > 65535)
+    throw Error('Invalid WEB_ACCESS_DEBUG_PORT');
+  return Number(rawPort);
 }
 
 // 返回所有开了 toggle 且端口活的浏览器
@@ -130,7 +131,7 @@ export async function selectBrowser(override = null) {
   const detected = await detectAll();
   const config = readConfig();
   const configured = config.WEB_ACCESS_BROWSER || null;
-  const configuredPort = parseConfiguredPort(config.WEB_ACCESS_DEBUG_PORT || null);
+  const configuredPort = override ? null : parseConfiguredPort(config.WEB_ACCESS_DEBUG_PORT || null);
 
   // 1. 命令行 override（最高优先，单次有效）
   if (override) {

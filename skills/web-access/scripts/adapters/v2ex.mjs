@@ -4,7 +4,7 @@ import {
   normalizeQueries,
   preview,
   requestOptions,
-  runBounded,
+  runBounded, runQueries, sinceTimestamp, validateIndex,
   selectReplies,
 } from '../lib/discussion.mjs';
 import { safeFetch } from '../lib/http-client.mjs';
@@ -43,15 +43,14 @@ async function querySov2ex(query, options) {
   const { limit, since, minReplies, repliesPerTopic, sort, sov2exBase } = options;
   const size = Math.min(50, Math.max(limit * 3, 20));
   const params = new URLSearchParams({ q: query, size: String(size), sort, order: '0' });
-  if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) {
-    const ts = Math.floor(Date.parse(`${since}T00:00:00Z`) / 1000);
-    if (Number.isFinite(ts)) params.set('gte', String(ts));
-  }
+  const ts = sinceTimestamp(since);
+  if (Number.isFinite(ts)) params.set('gte', String(ts));
   const searchRes = await safeFetch(`${sov2exBase}/api/search?${params.toString()}`, {
     ...requestOptions(options),
   });
-  if (!searchRes.ok) throw new Error(`sov2ex HTTP ${searchRes.status}`);
+  if (!searchRes.ok || searchRes.partial) throw new Error(`sov2ex HTTP ${searchRes.status}`);
   const data = JSON.parse(searchRes.body);
+  validateIndex(data, hit => hit?._source?.id, 'total');
   const seen = new Set();
   const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
   const scored = [];
@@ -98,7 +97,7 @@ export async function searchV2ex(query, options = {}) {
   const queries = normalizeQueries(query);
   if (!queries.length) throw new Error('Missing query for v2ex');
   const searchOpts = { ...options, limit, since, minReplies, repliesPerTopic, sort, sov2exBase };
-  const { results: batches } = await runBounded(
+  const { batches, queryErrors, stopped } = await runQueries(
     queries,
     Math.min(3, concurrency),
     async (q) => querySov2ex(q, searchOpts),
@@ -110,7 +109,7 @@ export async function searchV2ex(query, options = {}) {
   );
   const total = batches.reduce((sum, b) => sum + (b?.total || 0), 0);
 
-  if (repliesPerTopic > 0 && topics.length) {
+  if (!stopped && repliesPerTopic > 0 && topics.length) {
     const readDetail = discussionCache(options);
     await runBounded(
       topics,
@@ -136,6 +135,7 @@ export async function searchV2ex(query, options = {}) {
   }
   return {
     total,
+    ...(queryErrors.length ? { queryErrors } : {}),
     ...(queries.length > 1 ? { queries, deduped: dupes } : {}),
     topics: topics.filter((t) => t.status === 'index_only' || t.error || t.replies >= minReplies),
   };
@@ -157,6 +157,7 @@ export async function fetchV2exTopic(topicId, options = {}) {
     const t = Array.isArray(data) ? data[0] : data;
     if (!t?.title || (t.id && String(t.id) !== id)) throw Error('Missing or mismatched V2EX topic');
     return {
+      id: t.id,
       title: t.title,
       created: t.created,
       replies: t.replies,

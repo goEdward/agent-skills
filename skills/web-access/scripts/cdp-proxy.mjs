@@ -683,6 +683,10 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsed.pathname;
   const q = Object.fromEntries(parsed.searchParams);
   if (!authorizeRequest(req, res, pathname)) return;
+  if (q.frame !== undefined && pathname !== '/eval') {
+    sendJson(res, 400, { error: 'frame is only supported for eval' });
+    return;
+  }
 
   let operationActive = false;
   try {
@@ -925,13 +929,10 @@ const server = http.createServer(async (req, res) => {
         returnByValue: true,
         awaitPromise: true,
       }, sid);
-      if (resp.error) throw new Error(resp.error.message || '点击执行失败');
-      if (resp.result?.result?.value) {
-        const val = resp.result.result.value;
-        sendJson(res, val.error ? 400 : 200, val);
-      } else {
-        sendJson(res, 200, resp.result);
-      }
+      if (resp.error || resp.result?.exceptionDetails) throw Error('点击执行失败');
+      const value = resp.result?.result?.value;
+      if (value?.clicked !== true || value.error) sendJson(res, 400, { error: value?.error || '点击未确认' });
+      else sendJson(res, 200, value);
     }
 
     // POST /clickAt?target=xxx — CDP 浏览器级鼠标点击（比 el.click() 更接近指针输入，但不保证用户激活或绕过自动化检测）
@@ -957,7 +958,7 @@ const server = http.createServer(async (req, res) => {
       }, sid);
       if (coordResp.error) throw new Error(coordResp.error.message || '定位元素坐标失败');
       const coord = coordResp.result?.result?.value;
-      if (!coord || coord.error) {
+      if (coordResp.result?.exceptionDetails || !coord || coord.error || !Number.isFinite(coord.x) || !Number.isFinite(coord.y)) {
         sendJson(res, 400, coord || coordResp.result);
         return;
       }
@@ -1037,7 +1038,7 @@ const server = http.createServer(async (req, res) => {
         expression: js,
         returnByValue: true,
       }, sid);
-      if (resp.error) throw new Error(resp.error.message || '滚动执行失败');
+      if (resp.error || resp.result?.exceptionDetails || typeof resp.result?.result?.value !== 'string') throw Error('滚动执行失败');
       // 等待懒加载触发
       await new Promise(r => setTimeout(r, 800));
       sendJson(res, 200, { value: resp.result?.result?.value });
@@ -1067,10 +1068,10 @@ const server = http.createServer(async (req, res) => {
         expression: 'JSON.stringify({title: document.title, url: location.href, ready: document.readyState})',
         returnByValue: true,
       }, sid);
-      if (resp.error) throw new Error(resp.error.message || '读取页面信息失败');
-      let info = {};
-      try { info = JSON.parse(resp.result?.result?.value || '{}'); } catch { /* 保持空对象 */ }
-      if (typeof info.url === 'string') info.url = redactOutputUrl(info.url);
+      if (resp.error || resp.result?.exceptionDetails) throw Error('读取页面信息失败');
+      const info = JSON.parse(resp.result?.result?.value || 'null');
+      if (typeof info?.url !== 'string') throw Error('无效的页面信息');
+      info.url = redactOutputUrl(info.url);
       sendJson(res, 200, info);
     }
 

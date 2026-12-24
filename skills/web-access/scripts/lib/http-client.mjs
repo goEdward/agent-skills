@@ -7,6 +7,24 @@ const MAX_REDIRECTS = 5;
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
+export const REDIRECT_BROKERS = new Set(['vertexaisearch.cloud.google.com', 't.co', 'bit.ly', 'tinyurl.com', 'goo.gl', 'lnkd.in']);
+
+function publicHeaders(headers) {
+  const normalized = new Headers(headers);
+  for (const key of normalized.keys())
+    if (!['user-agent', 'accept', 'accept-language', 'accept-encoding', 'cache-control', 'pragma'].includes(key))
+      throw Error('Unsupported request header');
+  return Object.fromEntries(normalized);
+}
+
+async function checkedFetch(url, init, blocked) {
+  const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '');
+  if (blocked?.has(host)) throw Error('Skipped after access restriction');
+  const res = await fetch(url, init);
+  if ([401, 403, 429].includes(res.status)) blocked?.add(host);
+  return res;
+}
+
 export async function safeFetch(rawUrl, options = {}) {
   let {
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -29,11 +47,12 @@ export async function safeFetch(rawUrl, options = {}) {
     throw Error('Invalid request limits');
   const signal = AbortSignal.timeout(timeoutMs);
   let current = validateFetchUrl(rawUrl, { allowPrivate }).href;
-  let cacheable = true;
+  headers = publicHeaders(headers);
+  let cacheable = !Object.keys(headers).length;
   let maxAgeMs = DEFAULT_CACHE_TTL_MS;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const request = () =>
-      fetch(current, {
+      checkedFetch(current, {
         method: 'GET',
         redirect: 'manual',
         signal,
@@ -43,7 +62,7 @@ export async function safeFetch(rawUrl, options = {}) {
           'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
           ...headers,
         },
-      });
+      }, options.blockedHosts);
     let res = await request();
     while (retries > 0 && [502, 504].includes(res.status) && !res.headers.has('retry-after')) {
       await res.body?.cancel();
@@ -61,6 +80,7 @@ export async function safeFetch(rawUrl, options = {}) {
     }
     cacheable &&=
       maxAgeMs > 0 &&
+      !res.headers.has('vary') &&
       classifyUrlForJina(current).ok &&
       !res.headers.has('set-cookie') &&
       !/no-store|private|no-cache/i.test(control);
@@ -71,6 +91,11 @@ export async function safeFetch(rawUrl, options = {}) {
       continue;
     }
 
+    const partial = res.status === 206 || res.headers.has('content-range');
+    if (partial || [401,403,429].includes(res.status)) {
+      try { await res.body?.cancel(); } catch {}
+      return { cacheable: false, ok: false, status: res.status, url: current, body: '', partial };
+    }
     const body = await readText(res, maxBytes, signal);
     return {
       cacheable,
@@ -86,21 +111,22 @@ export async function safeFetch(rawUrl, options = {}) {
 }
 
 export async function safeResolveUrl(rawUrl, options = {}) {
-  const { timeoutMs = 8000, allowPrivate = false, headers = {}, maxRedirects = MAX_REDIRECTS } = options;
+  const headers = publicHeaders(options.headers);
+  const { timeoutMs = 8000, allowPrivate = false, maxRedirects = MAX_REDIRECTS } = options;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw Error('Invalid request limits');
   const signal = AbortSignal.timeout(timeoutMs);
   let current = validateFetchUrl(rawUrl, { allowPrivate }).href;
   let lastStatus = 0;
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    let res = await fetch(current, {
+    let res = await checkedFetch(current, {
       method: 'HEAD',
       redirect: 'manual',
       signal,
       headers: { 'User-Agent': USER_AGENT, ...headers },
-    });
-    if ([403, 405, 501].includes(res.status)) {
+    }, options.blockedHosts);
+    if ([405, 501].includes(res.status)) {
       await res.body?.cancel();
-      res = await fetch(current, {
+      res = await checkedFetch(current, {
         method: 'GET',
         redirect: 'manual',
         signal,
@@ -109,7 +135,7 @@ export async function safeResolveUrl(rawUrl, options = {}) {
           Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
           ...headers,
         },
-      });
+      }, options.blockedHosts);
     }
     lastStatus = res.status;
     const loc = res.headers.get('location');
@@ -119,7 +145,9 @@ export async function safeResolveUrl(rawUrl, options = {}) {
       current = validateFetchUrl(nextUrl, { allowPrivate }).href;
       continue;
     }
-    return { ok: res.ok || (res.status >= 300 && res.status < 400), status: lastStatus, url: redactUrl(current), hops: hop };
+    if (REDIRECT_BROKERS.has(new URL(current).hostname.toLowerCase()))
+      return { ok: false, status: lastStatus, issue: res.ok ? 'unresolved_broker' : 'http_' + lastStatus, hops: hop };
+    return { ok: res.ok, status: lastStatus, url: redactUrl(current), hops: hop };
   }
   throw new Error(`Too many redirects (>${maxRedirects}) for ${redactUrl(rawUrl)}`);
 }

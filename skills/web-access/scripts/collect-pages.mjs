@@ -4,19 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fetchCleanPage, validateFetchUrl } from './fetch-clean.mjs';
-import { safeResolveUrl } from './lib/http-client.mjs';
+import { safeResolveUrl, REDIRECT_BROKERS } from './lib/http-client.mjs';
 import { defaultCacheDir, prepareCache } from './lib/cache.mjs';
 import { classifyUrlForJina, redactUrl } from './url-safety.mjs';
 import { similar } from './lib/dedupe.mjs';
 
-const REDIRECT_BROKERS = new Set([
-  'vertexaisearch.cloud.google.com',
-  't.co',
-  'bit.ly',
-  'tinyurl.com',
-  'goo.gl',
-  'lnkd.in',
-]);
+
+
 
 export async function collectPages(urls, { concurrency = 4, dedupe = true, resolveOnly = false, ...opts } = {}) {
   if (!Array.isArray(urls) || urls.length > 100 || !urls.every((u) => typeof u === 'string'))
@@ -48,6 +42,7 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, resol
   }
   const cachePrepared = resolveOnly || opts.useCache === false ? false : prepareCache(opts.cacheDir ?? defaultCacheDir());
   const pending = groups.values();
+  const blockedHosts = new Set();
   async function worker() {
     for (const group of pending) {
       let blocked = false;
@@ -58,19 +53,19 @@ export async function collectPages(urls, { concurrency = 4, dedupe = true, resol
         }
         try {
           if (resolveOnly) {
-            const resolved = await safeResolveUrl(url, { allowPrivate: false });
-            row.resolvedUrl = resolved.url;
+            const resolved = await safeResolveUrl(url, { allowPrivate: false, blockedHosts });
+            if (resolved.ok) row.resolvedUrl = resolved.url;
             row.status = resolved.status;
             row.hops = resolved.hops;
             if (!resolved.ok) {
-              row.error = `http_${resolved.status}`;
+              row.error = resolved.issue || `http_${resolved.status}`;
               blocked = [401, 403, 429].includes(resolved.status);
             }
             continue;
           }
           const { cacheFile, ...page } = await fetchCleanPage(url, {
             ...opts,
-            cachePrepared,
+            cachePrepared, blockedHosts,
             allowPrivate: false,
             fingerprint: dedupe,
           });

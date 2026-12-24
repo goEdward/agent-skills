@@ -58,7 +58,7 @@ test('first save and profile list only return browser labels and directories', t
     [{ dir: 'Default', name: 'One' }, { dir: 'Profile 3', name: 'Other' }]);
 });
 
-test('save recovers stale lock files older than 30s while still rejecting fresh locks', t => {
+test('save refuses to steal a lock even after a long pause', t => {
   const home = setup(t);
   const { dir, config } = userDataPaths(home);
   fs.mkdirSync(dir, { recursive: true });
@@ -68,9 +68,12 @@ test('save recovers stale lock files older than 30s while still rejecting fresh 
   fs.writeFileSync(lock, 'active');
   assert.throws(() => save('mcp', 'ask', home), { code: 'EEXIST' });
 
-  // Stale lock (>30s old) is automatically unlinked and recovered
+  // Age alone is not evidence of a dead owner
   const staleTime = new Date(Date.now() - 60000);
   fs.utimesSync(lock, staleTime, staleTime);
+  assert.throws(() => save('mcp', 'ask', home), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'active');
+  fs.unlinkSync(lock);
   const res = save('mcp', 'ask', home);
   assert.equal(res.changed, true);
   assert.equal(readConfigPreference('WEB_ACCESS_MCP_BROWSER', home), 'ask');

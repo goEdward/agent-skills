@@ -58,7 +58,7 @@ test('HN nested children, redaction and explicit errors', async (t) => {
         hits: [{ objectID: '5', num_comments: 3, url: 'https://example.org/?token=fake' }],
       });
     if (url.endsWith('/5')) return new Response('', { status: 503 });
-    return Response.json({ children: [{ id: 1, text: 'ok', children: [{ id: 2, text: 'child' }] }] });
+    return Response.json({ id: Number(url.split('/').at(-1)), type: 'story', children: [{ id: 1, text: 'ok', children: [{ id: 2, text: 'child' }] }] });
   });
   const [item] = await searchHackerNews('test', { useCache: false });
   assert.equal(item.status, 'partial');
@@ -161,7 +161,7 @@ test('HN deduplicates multi-query hits, runs bounded concurrency, and formats wi
     maxBusy = Math.max(maxBusy, busy);
     await new Promise((r) => setTimeout(r, 15));
     busy--;
-    return Response.json({ children: [{ id: 1, author: 'a', text: 'x'.repeat(120) }] });
+    return Response.json({ id: Number(url.split('/').at(-1)), type: 'story', children: [{ id: 1, author: 'a', text: 'x'.repeat(120) }] });
   });
   const items = await searchHackerNews(['a', 'b'], { useCache: false, limit: 3, concurrency: 2 });
   assert.equal(items.length, 3);
@@ -207,7 +207,7 @@ test('V2EX reranks promo spam below substantive discussions, supports previewCha
       return Response.json({ hits: [{ objectID: '99', title: 'Fresh Muse', points: 10, num_comments: 0 }] });
     }
     if (url.includes('hn.algolia.com/api/v1/items/99')) {
-      return Response.json({ children: [] });
+      return Response.json({ id: Number(url.split('/').at(-1)), type: 'story', children: [] });
     }
     return new Response('{}', { status: 404 });
   });
@@ -238,7 +238,7 @@ test('HN preserves unfetched items as index_only when stopping early on rate lim
     }
     detailCalls++;
     if (url.endsWith('/22')) return new Response('rate limited', { status: 429 });
-    return Response.json({ children: [{ id: 1, author: 'u', text: 'hello' }] });
+    return Response.json({ id: Number(url.split('/').at(-1)), type: 'story', children: [{ id: 1, author: 'u', text: 'hello' }] });
   });
 
   const items = await searchHackerNews('rate-test', { useCache: false, limit: 3, concurrency: 1, comments: 2 });

@@ -75,8 +75,9 @@ function listFiles(base, rel = '') {
 // 该目录下的旧用户数据；没有则返回 null
 function legacyData(root) {
   const legacy = legacyPaths(root);
-  const hasConfig = fs.statSync(legacy.config, { throwIfNoEntry: false })?.isFile() === true;
-  const patterns = listFiles(legacy.sitePatterns);
+  const hasConfig = fs.lstatSync(legacy.config, { throwIfNoEntry: false })?.isFile() === true;
+  const patterns = [path.dirname(legacy.sitePatterns), legacy.sitePatterns].some(dir =>
+    fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) ? [] : listFiles(legacy.sitePatterns);
   if (!hasConfig && !patterns.length) return null;
   const files = [...(hasConfig ? [legacy.config] : []), ...patterns.map(file => path.join(legacy.sitePatterns, file))];
   const mtime = Math.max(...files.map(file => fs.statSync(file).mtimeMs));
@@ -152,18 +153,23 @@ export function readConfigPreference(key, home = os.homedir()) {
   try { content = fs.readFileSync(userDataPaths(home).config, 'utf8'); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    try { content = fs.readFileSync(path.join(SKILL_ROOT, 'config.env'), 'utf8'); }
+    if (fs.lstatSync(userDataPaths(home).marker, { throwIfNoEntry: false })) return null;
+    const legacy = path.join(SKILL_ROOT, 'config.env');
+    if (!fs.lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return null;
+    try { content = fs.readFileSync(legacy, 'utf8'); }
     catch (legacyError) { if (legacyError.code !== 'ENOENT') throw legacyError; return null; }
   }
+  let value;
   for (const line of content.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const separator = trimmed.indexOf('=');
     if (separator > 0 && trimmed.slice(0, separator).trim() === key) {
-      return trimmed.slice(separator + 1).trim() || null;
+      if (value !== undefined) throw Error('Duplicate setting: ' + key);
+      value = trimmed.slice(separator + 1).trim() || null;
     }
   }
-  return null;
+  return value ?? null;
 }
 
 // Bundled guidance remains versioned in the skill; personal overrides are upgrade-safe.

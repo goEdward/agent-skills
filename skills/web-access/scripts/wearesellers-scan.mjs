@@ -421,6 +421,25 @@ enrich 选项（L2 主帖静态淘金层）：
   process.stdout.write(text);
 }
 
+// This site's policy uses a flat front matter map. Ambiguous YAML must not
+// silently grant permission to bypass the browser.
+export function checkSellerPolicy(text) {
+  const header = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m;
+  const match = header.exec(text.replace(/^\uFEFF/, ''));
+  const fail = () => { throw Error('Browser only: restricted or invalid site policy, use survey-js or comments-js'); };
+  if (!match || match.index !== 0) fail();
+  const fields = new Map();
+  for (const raw of match[1].split(/\r?\n/)) {
+    const line = raw.replace(/(?:^|\s+)#.*$/, '').trim();
+    if (!line) continue;
+    const pair = /^([\w-]+)\s*:\s*(.+)$/.exec(line);
+    if (!pair || fields.has(pair[1]) || !['domain','browser_only','bundled','aliases','updated'].includes(pair[1])) fail();
+    fields.set(pair[1], pair[2]);
+  }
+  if (fields.get('domain')?.toLowerCase() !== 'wearesellers.com' ||
+      (fields.has('browser_only') && !/^false$/i.test(fields.get('browser_only')))) fail();
+}
+
 export async function probeQueries(opts, fetchImpl = fetch) {
   const queries = [...new Set(String(opts.queries || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean))];
   if (!queries.length || queries.length > 12 || opts.queries === true) {
@@ -477,7 +496,8 @@ export async function probeQueries(opts, fetchImpl = fetch) {
         : parsed;
       results.push({
         query: q,
-        status: matched.length ? 'ok' : parsed.length ? 'empty_after_exact' : 'empty',
+        status: matched.length ? 'ok' : parsed.length ? 'empty_after_exact'
+          : /没有(?:找到|相关)|暂无(?:相关|结果)|未找到|无匹配|no results/i.test(html) ? 'empty' : 'parse_error',
         httpStatus: res.status,
         rawHits: parsed.length,
         matchedHits: matched.length,
@@ -496,6 +516,7 @@ export async function probeQueries(opts, fetchImpl = fetch) {
 
 async function runProbe(opts) {
   const payload = await probeQueries(opts);
+  if (payload.stoppedReason || payload.results.some(r => r.status === 'parse_error')) process.exitCode = 1;
   if (opts.json) {
     process.stdout.write(JSON.stringify(payload) + '\n');
     return;
@@ -774,9 +795,7 @@ async function main() {
   // Read the invoked client's overlay, not the real path behind a symlink.
   if (['probe','survey','search','enrich'].includes(command)) {
     const policy = path.resolve(path.dirname(process.argv[1]), '../references/site-patterns/wearesellers.com.md');
-    if (/^browser_only: true\s*$/m.test(fs.readFileSync(policy,'utf8'))) {
-      throw Error('Browser only: use survey-js or comments-js in the local browser');
-    }
+    checkSellerPolicy(fs.readFileSync(policy, 'utf8'));
   }
   if (['survey', 'survey-js', 'comments-js', 'expand-js'].includes(command)) {
     const parsers = [decodeHtmlEntities, stripHtml, extractBalancedDivByMarker, parseSearchResultHtml, parseQuestionStaticHtml];

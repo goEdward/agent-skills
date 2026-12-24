@@ -16,6 +16,9 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 import html
+import functools
+import math
+import unicodedata
 import json
 import os
 import re
@@ -144,11 +147,18 @@ def http_request(
                 cmd.extend(["-H", f"{k}: {v}"])
             if body is not None:
                 cmd.extend(["--data-binary", body.decode("utf-8", "ignore")])
-            cmd.append(url)
+            cmd.extend(["--write-out", "\\n%{http_code}", url])
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3)
                 if proc.returncode == 0 and proc.stdout:
-                    return 200, proc.stdout, None
+                    raw, _, code = proc.stdout.rpartition("\n")
+                    if not re.fullmatch(r"[1-5][0-9]{2}", code):
+                        return 0, "", "Missing HTTP status"
+                    status = int(code)
+                    if retry_on_503 and status in (429, 502, 503, 504) and attempt < retries:
+                        time.sleep(0.35 * (attempt + 1))
+                        continue
+                    return status, raw, None if 200 <= status < 300 else f"HTTP {code}"
                 last_err = proc.stderr.strip() or str(urllib_err)
             except Exception as curl_err:
                 last_err = f"urllib={urllib_err}; curl={curl_err}"
@@ -187,20 +197,17 @@ def discover_uspto_tm_root(timeout: int = 8) -> str:
 
 def normalize_nice_class(nice_class: Optional[str]) -> Optional[str]:
     """Normalize a Nice classification input like '21', '021', 'IC 021' to 3-digit '021'."""
-    if not nice_class:
+    if nice_class is None or nice_class == "":
         return None
-    m = re.search(r"\d{1,3}", str(nice_class))
-    if not m:
-        return None
-    num = int(m.group(0))
-    if num <= 0 or num > 45:
-        return None
-    return f"{num:03d}"
+    m = re.fullmatch(r"(?:IC\s*)?([0-9]{1,3})", str(nice_class).strip(), re.I)
+    if not m or not 1 <= int(m.group(1)) <= 45:
+        raise ValueError("Expected one Nice class (1–45)")
+    return f"{int(m.group(1)):03d}"
 
 
 def normalize_mark_key(text: str) -> str:
     """Normalize mark text for exact wordmark comparison (alphanumeric lowercase)."""
-    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+    return "".join(ch for ch in unicodedata.normalize("NFC", text or "").casefold() if ch.isalnum())
 
 
 def expand_brand_variants(term: str) -> List[str]:
@@ -325,6 +332,43 @@ def _format_tm_status_short(status: str, alive: Optional[bool] = None) -> str:
     return raw or ("LIVE" if alive else "状态待核实")
 
 
+def _validated_response(source):
+    """Keep malformed service replies isolated from other evidence."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError) as exc:
+                return {"source": source, "ok": False, "error": f"Invalid response or query: {exc}",
+                        "total": 0, "items": [], "query": (args[0] if args else kwargs.get("query") or kwargs.get("term", ""))}
+        return run
+    return wrap
+
+
+def _count(data, key):
+    if not isinstance(data, dict) or data.get("error") or data.get("errors"):
+        raise ValueError("unexpected service response")
+    n = data.get(key)
+    if not re.fullmatch("[0-9]+", str(n)):
+        raise ValueError(f"invalid {key}")
+    return int(n)
+
+
+def _records(data, key, total):
+    records = data[key]
+    if not isinstance(records, list) or bool(total) != bool(records) or any(not isinstance(r, dict) or not r for r in records):
+        raise ValueError(f"inconsistent {key}")
+    return records
+
+
+def _section(data, key):
+    if data.get("error") or data.get("errors"):
+        raise ValueError("service returned an error")
+    return data[key]
+
+
+@_validated_response("USPTO Trademark Search")
 def search_uspto_trademarks(
     term: str = "",
     owner: Optional[str] = None,
@@ -337,6 +381,9 @@ def search_uspto_trademarks(
     limit: int = 10,
     service_root: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if exact_only and not term.strip():
+        raise ValueError("exact-only requires a term")
+    normalize_nice_class(nice_class)
     root = service_root or discover_uspto_tm_root()
     endpoint = root.rstrip("/") + "/tmsearch"
     ic_norm = normalize_nice_class(nice_class)
@@ -394,9 +441,9 @@ def search_uspto_trademarks(
         }
 
     term_key = normalize_mark_key(term)
-    hits_block = data.get("hits") or {}
-    total = int(hits_block.get("totalValue") or 0)
-    raw_hits = hits_block.get("hits") or []
+    hits_block = _section(data, "hits")
+    total = _count(hits_block, "totalValue")
+    raw_hits = _records(hits_block, "hits", total)
     # If total exceeds initial fetch and can fit within 100, do one wider refetch to avoid dropping exact marks.
     if term and (exact or exact_only) and total > len(raw_hits) and fetch_size < 100:
         refetch_size = min(total, 100)
@@ -410,16 +457,19 @@ def search_uspto_trademarks(
         if not err2 and st2 == 200:
             try:
                 data2 = json.loads(raw2)
-                hb2 = data2.get("hits") or {}
-                if hb2.get("hits"):
-                    raw_hits = hb2.get("hits") or raw_hits
-                    total = int(hb2.get("totalValue") or total)
-            except json.JSONDecodeError:
+                hb2 = _section(data2, "hits")
+                count2 = _count(hb2, "totalValue")
+                hits2 = _records(hb2, "hits", count2)
+                if len(hits2) >= len(raw_hits):
+                    raw_hits, total = hits2, count2
+            except (ValueError, TypeError, AttributeError, KeyError):
                 pass
 
     parsed_items: List[Dict[str, Any]] = []
     for h in raw_hits:
-        src = h.get("source") or {}
+        src = h["source"]
+        if not isinstance(src, dict) or not src:
+            raise ValueError("invalid trademark record")
         serial = str(h.get("id") or src.get("serialNumber") or "")
         reg_num = str(src.get("registrationNumber") or "")
         owners = src.get("ownerName") or src.get("owners") or []
@@ -514,7 +564,7 @@ def extract_candidate_trademark_terms(text: str, max_terms: int = 12) -> List[st
     if not text:
         return []
     # Keep dotted/hyphenated brand tokens like MR.BARWARE intact before generic splitting
-    tokens = re.findall(r"[A-Za-z][A-Za-z0-9'.-]{2,}", text)
+    tokens = [t for t in re.findall(r"[^\W_][^\W_'.-]*(?:['.-][^\W_]+)*", unicodedata.normalize("NFC", text)) if any(c.isalpha() for c in t)]
     seen = set()
     candidates: List[str] = []
 
@@ -525,10 +575,10 @@ def extract_candidate_trademark_terms(text: str, max_terms: int = 12) -> List[st
     for raw_tok in tokens:
         tok = _clean_tok(raw_tok)
         low = tok.lower()
-        if len(low) < 3 or low in STOPWORDS or low in seen:
+        if len(low) < 2 or low in STOPWORDS or low in seen:
             continue
         is_dotted_brand = "." in tok and any(c.isalpha() for c in tok)
-        is_all_caps = tok.isupper() and len(re.sub(r"[^A-Z]", "", tok)) >= 3
+        is_all_caps = tok.isupper() or tok[0].isdigit()
         is_camel = bool(re.search(r"[a-z][A-Z]", tok))
         if is_dotted_brand or is_all_caps or is_camel:
             seen.add(low)
@@ -538,7 +588,7 @@ def extract_candidate_trademark_terms(text: str, max_terms: int = 12) -> List[st
     for raw_tok in tokens:
         tok = _clean_tok(raw_tok)
         low = tok.lower()
-        if len(low) < 4 or low in STOPWORDS or low in seen:
+        if (len(low) < 4 and not tok.istitle() and tok.isascii()) or low in STOPWORDS or low in seen:
             continue
         # Skip possessive endings like Father's
         if low.endswith("'s") and low[:-2] in STOPWORDS:
@@ -561,13 +611,13 @@ def build_google_patents_query(
 ) -> str:
     params: List[str] = []
     if query:
-        q_clean = re.sub(r"\s+", "+", query.strip())
+        q_clean = urllib.parse.quote_plus(query.strip())
         params.append(f"q=({q_clean})")
     if assignee:
-        a_clean = re.sub(r"\s+", "+", assignee.strip())
+        a_clean = urllib.parse.quote_plus(assignee.strip())
         params.append(f"assignee={a_clean}")
     if country and country.upper() != "ALL":
-        params.append(f"country={country.upper()}")
+        params.append(f"country={urllib.parse.quote_plus(country.upper())}")
     if patent_type and patent_type.upper() in ("DESIGN", "PATENT"):
         params.append(f"type={patent_type.upper()}")
     if after_year:
@@ -576,6 +626,7 @@ def build_google_patents_query(
     return "&".join(params)
 
 
+@_validated_response("Google Patents")
 def search_google_patents(
     query: str = "",
     country: str = "US",
@@ -660,13 +711,15 @@ def search_google_patents(
             "items": [],
         }
 
-    results = data.get("results") or {}
-    total = int(results.get("total_num_results") or 0)
-    clusters = results.get("cluster") or []
+    results = _section(data, "results")
+    total = _count(results, "total_num_results")
+    clusters = _records(results, "cluster", total)
     items: List[Dict[str, Any]] = []
     for cl in clusters:
-        for res in cl.get("result") or []:
-            pat = res.get("patent") or {}
+        for res in _records(cl, "result", total):
+            pat = res["patent"]
+            if not pat.get("publication_number"):
+                raise ValueError("missing patent publication number")
             pub_num = str(pat.get("publication_number") or "")
             thumb = str(pat.get("thumbnail") or "")
             pdf = str(pat.get("pdf") or "")
@@ -1023,6 +1076,7 @@ def build_ppubs_query(
     return " AND ".join(parts) if parts else "S.kd."
 
 
+@_validated_response("USPTO PPUBS")
 def _execute_ppubs_query(
     brs_q: str,
     patent_type: str,
@@ -1078,13 +1132,10 @@ def _execute_ppubs_query(
             "items": [],
         }
 
-    total_from_counts = 0
-    try:
-        c_data = json.loads(c_raw)
-        total_from_counts = int(c_data.get("numResults") or 0)
-    except json.JSONDecodeError:
-        total_from_counts = 0
-
+    counts = json.loads(c_raw)
+    total_from_counts = _count(counts, "numResults")
+    if type(counts["numResults"]) is not int:
+        raise ValueError("Expected integer numResults")
     if total_from_counts == 0:
         return {
             "source": "USPTO PPUBS",
@@ -1139,10 +1190,12 @@ def _execute_ppubs_query(
             "items": [],
         }
 
-    total = max(total_from_counts, int(data.get("numFound") or 0))
+    total = max(total_from_counts, _count(data, "numFound"))
     items: List[Dict[str, Any]] = []
-    for pat in (data.get("patents") or [])[:limit]:
+    for pat in _records(data, "patents", total)[:limit]:
         raw_id = str(pat.get("patentNumber") or pat.get("documentId") or "").strip()
+        if not raw_id:
+            raise ValueError("missing patent ID")
         pub_num = normalize_patent_number(raw_id)
         inv = pat.get("inventorName") or ""
         if isinstance(inv, list):
@@ -1231,7 +1284,7 @@ def search_patents(
     prefer_ppubs: bool = False,
 ) -> Dict[str, Any]:
     """Use Google Patents first (or USPTO PPUBS directly when prefer_ppubs=True on US) with automatic fallback."""
-    if prefer_ppubs and country.upper() in ("US", "ALL"):
+    if prefer_ppubs and country.upper() == "US":
         ppubs = search_uspto_ppubs(
             query=query,
             patent_type=patent_type,
@@ -1273,6 +1326,9 @@ def search_patents(
             limit=limit,
         )
         if ppubs.get("ok"):
+            if country.upper() == "ALL":
+                ppubs = dict(ppubs, partial=True, requested_country="ALL", covered_country="US",
+                             error=f"仅覆盖美国，全球查询失败: {gp.get('error')}")
             return ppubs
         combined_err = f"Google Patents: {gp.get('error')}; USPTO PPUBS: {ppubs.get('error')}"
         gp["error"] = combined_err
@@ -1286,7 +1342,8 @@ def merge_patent_results(results: List[Dict[str, Any]], limit: int = 10) -> Dict
     ok_any = any(r.get("ok") for r in results)
     sources = sorted({str(r.get("source") or "") for r in results if r.get("ok") and r.get("source")})
     queries = [str(r.get("query") or "") for r in results if r.get("query")]
-    errors = [str(r.get("error")) for r in results if not r.get("ok") and r.get("error")]
+    errors = [f"{r.get('query', '')}: {r.get('error') or 'unverified'}" for r in results
+              if not r.get("ok") or r.get("partial")]
 
     seen = set()
     merged_items: List[Dict[str, Any]] = []
@@ -1302,24 +1359,21 @@ def merge_patent_results(results: List[Dict[str, Any]], limit: int = 10) -> Dict
                     broad_hits += 1
                 else:
                     exact_hits += 1
-        if len(merged_items) >= limit:
-            continue
         for it in r.get("items") or []:
             key = (it.get("publication_number") or it.get("title") or "").upper()
             if not key or key in seen:
                 continue
             seen.add(key)
             merged_items.append(it)
-            if len(merged_items) >= limit:
-                break
 
     out: Dict[str, Any] = {
         "source": " + ".join(sources) if sources else str(results[0].get("source") or "Patent DB"),
         "query": " | ".join(queries),
         "ok": ok_any,
-        "error": None if ok_any else ("; ".join(errors[:2]) or "All patent queries failed"),
-        "total": total_sum,
-        "items": merged_items,
+        "partial": bool(errors), "errors": errors,
+        "error": "; ".join(errors) or None,
+        "total": len(merged_items), "query_total_sum": total_sum,
+        "items": merged_items[:limit],
     }
     if broad_hits > 0 and exact_hits == 0:
         out["match_mode"] = "broad"
@@ -1429,6 +1483,7 @@ def clean_and_rank_copyright_items(
     return out_items, skipped_blank
 
 
+@_validated_response("US Copyright Office")
 def search_us_copyright(query: str, limit: int = 8) -> Dict[str, Any]:
     q_enc = urllib.parse.quote(query.strip())
     fetch_size = max(12, min(limit * 3, 25))
@@ -1460,11 +1515,13 @@ def search_us_copyright(query: str, limit: int = 8) -> Dict[str, Any]:
             "items": [],
         }
 
-    meta = data.get("metadata") or {}
-    total = int(meta.get("hit_count") or 0)
+    meta = _section(data, "metadata")
+    total = _count(meta, "hit_count")
     raw_items: List[Dict[str, Any]] = []
-    for entry in (data.get("data") or []):
-        hit = entry.get("hit") or {}
+    for entry in _records(data, "data", total):
+        hit = entry["hit"]
+        if not hit:
+            raise ValueError("empty copyright record")
         reg_num = str(
             hit.get("copyright_number_for_display")
             or hit.get("registration_number")
@@ -1551,7 +1608,8 @@ def search_us_copyright_multi(queries: List[str], limit: int = 10) -> Dict[str, 
             results.append(f.result())
 
     ok_any = any(r.get("ok") for r in results)
-    errors = [str(r.get("error")) for r in results if not r.get("ok") and r.get("error")]
+    errors = [f"{r.get('query', '')}: {r.get('error') or 'unverified'}" for r in results
+              if not r.get("ok") or r.get("partial")]
     seen = set()
     merged_items: List[Dict[str, Any]] = []
     total_sum = 0
@@ -1580,7 +1638,8 @@ def search_us_copyright_multi(queries: List[str], limit: int = 10) -> Dict[str, 
         "source": "US Copyright Office",
         "query": " | ".join(clean_queries),
         "ok": ok_any,
-        "error": None if ok_any else ("; ".join(errors[:2]) or "Copyright queries failed"),
+        "partial": bool(errors), "errors": errors,
+        "error": "; ".join(errors) or None,
         "total": total_sum,
         "filtered_blank": filtered_sum,
         "items": merged_items[:limit],
@@ -1617,10 +1676,16 @@ def build_verification_links(
         "euipo_tmview": "https://www.tmdn.org/tmview/",
         "us_copyright_portal": f"https://publicrecords.copyright.gov/search?query={q_prod}",
         "google_lens": "https://lens.google.com/",
-        "amazon_us_search": f"https://www.amazon.com/s?k={q_prod}",
+
         "justia_dockets": f"https://dockets.justia.com/search?query={urllib.parse.quote(tro_target.strip() + ' Schedule A')}",
         "sellerdefense_search": f"https://sellerdefense.cn/?s={q_tro}",
     }
+    host = {"US": "com", "DE": "de", "GB": "co.uk", "UK": "co.uk", "JP": "co.jp",
+            "FR": "fr", "CA": "ca", "IT": "it", "ES": "es"}.get(country.upper())
+    if host:
+        links["amazon_search"] = f"https://www.amazon.{host}/s?k={q_prod}"
+        if host == "com":
+            links["amazon_us_search"] = links["amazon_search"]
     if ip_primary:
         links["us_copyright_ip_portal"] = (
             f"https://publicrecords.copyright.gov/search?query={urllib.parse.quote(ip_primary)}"
@@ -1656,6 +1721,7 @@ def evaluate_marketplace_signals(
         and not zombie_suspected
         and not shared_images
         and not ip_resemblance
+        and not (visual_ip_category_hits and not visual_checked)
     ):
         return None
 
@@ -1764,6 +1830,28 @@ def evaluate_marketplace_signals(
     }
 
 
+def _incomplete(result):
+    return not result.get("ok") or result.get("partial") or result.get("exact_match_count_is_sample") and not result.get("exact_match_count")
+
+
+def coverage_gaps(scan):
+    meta = scan.get("meta", {})
+    gaps = []
+    if meta.get("omitted_terms"):
+        gaps.append("未查候选词 " + "、".join(meta["omitted_terms"]))
+    if "时间信号失效" in (scan.get("marketplace_signal") or {}).get("level", ""):
+        gaps.append("时间信号失效")
+    if meta.get("visual_pending"):
+        gaps.append("待核主图")
+    for key in ("design_patents", "utility_patents", "assignee_patents", "copyrights",
+                "owner_trademarks", "suspected_ip_copyrights", "trademarks", "suspected_ip_trademarks"):
+        value = scan.get(key)
+        for record in value if isinstance(value, list) else [value]:
+            if record is not None and _incomplete(record):
+                gaps.append(f"{key} {record.get('term', '')} {record.get('error') or '抽样未核全'}")
+    return gaps
+
+
 def compute_overall_risk(scan_result: Dict[str, Any]) -> Tuple[str, int, str]:
     """Compute a deterministic risk tier (HIGH/MEDIUM/LOW) and brief rationale for batch ranking."""
     reasons: List[str] = []
@@ -1826,6 +1914,16 @@ def compute_overall_risk(scan_result: Dict[str, Any]) -> Tuple[str, int, str]:
         score = max(score, 3)
         reasons.append("疑似IP商标:" + ",".join(ip_tm_hits[:2]))
 
+    for key, label in [("utility_patents", "发明专利"), ("assignee_patents", "持有人专利"), ("owner_trademarks", "持有人商标")]:
+        evidence = scan_result.get(key) or {}
+        if evidence.get("ok") and evidence.get("total"):
+            score = max(2, score)
+            reasons.append(f"{label}命中 {evidence['total']}，需人工核对")
+    gaps = coverage_gaps(scan_result)
+    if gaps:
+        reasons.append("部分未核实 " + "、".join(gaps))
+        if score == 1:
+            return "UNVERIFIED", 2, "；".join(reasons)
     tier = {3: "HIGH", 2: "MEDIUM", 1: "LOW"}[score]
     return tier, score, "；".join(reasons) if reasons else "未检出明显公开冲突（仍须人工图搜）"
 
@@ -1855,6 +1953,10 @@ def format_patents_markdown(
     lines.append(
         f"### {heading}（{pat_res.get('source', 'Patent DB')}{broad_tag} · 命中 {pat_res.get('total', 0)} 条，展示前 {len(pat_res.get('items', []))} 条）"
     )
+    if "query_total_sum" in pat_res:
+        lines.append(f"- 查询命中量合计 {pat_res['query_total_sum']}（含重复），已取唯一文献 {pat_res['total']}。")
+    if pat_res.get("partial"):
+        lines.append(f"- 部分覆盖，{pat_res.get('error')}")
     if not pat_res.get("ok"):
         lines.append(f"- ⚠️ 查询异常：{pat_res.get('error')}")
     elif not pat_res.get("items"):
@@ -1978,6 +2080,9 @@ def format_trademarks_markdown(
             items = tm.get("items") or []
             dead_items = tm.get("dead_items") or []
             if not items:
+                if is_sample:
+                    lines.append(f"| `{term}` | {total} | 已抽查 {tm.get('fetched_count', 0)}，样本内未检出精确词标，剩余未核实 |")
+                    continue
                 if dead_items:
                     d0 = dead_items[0]
                     d_cls = ",".join(d0.get("classes") or []) or "-"
@@ -2063,6 +2168,10 @@ def format_trademarks_markdown(
                     lines.append(f"| `{wm}` | {cls} | {st_cell} | {own} | {gs_txt} | {link} |")
                 if len(items) > len(display_rows):
                     lines.append(f"- ℹ️ 另有 {len(items) - len(display_rows)} 条记录未展开，可加 `--ic` / `--goods` 缩小范围或改用 `--format json`。")
+    if owner_tms is not None and not owner_tms.get("ok"):
+        lines.append(f"- 持有人商标反查失败，{owner_tms.get('error')}")
+    elif owner_tms and not owner_tms.get("items"):
+        lines.append("- 持有人商标反查无匹配记录。")
     if owner_tms and owner_tms.get("ok") and owner_tms.get("items"):
         lines.append("")
         lines.append(f"- **持有人/实体名下 Live 商标反查（命中 {owner_tms.get('total', 0)} 条）**：")
@@ -2104,6 +2213,11 @@ def format_copyrights_markdown(cr: Dict[str, Any], heading: str = "5. 美国版�
 
 def format_markdown_report(result: Dict[str, Any]) -> str:
     lines: List[str] = []
+    gaps = coverage_gaps(result)
+    if gaps:
+        lines.append("**部分未核实** " + "、".join(gaps))
+    if result.get("meta", {}).get("omitted_terms"):
+        lines.append("未检索自动候选词 " + "、".join(result["meta"]["omitted_terms"]))
     meta = result.get("meta") or {}
     elapsed = meta.get("elapsed_sec")
     elapsed_str = f" · 耗时 {elapsed:.1f}s" if isinstance(elapsed, (int, float)) else ""
@@ -2228,7 +2342,8 @@ def format_markdown_report(result: Dict[str, Any]) -> str:
             f"[欧盟 TMview]({links['euipo_tmview']}) · "
             f"[美国版权局]({links['us_copyright_portal']}){cr_ip_part}"
         )
-        tro_parts = [f"[亚马逊前台]({links['amazon_us_search']})"]
+        storefront = links.get("amazon_search") or links.get("amazon_us_search")
+        tro_parts = [f"[亚马逊前台]({storefront})"] if storefront else []
         if links.get("justia_dockets"):
             tro_parts.append(f"[Justia 联邦卷宗/Schedule A]({links['justia_dockets']})")
         if links.get("sellerdefense_search"):
@@ -2293,13 +2408,11 @@ def run_single_scan(
             if kw and kw.lower() not in {t.lower() for t in tm_terms}:
                 tm_terms.append(kw)
                 explicit_terms.add(kw.lower())
-    if listing:
-        for cand in extract_candidate_trademark_terms(listing, max_terms=max_tm_terms):
-            if cand.lower() not in {t.lower() for t in tm_terms}:
-                tm_terms.append(cand)
-    if not tm_terms and product:
-        tm_terms = extract_candidate_trademark_terms(product, max_terms=4)
-    tm_terms = tm_terms[:max_tm_terms]
+    if max_tm_terms < 0:
+        raise ValueError("max_tm_terms must be nonnegative")
+    auto = [t for t in extract_candidate_trademark_terms(listing or ("" if tm_terms else product), max_terms=sys.maxsize)
+            if t.lower() not in explicit_terms]
+    tm_terms.extend(auto[:max_tm_terms])
 
     tm_root = (
         discover_uspto_tm_root()
@@ -2331,7 +2444,7 @@ def run_single_scan(
                 country=country,
                 patent_type="PATENT",
                 after_year=after_year,
-                limit=max(3, min(limit, 6)),
+                limit=limit,
                 prefer_ppubs=prefer_ppubs,
             )
             if include_utility
@@ -2344,6 +2457,7 @@ def run_single_scan(
                 country=country,
                 patent_type="ALL",
                 assignee=assignee,
+                after_year=after_year,
                 limit=limit,
                 prefer_ppubs=prefer_ppubs,
             )
@@ -2377,7 +2491,7 @@ def run_single_scan(
                 exact=True,
                 nice_class=ic_norm if t.lower() not in explicit_terms else None,
                 include_dead_fallback=(t.lower() in explicit_terms),
-                limit=3,
+                limit=limit,
                 service_root=tm_root,
             ): t
             for t in tm_terms
@@ -2442,6 +2556,8 @@ def run_single_scan(
             "brand": brand,
             "assignee": assignee,
             "aliases": alias_list,
+            "visual_pending": bool(visual_hits and not visual_checked),
+            "omitted_terms": auto[max_tm_terms:],
             "suspected_ip": suspected_ip_list,
             "nice_class": ic_norm,
             "preview_images": preview_images,
@@ -2470,20 +2586,39 @@ def load_batch_items(
             p = p.strip()
             if p:
                 rows.append({"product": p, "country": default_country})
-    if input_path and os.path.isfile(input_path):
+    def flag(value):
+        value = (value or "").strip().lower()
+        if value not in ("", "0", "false", "no", "1", "true", "yes"):
+            raise ValueError("Invalid boolean flag")
+        return value in ("1", "true", "yes")
+
+    if input_path:
         with open(input_path, "r", encoding="utf-8-sig") as fh:
             first_line = fh.readline()
             fh.seek(0)
-            if "," in first_line and "product" in first_line.lower():
-                reader = csv.DictReader(fh)
+            if input_path.lower().endswith(".csv") or "product" in next(csv.reader([first_line.lower()])):
+                reader = csv.DictReader(fh, strict=True)
+                names = [c.strip().lower() for c in reader.fieldnames or []]
+                flags = {"visual_checked", "zombie_suspected", "ip_resemblance", "shared_images"}
+                allowed = flags | {"product", "country", "brand", "assignee", "aliases", "suspected_ip",
+                                   "listing_age_months", "fba_sellers", "listing", "keywords"}
+                if "product" not in names or set(names) - allowed or len(names) != len(set(names)):
+                    raise ValueError(f"Check CSV columns: {names}")
+                reader.fieldnames = names
                 for r in reader:
+                    if None in r or None in r.values():
+                        raise ValueError(f"CSV row {reader.line_num} has missing or extra fields")
                     prod = (r.get("product") or "").strip()
                     if not prod:
-                        continue
+                        raise ValueError(f"Missing product at line {reader.line_num}")
                     age_raw = (r.get("listing_age_months") or "").strip()
                     fba_raw = (r.get("fba_sellers") or "").strip()
+                    if (age_raw and (not math.isfinite(float(age_raw)) or float(age_raw) < 0)) or (fba_raw and int(fba_raw) < 0):
+                        raise ValueError(f"Invalid age or count at line {reader.line_num}")
                     rows.append(
                         {
+                            **{key: flag(r.get(key)) for key in flags},
+                            "keywords": r.get("keywords", ""), "listing": r.get("listing", ""),
                             "product": prod,
                             "country": (r.get("country") or default_country).strip() or default_country,
                             "brand": (r.get("brand") or "").strip(),
@@ -2506,7 +2641,7 @@ def format_batch_markdown(records: List[Dict[str, Any]], elapsed_sec: float) -> 
     lines = [
         f"## 批量选品零成本 IP 排雷汇总（共 {len(records)} 款 · 总耗时 {elapsed_sec:.1f}s）",
         "",
-        "| 风险评级 | 产品 | 外观专利命中 | Live 商标命中 | 版权命中 | 核心风险线索 | 快速核验 |",
+        "| 风险评级 | 产品与地区 | 外观 / 发明 / 持有人专利 | 美国商标命中词 | 美国版权命中 | 核心风险线索 | 快速核验 |",
         "| :---: | :--- | :---: | :---: | :---: | :--- | :--- |",
     ]
     badge = {"HIGH": "🔴 HIGH", "MEDIUM": "🟠 MEDIUM", "LOW": "🟢 LOW"}
@@ -2521,9 +2656,18 @@ def format_batch_markdown(records: List[Dict[str, Any]], elapsed_sec: float) -> 
         cr = rec["scan"].get("copyrights") or {}
         cr_str = str(cr.get("total", 0)) if cr.get("ok") else "异常"
         links = rec["scan"].get("verification_links") or {}
-        quick = f"[外观]({links.get('google_patents_design', '')}) / [前台]({links.get('amazon_us_search', '')})"
+        quick = f"[外观]({links.get('google_patents_design', '')})"
+        if links.get("amazon_search"):
+            quick += f" / [前台]({links['amazon_search']})"
+        for key in ("utility_patents", "assignee_patents"):
+            item = rec["scan"].get(key)
+            dp_str += " / " + ("未查" if not item else str(item["total"]) if item.get("ok") else "异常")
+        if not rec["scan"].get("trademarks"):
+            tm_hits = "未查"
+        if meta.get("country", "US") != "US":
+            quick += " 当地商标与版权待查"
         lines.append(
-            f"| {badge.get(tier, tier)} | `{meta['product']}` | {dp_str} | {tm_hits} | {cr_str} | {rec['risk_reason']} | {quick} |"
+            f"| {badge.get(tier, tier)} | `{meta['product']}` ({meta.get('country', 'US')}) | {dp_str} | {tm_hits} | {cr_str} | {rec['risk_reason']} | {quick} |"
         )
     lines.append("")
     lines.append(
@@ -2590,7 +2734,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_scan.add_argument("--ppubs-first", action="store_true", help="Query official USPTO PPUBS before Google Patents for US searches to skip 503 latency")
     p_scan.add_argument("--preview-images", type=int, default=-1, help="Number of design patent cover thumbnails to fetch and show inline (-1 for all displayed items, 0 to disable)")
     p_scan.add_argument("--limit", type=int, default=8, help="Max results per section")
-    p_scan.add_argument("--max-tm-terms", type=int, default=8, help="Max trademark terms to query")
+    p_scan.add_argument("--max-tm-terms", type=int, default=8, help="Max automatic trademark terms (explicit terms are always checked)")
     p_scan.add_argument("--format", choices=["markdown", "json"], default="markdown")
 
     # batch
@@ -2634,16 +2778,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_cr.add_argument("--format", choices=["markdown", "json"], default="json")
 
     args = parser.parse_args(argv)
+    try:
+        normalize_nice_class(getattr(args, "ic", ""))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.limit < 1 or getattr(args, "max_tm_terms", 0) < 0:
+        parser.error("limit must be positive and max-tm-terms nonnegative")
+    if args.command == "trademark":
+        if not (args.term.strip() or args.owner.strip() or args.listing.strip()):
+            parser.error("Expected --term, --owner or --listing")
+        if args.exact_only and not (args.term.strip() or args.listing.strip()):
+            parser.error("--exact-only requires --term or --listing")
+        if args.listing and args.term:
+            parser.error("choose --term or --listing")
+    incomplete = False
 
     if args.command == "scan":
         out = cmd_scan(args)
+        out["coverage_gaps"] = coverage_gaps(out)
+        incomplete = bool(out["coverage_gaps"])
         if args.format == "markdown":
             print(format_markdown_report(out))
         else:
             print(json.dumps(out, ensure_ascii=False, indent=2))
     elif args.command == "batch":
         t0 = time.monotonic()
-        items = load_batch_items(args.products, args.input_path, default_country=args.country)
+        try:
+            items = load_batch_items(args.products, args.input_path, default_country=args.country)
+        except (ValueError, OSError, csv.Error) as exc:
+            parser.error(str(exc))
         if not items:
             print("No candidate products provided via --products or --input.", file=sys.stderr)
             return 2
@@ -2660,11 +2823,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     suspected_ip=it.get("suspected_ip"),
                     listing_age_months=it.get("listing_age_months"),
                     fba_sellers=it.get("fba_sellers"),
-                    enforce_visual_guard=False,
+                    enforce_visual_guard=True,
+                    **{key: it[key] for key in ("listing", "keywords", "visual_checked", "shared_images",
+                                               "ip_resemblance", "zombie_suspected") if key in it},
                     prefer_ppubs=args.ppubs_first,
                     limit=args.limit,
                     max_tm_terms=3,
-                    include_utility=False,
+                    include_utility=True,
                     preview_images=0,
                 )
                 for it in items
@@ -2672,6 +2837,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             for f in as_completed(futs):
                 scan_res = f.result()
                 tier, score, reason = compute_overall_risk(scan_res)
+                scan_res["coverage_gaps"] = coverage_gaps(scan_res)
+                incomplete |= bool(scan_res["coverage_gaps"])
                 records.append(
                     {"risk_tier": tier, "risk_score": score, "risk_reason": reason, "scan": scan_res}
                 )
@@ -2684,7 +2851,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.command == "trademark":
         tm_root = discover_uspto_tm_root()
         if args.listing:
-            terms = extract_candidate_trademark_terms(args.listing, max_terms=12)
+            terms = extract_candidate_trademark_terms(args.listing, max_terms=sys.maxsize)
             out_list: List[Dict[str, Any]] = []
             for t in terms:
                 r = search_uspto_trademarks(
@@ -2692,11 +2859,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                     live_only=not args.include_dead,
                     exact=not args.fuzzy,
                     nice_class=args.ic or None,
-                    limit=3,
+                    limit=args.limit,
+                    owner=args.owner or None,
+                    goods=args.goods or None,
+                    exact_only=args.exact_only,
                     service_root=tm_root,
                 )
                 r["term"] = t
                 out_list.append(r)
+            incomplete = not out_list or any(_incomplete(tm) for tm in out_list)
             if args.format == "markdown":
                 print(
                     "\n".join(
@@ -2787,7 +2958,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(json.dumps(out, ensure_ascii=False, indent=2))
 
-    return 0
+    if args.command in ("copyright", "patent") or (args.command == "trademark" and not args.listing):
+        incomplete = _incomplete(out)
+    return 1 if incomplete else 0
 
 
 if __name__ == "__main__":

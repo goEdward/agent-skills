@@ -148,7 +148,10 @@ export function createPageFrames({ send, ensureSession }) {
         if (!node.frameId || depth === MAX_NESTING) break;
         // 内容框四角（当前 session 根视口坐标，已含 transform / zoom 与页面滚动）
         const { model } = await call('DOM.getBoxModel', { objectId }, sessionId);
-        const [left, top, right, , , bottom] = model.content;
+        const [left, top, right, y2, x3, bottom, x4, y4] = model.content;
+        if (model.content.length !== 8 || !model.content.every(Number.isFinite) ||
+            left >= right || top >= bottom || left !== x4 || top !== y2 || right !== x3 || bottom !== y4)
+          throw new FrameError('Unsupported transformed iframe, click cancelled');
         if (rootX < left || rootX >= right || rootY < top || rootY >= bottom) break;
         oopifs ??= await iframeTargets();
         const crossProcess = oopifs.has(node.frameId);

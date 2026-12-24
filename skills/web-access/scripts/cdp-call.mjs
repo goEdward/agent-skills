@@ -17,6 +17,7 @@ function parseArgs(argv) {
       continue;
     }
     const key = arg.slice(2);
+    if (key === 'frame' && (!rest[i+1] || rest[i+1].startsWith('--'))) throw Error('Missing --frame value');
     if (key === 'profile' && !rest[i + 1]) throw Error('Missing --profile value');
     if (key === 'stdin') opts[key] = true;
     else if (rest[i + 1] !== undefined) opts[key] = rest[++i];
@@ -29,15 +30,15 @@ function usage() {
 命令：health, connect, probe, targets, new, close, close-owned, navigate, back,
       info, eval, frames, click, click-at, click-xy, set-files, scroll, screenshot, shutdown
 仅 new：--profile DIR（本次目录，不修改偏好）
-通用：--owner OWNER --target ID；iframe：--frame FRAME_ID；坐标：--x X --y Y
+通用：--owner OWNER --target ID；仅 eval：--frame FRAME_ID；坐标：--x X --y Y
 内容：eval 使用 --expr CODE 或 --stdin；click/click-at 使用 --selector CSS
 截图：screenshot 使用 --output FILE；上传：set-files 使用 --json JSON`);
 }
 
 async function stdinText() {
-  let data = '';
-  for await (const chunk of process.stdin) data += chunk;
-  return data;
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
 }
 
 function specFor(command, opts) {
@@ -73,6 +74,7 @@ function specFor(command, opts) {
 
 async function main() {
   const { command, opts } = parseArgs(process.argv.slice(2));
+  if (opts.frame !== undefined && (command !== 'eval' || !opts.frame)) throw Error('--frame is only supported for eval');
   const spec = specFor(command, opts);
   if (!spec) {
     usage();

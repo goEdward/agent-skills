@@ -7,7 +7,6 @@ export const DEFAULT_CACHE_TTL_MS = 7200000;
 
 const WIN_RETRYABLE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
-const LOCK_STALE_WAIT_MS = 1000;
 const LOCK_MAX_WAIT_MS = 2500;
 const INVALIDATED_FILES = new Map();
 
@@ -104,25 +103,20 @@ function rmdirWithWinRetry(target, maxAttempts = 12) {
 function acquireKeyLock(file, { blocking = true } = {}) {
   const lockDir = file + '.lock';
   const startNs = process.hrtime.bigint();
-  let seenMtimeMs = null;
+  const owner = path.join(lockDir, `${process.pid}-${crypto.randomUUID()}`);
   for (let attempt = 1; ; attempt++) {
     try {
       fs.mkdirSync(lockDir, { mode: 0o700 });
-      return () => rmdirWithWinRetry(lockDir, 6);
+      // Never infer death from wall-clock age. Unknown owners force a cache bypass.
+      try { fs.writeFileSync(owner, '', { flag: 'wx', mode: 0o600 }); }
+      catch { rmdirWithWinRetry(lockDir, 6); return null; }
+      return () => {
+        if (safeLstat(owner)?.isFile() && unlinkWithWinRetry(owner).ok) rmdirWithWinRetry(lockDir, 6);
+      };
     } catch (err) {
       if (err?.code === 'EEXIST') {
         if (!blocking) return null;
         const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
-        const stat = safeLstat(lockDir, 2);
-        if (!stat) continue;
-        if (stat.isDirectory()) {
-          if (seenMtimeMs === null) seenMtimeMs = stat.mtimeMs;
-          if (elapsedMs >= LOCK_STALE_WAIT_MS && stat.mtimeMs === seenMtimeMs) {
-            rmdirWithWinRetry(lockDir, 3);
-            seenMtimeMs = null;
-            continue;
-          }
-        }
         if (elapsedMs >= LOCK_MAX_WAIT_MS) return null;
         sleepSync(Math.min(attempt, 6) + Math.floor(Math.random() * 3));
         continue;
@@ -156,13 +150,14 @@ function markerPathFor(file) {
 function readMarker(file) {
   try {
     const marker = markerPathFor(file);
-    const stat = safeLstat(marker, 3);
-    if (!stat || !stat.isFile()) return null;
+    const {stat, error} = lstatChecked(marker, 3);
+    if (error || (stat && !stat.isFile())) return { unreadable: true };
+    if (!stat) return null;
     const parsed = JSON.parse(runWithWinRetry(() => fs.readFileSync(marker, 'utf8'), 3));
-    if (parsed?.webAccessCacheInvalidated !== 1) return null;
+    if (parsed?.webAccessCacheInvalidated !== 1) return { unreadable: true };
     return parsed;
   } catch {
-    return null;
+    return { unreadable: true };
   }
 }
 
@@ -312,17 +307,14 @@ export function prepareCache(dir) {
         const marker = path.join(dir, name);
         const target = marker.slice(0, -'.invalidated'.length);
         try {
-          const parsed = readMarker(target);
-          const targetStat = safeLstat(target, 2);
-          const staleMarker =
-            !parsed ||
-            parsed.cleared ||
-            !targetStat ||
-            !targetStat.isFile() ||
-            (parsed.identity && !sameIdentity(parsed.identity, statIdentity(targetStat)));
-          if (staleMarker) {
-            withKeyLock(target, () => unlinkWithWinRetry(marker, 3), { blocking: false });
-          }
+          withKeyLock(target, () => {
+            const parsed = readMarker(target);
+            const {stat, error} = lstatChecked(target, 2);
+            if (error || !parsed || parsed.unreadable) return;
+            if (parsed.cleared || !stat || (parsed.identity && !sameIdentity(parsed.identity, statIdentity(stat)))) {
+              unlinkWithWinRetry(marker, 3);
+            }
+          }, { blocking: false });
         } catch {
           /* concurrent eviction */
         }
@@ -353,15 +345,45 @@ export function prepareCache(dir) {
   }
 }
 
-export function invalidateCache(file) {
-  const preFile = lstatChecked(file, 2);
-  const preMarker = lstatChecked(markerPathFor(file), 2);
-  if (!preFile.error && !preFile.stat && !preMarker.error && !preMarker.stat) {
-    INVALIDATED_FILES.delete(path.resolve(file));
-    return { ok: true, unlinked: true, tombstoned: false, fenced: false, error: null };
-  }
+// A single key has one current writer. Finishing an older request after a
+// refresh (including a private response) must never republish its content.
+export function beginRequest(file) {
+  const token = crypto.randomUUID();
+  let temp;
+  try {
+    return withKeyLock(file, () => {
+      temp = writeTempWithWinRetry(file, token);
+      fs.renameSync(temp, file + '.pending');
+      temp = null;
+      return token;
+    }).value || null;
+  } catch { return null; }
+  finally { if (temp) unlinkWithWinRetry(temp); }
+}
+
+function isCurrentRequest(file, token) {
+  if (token === undefined) return true;
+  try {
+    return Boolean(token && fs.lstatSync(file + '.pending').isFile() &&
+      fs.readFileSync(file + '.pending', 'utf8') === token);
+  } catch { return false; }
+}
+
+export function finishRequest(file, token) {
+  if (token) withKeyLock(file, () => {
+    if (isCurrentRequest(file, token)) unlinkWithWinRetry(file + '.pending');
+  });
+}
+
+export function invalidateCache(file, token) {
   const locked = withKeyLock(file, () => {
-    const stat = safeLstat(file);
+    if (!isCurrentRequest(file, token)) return { ok: false, superseded: true };
+    if (token === undefined) unlinkWithWinRetry(file + '.pending');
+    const {stat, error} = lstatChecked(file);
+    if (error) {
+      recordInvalidationFence(file, null);
+      return { ok: false, fenced: true, error };
+    }
     if (!stat) {
       clearInvalidationFence(file);
       return { ok: true, unlinked: true, tombstoned: false, fenced: false, error: null };
@@ -408,6 +430,14 @@ export function readCache(file, ttlMs, refresh = false) {
     if (isFenced(file, stat)) return null;
     const record = JSON.parse(raw);
     if (record.webAccessCache !== 2 || record.invalidated || !classifyUrlForJina(record.url).ok) return null;
+    if (!Number.isFinite(record.expiresAt)) return null;
+    if ('status' in record || 'lines' in record || 'fetchedAt' in record) {
+      if (!Number.isInteger(record.status) || record.status < 200 || record.status >= 300 || record.status === 206 ||
+          !Array.isArray(record.lines) || !record.lines.every(line => typeof line === 'string') ||
+          !Array.isArray(record.warnings) || ![record.sections, record.tables].every(rows => Array.isArray(rows) &&
+            rows.every(row => Number.isInteger(row?.start) && Number.isInteger(row.end) &&
+              row.start >= 0 && row.end <= record.lines.length && row.start <= row.end))) return null;
+    }
     if (Date.now() - stat.mtimeMs >= ttlMs || Date.now() >= record.expiresAt) {
       return null;
     }
@@ -417,7 +447,8 @@ export function readCache(file, ttlMs, refresh = false) {
   }
 }
 
-export function writeCache(file, payload, ttlMs) {
+export function writeCache(file, payload, ttlMs, token) {
+  if (token === null) return false;
   let temp = null;
   try {
     if (runWithWinRetry(() => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false)) {
@@ -430,6 +461,7 @@ export function writeCache(file, payload, ttlMs) {
     };
     temp = writeTempWithWinRetry(file, JSON.stringify(data));
     const locked = withKeyLock(file, () => {
+      if (!isCurrentRequest(file, token)) return false;
       runWithWinRetry(() => {
         if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === false) {
           const err = new Error('cache target is not a regular file');
@@ -442,7 +474,7 @@ export function writeCache(file, payload, ttlMs) {
       clearInvalidationFence(file);
       return true;
     });
-    if (!locked.acquired) {
+    if (!locked.acquired || !locked.value) {
       if (temp) unlinkWithWinRetry(temp, 3);
       return false;
     }

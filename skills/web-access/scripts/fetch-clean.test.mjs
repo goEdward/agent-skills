@@ -140,7 +140,7 @@ test('searchV2ex, fetchV2exTopic, and searchHackerNews format canonical discussi
       return;
     }
     if (req.url === '/api/v1/items/49844804') {
-      res.end(JSON.stringify({ children: [{ author: 'dev1', text: '<p>Great&#x27;s app</p>' }] }));
+      res.end(JSON.stringify({ id: 49844804, type: 'story', children: [{ author: 'dev1', text: '<p>Great&#x27;s app</p>' }] }));
       return;
     }
     res.statusCode = 404;
@@ -204,7 +204,7 @@ test('public page and topic cache hits do not extend the 2h and 30min deadlines'
   t.mock.method(Date, 'now', () => start + minutes * 60000);
   let topics = 0;
   t.mock.method(globalThis, 'fetch', async url => {
-    if (url.includes('/topics/')) return Response.json([{ title: String(++topics) }]);
+    if (url.includes('/topics/')) return Response.json([{ id: 12, title: String(++topics) }]);
     if (url.includes('/replies/')) return Response.json([]);
     return new Response('public page');
   });
@@ -252,7 +252,7 @@ test('reuse public V2EX/HN details across larger reply requests without saving q
   t.mock.method(globalThis, 'fetch', async url => {
     if (url.includes('/topics/')) {
       calls.topic++;
-      return Response.json([{ title: 'Topic', replies: 2, other: 'unused-field' }]);
+      return Response.json([{ id: 12, title: 'Topic', replies: 2, other: 'unused-field' }]);
     }
     if (url.includes('/replies/')) {
       calls.replies++;
@@ -263,7 +263,7 @@ test('reuse public V2EX/HN details across larger reply requests without saving q
       return Response.json({ hits: [{ objectID: '42', num_comments: 2 }] });
     }
     calls.comments++;
-    return Response.json({ children: [{ text: 'first' }, { text: 'second' }] });
+    return Response.json({ id: 42, type: 'story', children: [{ text: 'first' }, { text: 'second' }] });
   });
   for (const n of [1, 2]) {
     const topic = await fetchV2exTopic(12, { cacheDir, replies: n });

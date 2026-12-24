@@ -86,7 +86,7 @@ test('formatResearchBatchText redistributes unused channel budget and forwards s
     }
     if (url.includes('hn.algolia.com/api/v1/items/1')) {
       return Response.json({
-        children: [
+        id: 1, type: 'story', children: [
           { id: 10, author: 'a', text: 'Detailed technical comment '.repeat(25) },
           { id: 11, author: 'b', text: 'Second detailed comment '.repeat(25) },
         ],

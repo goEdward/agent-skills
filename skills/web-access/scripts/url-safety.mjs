@@ -131,9 +131,20 @@ function fragmentSegments(raw) {
   return raw.split(/[&;]/);
 }
 
+function unsafeEmbedded(value) {
+  // Opaque nested destinations cannot be cleared for forwarding from outer names alone.
+  for (let depth = 0; depth < 4; depth++) {
+    if (sensitiveValue(value) || /[{}]|[\[\]]\s*["']|["']\s*:/i.test(value) || /(?:[a-z][\w+.-]*:)?\/\/|(?:file|data|mailto|javascript):/i.test(value) ||
+        value.split(/[?&;#]/).some(pair => pair.includes('=') && sensitiveName(pair.split('=')[0]))) return true;
+    if (!/%[0-9a-f]{2}/i.test(value)) return false;
+    try { value = decodeURIComponent(value); } catch { return true; }
+  }
+  return true;
+}
+
 function fragmentHasSensitiveName(raw) {
   const decoded = decodeFragment(raw);
-  if (decoded === null) return sensitiveName(raw);
+  if (decoded === null || unsafeEmbedded(decoded)) return true;
   return fragmentSegments(decoded).some(segment => {
     const separator = segment.search(/[=:]/);
     const name = separator === -1 ? segment : segment.slice(0, separator);
@@ -168,13 +179,13 @@ export function classifyUrlForJina(raw) {
   if (parsed.username || parsed.password) return { ok: false, reason: 'embedded_credentials' };
   if (hostnameIsPrivate(parsed.hostname)) return { ok: false, reason: 'private_or_local_host' };
   for (const [name, value] of parsed.searchParams) {
-    if (sensitiveName(name) || sensitiveValue(value)) return { ok: false, reason: 'sensitive_query_parameter' };
+    if (sensitiveName(name) || sensitiveValue(value) || unsafeEmbedded(value) || unsafeEmbedded(name)) return { ok: false, reason: 'sensitive_query_parameter' };
   }
   const fragment = parsed.hash.slice(1);
   if (fragmentHasSensitiveName(fragment)) return { ok: false, reason: 'sensitive_fragment' };
   let decodedPath = parsed.pathname;
   try { decodedPath = decodeURIComponent(decodedPath); } catch { return { ok: false, reason: 'malformed_encoding' }; }
-  if (SENSITIVE_PATH.test(decodedPath) || sensitiveValue(decodedPath)) return { ok: false, reason: 'sensitive_path' };
+  if (SENSITIVE_PATH.test(decodedPath) || sensitiveValue(decodedPath) || /%[0-9a-f]{2}/i.test(decodedPath)) return { ok: false, reason: 'sensitive_path' };
   return { ok: true, url: parsed.href };
 }
 
@@ -184,21 +195,27 @@ export function redactUrl(raw) {
   try { if (relative) resolved = new URL(raw, 'https://relative.invalid/').href; }
   catch { return '[INVALID URL]'; }
   const parsed = parseHttpUrl(resolved);
-  if (!parsed) return String(raw || '');
+  if (!parsed) return '[REDACTED]';
   parsed.username = '';
   parsed.password = '';
   const entries = [...parsed.searchParams];
   parsed.search = '';
   for (const [name, value] of entries) {
-    parsed.searchParams.append(name, sensitiveName(name) || sensitiveValue(value) ? '[REDACTED]' : value);
+    parsed.searchParams.append(unsafeEmbedded(name) ? '[REDACTED]' : name, sensitiveName(name) || sensitiveValue(value) || unsafeEmbedded(value) || unsafeEmbedded(name) ? '[REDACTED]' : value);
   }
   const fragment = parsed.hash.slice(1);
-  if (fragment && fragmentHasSensitiveName(fragment)) parsed.hash = redactFragment(fragment);
+  if (fragment && fragmentHasSensitiveName(fragment)) {
+    parsed.hash = fragment.split(/([&;])/).map(part => {
+      if (/%(?:26|3b|23|3f)/i.test(part) || unsafeEmbedded(part.slice(part.indexOf('=') + 1)) ||
+          decodeFragment(part) == null) return '%5BREDACTED%5D';
+      return redactFragment(part);
+    }).join('');
+  }
   let sensitivePath = false;
   parsed.pathname = parsed.pathname.split('/').map(segment => {
     let decoded;
-    try { decoded = decodeURIComponent(segment); } catch { decoded = segment; }
-    sensitivePath ||= SENSITIVE_PATH.test(decoded) || sensitiveValue(decoded);
+    try { decoded = decodeURIComponent(segment); } catch { return '%5BREDACTED%5D'; }
+    sensitivePath ||= /%[0-9a-f]{2}/i.test(decoded) || SENSITIVE_PATH.test(decoded) || sensitiveValue(decoded);
     return sensitivePath && segment ? '%5BREDACTED%5D' : segment;
   }).join('/');
   return relative ? parsed.pathname + parsed.search + parsed.hash : parsed.href;

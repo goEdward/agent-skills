@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { selectBrowser, knownBrowsers, findFallbackPort } from './browser-discovery.mjs';
+import { parseConfiguredPort, selectBrowser, knownBrowsers, findFallbackPort } from './browser-discovery.mjs';
 import { bearerHeader, readRuntimeState } from './cdp-runtime.mjs';
 import { migrateLegacyData, readConfigPreference, userDataPaths } from './user-data.mjs';
 
@@ -113,11 +113,7 @@ async function request(endpoint, { method = 'GET', timeout = 1000 } = {}) {
   } catch { return null; }
 }
 
-function parseConfiguredPort(rawPort) {
-  if (!rawPort) return null;
-  const port = parseInt(rawPort, 10);
-  return port > 0 && port < 65536 ? port : null;
-}
+
 
 function compatible(health, opts) {
   if (health.maintenance) throw new Error('共享服务正在维护，请稍后重试；保留现有实例');

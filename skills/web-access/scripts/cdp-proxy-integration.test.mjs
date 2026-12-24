@@ -88,6 +88,7 @@ async function fixture(t) {
   fs.writeFileSync(path.join(scripts, 'preload.mjs'), PRELOAD);
   fs.writeFileSync(path.join(scripts, 'browser-discovery.mjs'), `
     import fs from 'node:fs'; import path from 'node:path';
+    export function parseConfiguredPort(value) { return value ? Number(value) : null; }
     export async function selectBrowser() {
       fs.appendFileSync(path.join(process.env.TEST_ROOT, 'discoveries'), '1');
       while (fs.existsSync(path.join(process.env.TEST_ROOT, 'hold-discovery')) && !fs.existsSync(path.join(process.env.TEST_ROOT, 'release-discovery'))) await new Promise(r => setTimeout(r, 5));

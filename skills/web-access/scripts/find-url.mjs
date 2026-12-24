@@ -28,14 +28,21 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { knownBrowserDataDirs } from './browser-discovery.mjs';
-import { copySqliteSnapshot, removeSqliteSnapshot } from './sqlite-snapshot.mjs';
+import { copySqliteSnapshot } from './sqlite-snapshot.mjs';
 import { redactUrl } from './url-safety.mjs';
 
 // --- 参数解析 -----------------------------------------------------------
 function parseArgs(argv) {
   const a = { keywords: [], only: null, browser: null, limit: 20, since: null, sort: 'recent', raw: false };
+  const seen = new Set();
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i];
+    if (v.startsWith('--')) {
+      if (seen.has(v)) die(v + ' 不能重复');
+      seen.add(v);
+      if (['--only','--browser','--profile','--limit','--since','--sort'].includes(v) &&
+          (!argv[i+1]?.trim() || argv[i+1].startsWith('-'))) die(v + ' 需要值');
+    }
     if (v === '--only')         a.only    = argv[++i];
     else if (v === '--browser' || v === '--profile') {
       const key = v.slice(2);
@@ -43,7 +50,7 @@ function parseArgs(argv) {
       if (!value?.trim() || value.startsWith('--') || a[key]) die(`${v} 需唯一非空参数`);
       a[key] = value;
     }
-    else if (v === '--limit')   a.limit   = parseInt(argv[++i], 10);
+    else if (v === '--limit')   a.limit = /^\d+$/.test(argv[++i]) ? Number(argv[i]) : NaN;
     else if (v === '--since')   a.since   = parseSince(argv[++i]);
     else if (v === '--sort')    a.sort    = argv[++i];
     else if (v === '--raw')     a.raw     = true;
@@ -51,11 +58,12 @@ function parseArgs(argv) {
     else if (v.startsWith('--')) die(`未知参数: ${v}`);
     else a.keywords.push(v);
   }
+  if (a.browser && !knownBrowserDataDirs().some(b => b.id === a.browser)) die('无效 --browser');
   if (a.profile && (!a.browser || ['.', '..'].includes(a.profile) ||
       /[\\/:]/.test(a.profile))) die('--profile 需配合 --browser 并使用配置目录名');
   if (a.only && !['bookmarks', 'history'].includes(a.only)) die(`--only 仅支持 bookmarks|history`);
   if (!['recent', 'visits'].includes(a.sort)) die(`--sort 仅支持 recent|visits`);
-  if (Number.isNaN(a.limit) || a.limit < 0) die('--limit 需为非负整数');
+  if (!Number.isSafeInteger(a.limit) || a.limit < 0) die('--limit 需为非负整数');
   return a;
 }
 
@@ -65,7 +73,9 @@ function parseSince(s) {
   if (m) {
     const n = parseInt(m[1], 10);
     const ms = { d: 86400000, h: 3600000, m: 60000 }[m[2]];
-    return new Date(Date.now() - n * ms);
+    const d = new Date(Date.now() - n * ms);
+    if (!Number.isFinite(d.getTime())) die('无效 --since 时间范围');
+    return d;
   }
   const dateOnly = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (dateOnly) {
@@ -78,9 +88,7 @@ function parseSince(s) {
     }
     die(`无效 --since 值: ${s}（用 1d / 7h / 30m / YYYY-MM-DD）`);
   }
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) die(`无效 --since 值: ${s}（用 1d / 7h / 30m / YYYY-MM-DD）`);
-  return d;
+  die('无效 --since 值（用 1d / 7h / 30m / YYYY-MM-DD）');
 }
 
 function die(msg) { console.error(msg); process.exit(1); }
@@ -108,15 +116,16 @@ function listProfiles(dataDir) {
 // --- 书签检索 -----------------------------------------------------------
 function searchBookmarks(profileDir, profileName, browserLabel, keywords) {
   const file = path.join(profileDir, 'Bookmarks');
-  if (!fs.existsSync(file)) return [];
-  let data;
-  try { data = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return []; }
+  const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  if (!data?.roots || typeof data.roots !== 'object' || Array.isArray(data.roots) ||
+      !Object.keys(data.roots).length) throw Error('Invalid bookmarks');
   if (!keywords.length) return [];  // 书签无时间维度，无关键词不返回
 
   const needles = keywords.map(k => k.toLowerCase());
   const out = [];
   function walk(node, trail) {
-    if (!node) return;
+    if (node?.type === 'url' ? typeof node.url !== 'string' : !Array.isArray(node?.children))
+      throw Error('Invalid bookmark node');
     if (node.type === 'url') {
       const hay = `${node.name || ''} ${node.url || ''}`.toLowerCase();
       if (needles.every(n => hay.includes(n))) {
@@ -167,8 +176,9 @@ async function querySqliteRows(dbPath, sql) {
 
 async function searchHistory(profileDir, profileName, browserLabel, keywords, since, limit, sort) {
   const src = path.join(profileDir, 'History');
-  if (!fs.existsSync(src)) return [];
-  const tmp = path.join(os.tmpdir(), `browser-history-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.sqlite`);
+  fs.accessSync(src, fs.constants.R_OK);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-history-'));
+  const tmp = path.join(dir, 'History');
   try {
     // Chromium 正在运行时，最新记录可能仍在 WAL 中；复制完整快照避免漏掉近期历史。
     copySqliteSnapshot(src, tmp);
@@ -199,12 +209,11 @@ async function searchHistory(profileDir, profileName, browserLabel, keywords, si
 
     const rows = await querySqliteRows(tmp, sql);
     return rows.map(row => ({ browser: browserLabel, profile: profileName, ...row }));
-  } catch (e) {
-    if (e.code === 'ENOENT') die('未找到 sqlite3 命令且当前 Node 未内置 node:sqlite。请升级至 Node.js 22.5+ 或安装 sqlite3。');
-    console.error(`[find-url] 读取 ${browserLabel} (${profileName}) 历史失败：${e.code || e.message}`);
-    return [];
   } finally {
-    try { removeSqliteSnapshot(tmp); } catch {}
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      try { fs.unlinkSync(tmp + suffix); } catch { /* retry in recursive cleanup */ }
+    }
+    fs.rmSync(dir, {recursive: true, force: true, maxRetries: 3});
   }
 }
 
@@ -214,9 +223,8 @@ const clean = s => String(s ?? '').replaceAll('|', '│').trim();
 const displayUrl = url => args.raw ? url : redactUrl(url);
 
 function originTag(item, showBrowser, showProfile) {
-  if (showBrowser && showProfile) return '@' + clean(item.browser) + '-' + clean(item.profile);
+  if (showProfile) return '@' + clean(item.browser) + '/' + clean(item.profileDir) + ' (' + clean(item.profile) + ')';
   if (showBrowser) return '@' + clean(item.browser);
-  if (showProfile) return '@' + clean(item.profile);
   return null;
 }
 
@@ -271,9 +279,21 @@ for (const browser of browsers) {
   }
   for (const p of profiles) {
     const pDir = path.join(browser.dir, p.dir);
-    if (!fs.existsSync(pDir)) continue;
-    if (doBookmarks) bookmarks.push(...searchBookmarks(pDir, p.name, browser.label, args.keywords));
-    if (doHistory)   history.push(...await searchHistory(pDir, p.name, browser.label, args.keywords, args.since, args.limit === 0 ? 0 : args.limit * 2, args.sort));
+    for (const source of ['bookmarks', 'history']) {
+      if (source === 'bookmarks' ? !doBookmarks : !doHistory) continue;
+      try {
+        const rows = source === 'bookmarks'
+          ? searchBookmarks(pDir, p.name, browser.id, args.keywords)
+          : await searchHistory(pDir, p.name, browser.id, args.keywords, args.since, args.limit, args.sort);
+        const dest = source === 'bookmarks' ? bookmarks : history;
+        for (const row of rows) dest.push({ ...row, profileDir: p.dir });
+      } catch (err) {
+        const reason = err.code === 'ENOENT' ? (err.syscall?.startsWith('spawn') ? '缺少 sqlite3' : '源文件不存在')
+          : err.code || '格式错误';
+        console.error(`[find-url] 部分覆盖 ${browser.id}/${p.dir} ${source} 读取失败：${reason}`);
+        process.exitCode = 1;
+      }
+    }
   }
 }
 
@@ -288,7 +308,7 @@ const historyOut   = args.limit === 0 ? history   : history.slice(0, args.limit)
 
 // 仅当结果真的横跨多个 browser/profile 时才输出 @ 标注（避免单源场景噪音）
 const seenBrowsers = new Set([...bookmarksOut, ...historyOut].map(x => x.browser));
-const seenProfiles = new Set([...bookmarksOut, ...historyOut].map(x => x.profile));
+const seenProfiles = new Set([...bookmarksOut, ...historyOut].map(x => JSON.stringify([x.browser, x.profileDir])));
 const showBrowser = seenBrowsers.size > 1;
 const showProfile = seenProfiles.size > 1;
 

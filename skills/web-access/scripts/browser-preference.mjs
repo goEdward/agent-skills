@@ -8,20 +8,13 @@ import { isDirectRun, migrateLegacyData, readConfigPreference, userDataPaths } f
 const mcpKey = 'WEB_ACCESS_MCP_BROWSER';
 const profileKey = 'WEB_ACCESS_BROWSER_PROFILE';
 const legacyKey = 'WEB_ACCESS_CHROME_PROFILE';
-const STALE_LOCK_MS = 30000;
-
+// A paused writer is indistinguishable from an abandoned lock by age alone.
+// Leave unverifiable locks for manual recovery instead of deleting another writer's lease.
 function acquireLock(lockPath) {
-  try {
-    return fs.openSync(lockPath, 'wx', 0o600);
-  } catch (err) {
-    if (err.code !== 'EEXIST') throw err;
-    const stat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
-    if (stat && Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
-      try { fs.unlinkSync(lockPath); } catch (unlinkErr) { if (unlinkErr.code !== 'ENOENT') throw unlinkErr; }
-      return fs.openSync(lockPath, 'wx', 0o600);
-    }
-    throw err;
-  }
+  const owner = process.pid + '-' + randomUUID();
+  const fd = fs.openSync(lockPath, 'wx', 0o600);
+  try { fs.writeFileSync(fd, owner); } finally { fs.closeSync(fd); }
+  return () => fs.lstatSync(lockPath, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(lockPath, 'utf8') === owner;
 }
 
 function validName(name) {
@@ -70,7 +63,7 @@ export function save(field, value, home) {
   const { dir, config } = userDataPaths(home);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = config + '.lock';
-  const fd = acquireLock(lock);
+  const owned = acquireLock(lock);
   const tmp = config + '.' + randomUUID();
   try {
     if (!fs.existsSync(config)) migrateLegacyData({ home });
@@ -78,7 +71,8 @@ export function save(field, value, home) {
     if (stat && !stat.isFile()) throw Error('Unexpected configuration path');
     const old = stat ? fs.readFileSync(config, 'utf8') : '';
     const newline = old.includes('\r\n') ? '\r\n' : '\n';
-    let next = old;
+    const bom = old.startsWith('\uFEFF') ? '\uFEFF' : '';
+    let next = old.slice(bom.length);
     for (const [key, val] of updates) {
       const pattern = new RegExp('^[ \\t]*' + key + '[ \\t]*=[^\\r\\n]*', 'gm');
       const matches = next.match(pattern) || [];
@@ -87,16 +81,20 @@ export function save(field, value, home) {
       if (matches.length) next = next.replace(pattern, () => line);
       else if (val) next += (next && !next.endsWith('\n') ? newline : '') + line + newline;
     }
+    next = bom + next;
     if (next === old) return { changed: false };
     fs.writeFileSync(tmp, next, { flag: 'wx', mode: 0o600 });
     if (stat && fs.readFileSync(config, 'utf8') !== old) throw Error('Configuration changed, retry');
     if (!stat && fs.existsSync(config)) throw Error('Configuration created, retry');
+    if (!owned()) throw Error('Configuration lock changed, retry');
     fs.renameSync(tmp, config);
+    if (fs.readFileSync(config, 'utf8') !== next) throw Error('Configuration changed after publication');
     return { changed: true };
   } finally {
-    fs.closeSync(fd);
-    fs.rmSync(tmp, { force: true });
-    fs.unlinkSync(lock);
+    try {
+      fs.rmSync(tmp, { force: true });
+      if (owned()) fs.unlinkSync(lock);
+    } catch { console.warn('Preference cleanup failed; inspect configuration and lock before retrying'); }
   }
 }
 

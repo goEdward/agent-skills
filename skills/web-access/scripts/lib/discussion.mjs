@@ -1,4 +1,4 @@
-import { defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, invalidateCache } from './cache.mjs';
+import { beginRequest, finishRequest, defaultCacheDir, cachePathFor, prepareCache, readCache, writeCache, invalidateCache } from './cache.mjs';
 import { safeFetch } from './http-client.mjs';
 export function requestOptions({ timeoutMs, allowPrivate, maxBytes, retries }) {
   return { timeoutMs, allowPrivate, maxBytes, retries };
@@ -51,6 +51,50 @@ export async function runBounded(items, concurrency, workerFn, shouldStop = () =
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return { results, stopped };
 }
+export function sinceTimestamp(since = '') {
+  if (since === '') return NaN;
+  const date = new Date(since + 'T00:00:00Z');
+  if (typeof since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(since) ||
+      !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== since)
+    throw Error('Invalid --since (expected YYYY-MM-DD)');
+  return date.getTime() / 1000;
+}
+
+export async function runQueries(queries, concurrency, search) {
+  const { results, stopped } = await runBounded(queries, concurrency, async query => {
+    try { return { value: await search(query) }; }
+    catch (err) { return { query, error: err.message || String(err) }; }
+  }, row => /HTTP (401|403|429)/.test(row.error));
+  const batches = [];
+  const queryErrors = [];
+  queries.forEach((query, i) => {
+    const row = results[i];
+    if (row && 'value' in row) batches.push(row.value);
+    else queryErrors.push(row || { query, error: 'skipped after access restriction' });
+  });
+  if (!batches.length) throw Error(JSON.stringify(queryErrors));
+  return { batches, queryErrors, stopped };
+}
+
+export function validateIndex(data, getId, totalKey) {
+  if (!Array.isArray(data?.hits) || data.error || data.errors || data.success === false ||
+      data.hits.some(hit => !/^\d+$/.test(String(getId(hit)))) ||
+      (totalKey in data && (!Number.isSafeInteger(data[totalKey]) || data[totalKey] < data.hits.length)))
+    throw Error('Invalid search index');
+}
+
+function validDetail(url, detail) {
+  if (url.includes('/items/')) {
+    return detail?.type === 'story' && String(detail.id) === url.split('/').at(-1) &&
+      typeof detail.content === 'string' && Array.isArray(detail.rows) &&
+      detail.rows.every(row => typeof row?.text === 'string' && Number.isInteger(row.depth));
+  }
+  if (url.includes('/replies/')) return Array.isArray(detail) &&
+    detail.every(row => typeof row?.content === 'string' && Number.isInteger(row.floor));
+  return typeof detail?.title === 'string' && typeof detail.content === 'string' &&
+    String(detail.id) === new URL(url).searchParams.get('id');
+}
+
 const DISCUSSION_TTL_MS = 30 * 60 * 1000;
 export function discussionCache(options) {
   const dir = options.cacheDir ?? defaultCacheDir();
@@ -63,23 +107,27 @@ export function discussionCache(options) {
       );
     const enabled = publicDetail && options.useCache !== false && ttl > 0 && (ready ??= prepareCache(dir));
     const file = enabled && cachePathFor('discussion:' + url, dir);
-    const cached = file && readCache(file, ttl, options.refresh);
-    if (cached && cached.url === url && cached.detail != null) return cached.detail;
-    const res = await safeFetch(url, requestOptions(options));
-    if (!res.ok) throw new Error(label + ' HTTP ' + res.status);
-    let data;
+    const cached = file && !options.refresh && readCache(file, ttl);
+    if (cached && cached.url === url && validDetail(url, cached.detail)) return cached.detail;
+    const token = file && beginRequest(file);
     try {
-      data = JSON.parse(res.body);
-    } catch {
-      throw Error(label + ' invalid JSON');
-    }
-    const detail = project(data);
-    if (file && res.cacheable && res.url === url && detail != null) {
-      writeCache(file, { url, detail }, Math.min(ttl, res.maxAgeMs));
-    } else if (file && !res.cacheable && !options.refresh) {
-      invalidateCache(file);
-    }
-    return detail;
+      if (file && options.refresh) invalidateCache(file, token);
+      const res = await safeFetch(url, requestOptions(options));
+      if (!res.ok || res.partial) throw new Error(label + ' HTTP ' + res.status);
+      let data;
+      try {
+        data = JSON.parse(res.body);
+      } catch {
+        throw Error(label + ' invalid JSON');
+      }
+      const detail = project(data);
+      if (file && res.cacheable && res.url === url && detail != null) {
+        writeCache(file, { url, detail }, Math.min(ttl, res.maxAgeMs), token);
+      } else if (file && !res.cacheable && !options.refresh) {
+        invalidateCache(file, token);
+      }
+      return detail;
+    } finally { finishRequest(file, token); }
   };
 }
 
