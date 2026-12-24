@@ -327,6 +327,8 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(["git"], 1, stdout="", stderr="no upstream")
             if args[:1] == ["rev-parse"]:
                 return subprocess.CompletedProcess(["git"], 0, stdout="1234567890abcdef\n", stderr="")
+            if args[:1] == ["for-each-ref"]:
+                return subprocess.CompletedProcess(["git"], 0, stdout="* origin\n", stderr="")
             if args[:2] == ["remote", "get-url"]:
                 return subprocess.CompletedProcess(["git"], 0, stdout="https://github.com/example/repo.git\n", stderr="")
             if args[:1] == ["diff-tree"]:
@@ -472,6 +474,57 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
                 self.assertIn(path.name, err.getvalue())
                 self.assertEqual(path.read_bytes(), b"{")
 
+    def test_deleted_files_links_and_utf32_are_audited(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            (repo / "README.md").unlink()
+            snap = SYNC.gate_snapshot(repo)
+            self.assertTrue(snap)
+            marker = "private-marker"
+            env = {"CUSTOM_REDACT_TERMS": marker}
+            doc = repo / "draft.md"
+            doc.write_bytes(marker.encode("utf-32"))
+            self.assertNotEqual(snap, SYNC.gate_snapshot(repo))
+            self.assertFalse(SYNC.run_audit(repo, env)["ok"])
+            doc.unlink()
+            if os.name != "nt":
+                doc.symlink_to(marker)
+                self.assertFalse(SYNC.run_audit(repo, env)["ok"])
+                doc.unlink()
+            SYNC.run_git(repo, ["commit", "--allow-empty", "-m", marker], check=True)
+            self.assertFalse(SYNC.run_audit(repo, env, scan_all=True)["ok"])
+
+    def test_history_failure_and_conflicting_push_destination_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, branch = self._init_git_repo_with_origin(Path(tmp).resolve())
+            git = SYNC.run_git
+            def fail_rev_list(repo, args, **kwargs):
+                if args[0] == "rev-list":
+                    return subprocess.CompletedProcess(args, 1, "", "failed")
+                return git(repo, args, **kwargs)
+            with mock.patch.object(SYNC, "run_git", side_effect=fail_rev_list):
+                self.assertFalse(SYNC.get_status_info(repo, {})["ok"])
+                self.assertFalse(SYNC.run_audit(repo, {})["ok"])
+            git(repo, ["config", f"branch.{branch}.pushRemote", "other"], check=True)
+            git(repo, ["commit", "--allow-empty", "-m", "sample"], check=True)
+            with mock.patch.object(SYNC, "run_git_network") as net:
+                self.assertNotEqual(SYNC.cmd_commit_push(repo, {}, "sample", False, True), 0)
+                net.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX hook")
+    def test_hook_tree_change_stays_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
+            (repo / "README.md").write_text("edited", encoding="utf-8")
+            hook = repo / ".git/hooks/pre-commit"
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text("#!/bin/sh\necho generated > extra.md\ngit add extra.md\n", encoding="utf-8")
+            hook.chmod(0o700)
+            with mock.patch.object(SYNC, "run_git_network") as net:
+                self.assertNotEqual(SYNC.cmd_commit_push(repo, {}, "sample", True, True), 0)
+                net.assert_not_called()
+            self.assertEqual(SYNC.run_git(repo, ["show", "HEAD:extra.md"]).stdout.strip(), "generated")
+
     def test_no_upstream_deletion_and_gate_reuse(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"CI": ""}):
             _, repo, _ = self._init_git_repo_with_origin(Path(tmp).resolve())
@@ -497,7 +550,7 @@ class SyncToolPortabilityAndPrivacyTests(unittest.TestCase):
     def test_background_ci_requires_both_platforms(self):
         query = __import__("runpy").run_path(str(SCRIPT_PATH.with_name("ci_monitor.py")))["query"]
         sha = "a" * 40
-        run = {"status":"completed", "conclusion":"success", "databaseId":42, "headSha":sha}
+        run = {"status":"completed", "conclusion":"success", "databaseId":42, "attempt":1, "headSha":sha}
         mac = {"name":"Verify on macos-latest", "conclusion":"success"}
         win = {"name":"Verify on windows-latest", "conclusion":"skipped"}
         with mock.patch("subprocess.run", return_value=mock.Mock(stdout=json.dumps([run]))), \

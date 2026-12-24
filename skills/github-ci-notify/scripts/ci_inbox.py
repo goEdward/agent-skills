@@ -43,15 +43,18 @@ def claim(repo, branch, sha):
     now = time.time_ns()
     with writer() as db:
         db.execute("DELETE FROM workers WHERE started < ?", (now - 7500 * 10**9,))
-        return db.execute("INSERT OR IGNORE INTO workers VALUES(?,?,?,?)",
-                          (repo.lower(), branch, sha, now)).rowcount == 1
+        inserted = db.execute("INSERT OR IGNORE INTO workers VALUES(?,?,?,?)",
+                              (repo.lower(), branch, sha, now)).rowcount
+        return now if inserted else None
 
 
-def release(repo, branch, sha, status=None):
+def release(repo, branch, sha, status=None, owner=None):
     key = repo.lower(), branch, sha
     with writer() as db:
         row = db.execute("SELECT started FROM workers WHERE repo=? AND branch=? AND sha=?", key).fetchone()
-        if row and status:
+        if not row or (owner is not None and row[0] != owner):
+            return False
+        if status and status != "no_run":
             db.execute("""INSERT INTO observations VALUES(?,?,?,?,?)
                 ON CONFLICT(repo, branch) DO UPDATE SET sha=excluded.sha,
                     started=excluded.started, status=excluded.status
@@ -68,6 +71,14 @@ def record(repo, branch, sha, workflow, run, attempt, result):
     if not (isinstance(run, int) and run > 0 and isinstance(attempt, int) and attempt > 0):
         raise ValueError("Missing workflow run ID or attempt")
     with writer() as db:
+        # Migrate the legacy workflow name only for the exact same GitHub run.
+        if str(workflow).isdigit():
+            db.execute("""UPDATE OR IGNORE results SET workflow=? WHERE repo=? AND branch=?
+                        AND workflow='ci.yml' AND run=? AND sha=?""",
+                       (str(workflow), repo.lower(), branch, run, sha))
+        if result == "success":
+            db.execute("DELETE FROM observations WHERE repo=? AND branch=? AND sha=?",
+                       (repo.lower(), branch, sha))
         changed = db.execute("""INSERT INTO results VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(repo, branch, workflow) DO UPDATE SET
               run=excluded.run, attempt=excluded.attempt, sha=excluded.sha,

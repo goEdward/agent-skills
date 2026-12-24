@@ -8,6 +8,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -75,7 +76,7 @@ def remember(slug, branch, sha, state):
             result = "checks_unverified"
     else:
         return
-    inbox("record", slug, branch, sha, "ci.yml", state.get("databaseId"), state.get("attempt"), result)
+    inbox("record", slug, branch, sha, state.get("workflowDatabaseId") or "ci.yml", state.get("databaseId"), state.get("attempt"), result)
 
 
 class Budget:
@@ -101,14 +102,22 @@ def query(gh: str, slug: str, sha: str, branch=None, deadline=None) -> dict:
     response = subprocess.run(
         [gh, "run", "list", "--repo", slug, "--commit", sha, "--event", "push",
          "--workflow", "ci.yml", *(["--branch", branch] if branch else []),
-         "--limit", "1", "--json", "status,conclusion,url,headSha,headBranch,databaseId,attempt"],
+         "--limit", "1", "--json", "status,conclusion,url,headSha,headBranch,databaseId,attempt,workflowDatabaseId"],
         check=True, capture_output=True, timeout=api_timeout(deadline),
     )
     runs = json.loads(response.stdout)
+    if not isinstance(runs, list):
+        raise ValueError("Invalid CI query result")
     if not runs:
         return {"status": "waiting_for_run"}
     run = runs[0]
-    if run["headSha"] != sha or (branch and run.get("headBranch") != branch):
+    if (not isinstance(run, dict) or not isinstance(run.get("status"), str)
+            or run.get("status") not in {"completed", "queued", "requested", "waiting", "pending", "in_progress"}
+            or any(type(run.get(k)) is not int or run[k] <= 0 for k in ("databaseId", "attempt"))
+            or (run.get("status") == "completed" and run.get("conclusion") not in
+                ("success", "failure", "neutral", "skipped", "cancelled", "timed_out", "startup_failure", "action_required", "stale"))):
+        raise ValueError("Invalid CI run")
+    if run.get("headSha") != sha or (branch and run.get("headBranch") != branch):
         raise ValueError("Unexpected commit")
     if run.get("status") == "completed" and run.get("conclusion") == "success":
         jobs = github_json(gh, f"repos/{slug}/actions/runs/{run['databaseId']}/jobs", deadline)["jobs"]
@@ -213,9 +222,15 @@ def retry_runner_failure(gh, slug, run, path, deadline):
 
 
 def save(path: Path, state: dict) -> None:
-    temp = path.with_suffix(f".{os.getpid()}.tmp")
-    temp.write_text(json.dumps({**state, "updated": time.time()}), encoding="utf-8")
-    os.replace(temp, path)
+    data = json.dumps({**state, "updated": time.time()}).encode()
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def monitor(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
@@ -279,7 +294,7 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
     while deadline.remaining() > 0:
         try:
             current = query(gh, slug, sha, branch, deadline)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError):
             errors += 1
             if errors >= 4:
                 state["status"] = "query_error"
@@ -306,16 +321,18 @@ def observe(gh: str, slug: str, sha: str, path: Path, branch=None) -> None:
                     break
                 try:
                     retry = retry_runner_failure(gh, slug, state, path, deadline)
-                except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError):
                     retry = "diagnosis_unavailable"
                 if retry:
                     state["retry"] = retry
                 if retry == "requested":
                     state["retriesRequested"] = state.get("retriesRequested", 0) + 1
+                if retry == "request_unconfirmed" and "confirmUntil" in state:
+                    retry = "requested_pending"
                 if retry == "request_unconfirmed":
                     state.update(status="retry_unconfirmed", conclusion="")
                     break
-                if retry not in ("requested", "superseded"):
+                if retry not in ("requested", "requested_pending", "superseded"):
                     break
                 state.setdefault("confirmUntil", time.time() + 120)
                 confirmation = Budget(state["confirmUntil"] - time.time())

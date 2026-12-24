@@ -28,9 +28,14 @@ def query(gh, repo, branch, sha):
     for run in runs:
         if (not isinstance(run, dict) or run.get("headSha") != sha
                 or run.get("headBranch") != branch or run.get("event") != "push"
-                or not run.get("status") or any(not isinstance(run.get(k), int) or run[k] < 1
+                or run.get("status") not in ("completed", "queued", "requested", "waiting", "pending", "in_progress")
+                or any(type(run.get(k)) is not int or run[k] < 1
                     for k in ("databaseId", "attempt", "workflowDatabaseId"))):
             raise ValueError("Unverified push run")
+        if run["status"] == "completed" and run.get("conclusion") not in (
+                "success", "failure", "timed_out", "action_required", "startup_failure",
+                "skipped", "cancelled", "neutral", "stale"):
+            raise ValueError("Unknown terminal conclusion")
         key = run["workflowDatabaseId"]
         if key not in latest or run["databaseId"] > latest[key]["databaseId"]:
             latest[key] = run
@@ -74,15 +79,16 @@ def start(gh, repo, branch, sha):
     INBOX["validate"](repo, branch, sha)
     options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == "nt" else {"start_new_session": True})
-    if not INBOX["claim"](repo, branch, sha):
+    owner = INBOX["claim"](repo, branch, sha)
+    if not owner:
         print("This push is already being monitored.")
         return
     try:
-        subprocess.Popen([sys.executable, str(HERE), "worker", repo, branch, sha, gh],
+        subprocess.Popen([sys.executable, str(HERE), "worker", "--owner", str(owner), repo, branch, sha, gh],
                          cwd=HERE.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, **options)
     except OSError:
-        INBOX["release"](repo, branch, sha)
+        INBOX["release"](repo, branch, sha, owner=owner)
         raise
     print(f"Local CI observer started for {repo} {sha[:8]}. Results pending.")
 
@@ -97,6 +103,7 @@ def main():
             cmd.add_argument(arg)
         if name == "worker":
             cmd.add_argument("gh")
+            cmd.add_argument("--owner", type=int)
     args = parser.parse_args()
     if args.cmd == "list":
         print(json.dumps(INBOX["pending"](), ensure_ascii=True))
@@ -115,7 +122,7 @@ def main():
         try:
             status = observe(args.gh, *target)
         finally:
-            INBOX["release"](*target, status)
+            INBOX["release"](*target, status, owner=args.owner)
     return 0
 
 

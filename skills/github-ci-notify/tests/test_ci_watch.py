@@ -29,6 +29,24 @@ def response(*runs):
 
 
 class WatchTests(unittest.TestCase):
+    def test_expired_owner_and_empty_query_cannot_clear_alert(self):
+        with mock.patch("time.time_ns", side_effect=[1, 8000 * 10**9]):
+            expired = BOX["claim"](*A)
+            current = BOX["claim"](*A)
+        self.assertFalse(BOX["release"](*A, "completed", expired))
+        BOX["release"](*A, "query_error", current)
+        BOX["release"](*A, "no_run", BOX["claim"](*A))
+        self.assertEqual(BOX["pending"]()[0]["result"], "query_error")
+        BOX["record"](*A, "ci.yml", 101, 1, "failure")
+        BOX["record"](*A, 10, 101, 2, "success")
+        self.assertEqual(BOX["pending"](), [])
+
+    def test_completed_requires_known_conclusion(self):
+        for value in (None, "unexpected"):
+            with mock.patch("subprocess.run", return_value=response(run(1, 101, value))):
+                with self.assertRaises(ValueError):
+                    WATCH["query"]("gh", *A)
+
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)

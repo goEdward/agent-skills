@@ -30,13 +30,23 @@ def backup(path):
     return dest
 
 
-def atomic(path, data):
+def unchanged(path, expected):
+    if path.is_symlink() or (path.read_bytes() if path.exists() else None) != expected:
+        raise ValueError("Configuration changed during update. Retry after reviewing changes.")
+
+
+def atomic(path, data, *, expected=...):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         tmp = Path(stream.name)
         stream.write(data)
     try:
-        os.replace(tmp, path)
+        if expected is not ...:
+            unchanged(path, expected)
+        if expected is None:
+            os.link(tmp, path)
+        else:
+            os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -46,9 +56,30 @@ def descriptions(home, action="check", dry=False):
     state = home / ".agent-skills-backups" / "descriptions.json"
     if path.is_symlink() or (path.exists() and not path.is_file()):
         return "manual-review"
-    raw = path.read_bytes() if path.exists() else b""
-    record = json.loads(state.read_text(encoding="utf-8")) if state.exists() else None
+    try:
+        baseline = path.read_bytes() if path.exists() else None
+        raw = baseline or b""
+        if state.is_symlink():
+            return "manual-review"
+        previous = state.read_bytes() if state.exists() else None
+        record = json.loads(previous) if previous is not None else None
+        if previous is not None and (
+                not isinstance(record, dict) or "before" not in record
+                or not re.fullmatch("[0-9a-f]{64}", str(record.get("after")))
+                or (record["before"] is not None and not re.fullmatch("[0-9a-f]{64}", str(record["before"])))
+                or not isinstance(record["after"], str)
+                or not isinstance(record["before"], (str, type(None)))):
+            return "manual-review"
+    except (ValueError, OSError):
+        return "manual-review"
     digest = hashlib.sha256(raw).hexdigest()
+    if record and digest != record["after"] and record["before"] == (digest if baseline is not None else None):
+        # A stopped install wrote the journal but not the config, or restore finished first.
+        if action in {"restore", "apply"} and not dry:
+            unchanged(state, previous)
+            state.unlink()
+            previous = None
+        record = None
     if action == "restore":
         if not record:
             return "unmanaged"
@@ -57,6 +88,7 @@ def descriptions(home, action="check", dry=False):
         if not dry:
             backup(path)
             if record["before"] is None:
+                unchanged(path, baseline)
                 path.unlink()
             else:
                 before = record["before"]
@@ -65,7 +97,8 @@ def descriptions(home, action="check", dry=False):
                 original = (state.parent / ("config.toml." + before + ".bak")).read_bytes()
                 if hashlib.sha256(original).hexdigest() != before:
                     raise ValueError("Invalid configuration backup")
-                atomic(path, original)
+                atomic(path, original, expected=baseline)
+            unchanged(state, previous)
             state.unlink()
         return "would-restore" if dry else "restored"
     if tomllib is None:
@@ -113,8 +146,18 @@ def descriptions(home, action="check", dry=False):
     data = updated.encode("utf-8")
     state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = {"before": digest if backup(path) else None, "after": hashlib.sha256(data).hexdigest()}
-    atomic(state, json.dumps(info).encode())
-    atomic(path, data)
+    unchanged(path, baseline)
+    journal = json.dumps(info).encode()
+    atomic(state, journal, expected=previous)
+    try:
+        atomic(path, data, expected=baseline)
+    except BaseException:
+        unchanged(state, journal)
+        if previous is None:
+            state.unlink()
+        else:
+            atomic(state, previous, expected=journal)
+        raise
     return "updated"
 
 

@@ -20,7 +20,7 @@
 ### 首次安装及更新前检查依赖
 
 1. 在仓库根目录用 Windows PowerShell `.\bootstrap.ps1` 或 macOS `sh bootstrap.sh` 探测 Python 3.10+。把返回的可执行文件路径用于后续命令。缺失时说明安装范围，经授权用 `.\bootstrap.ps1 -InstallPython` 或 `sh bootstrap.sh --install-python` 通过 winget 或 Homebrew 安装并复查。
-2. 查看安装或更新预览 JSON 的 `missingDependencies`。`node` 对应 web-access 的 Node.js 22+ 脚本，`openpyxl` 对应广告 Excel 输入。根据实际需要和授权，分别执行 `python3 setup.py --install-deps node` 或 `python3 setup.py --install-deps openpyxl`。安装命令单独执行，每次只装一项。包管理器缺失、权限受限或复查失败时，报告具体缺口。
+2. 查看安装或更新预览 JSON 的 `missingDependencies`。`node` 对应 web-access 的 Node.js 22+ 脚本，`openpyxl` 用于上架模板处理（必需）和广告 Excel 输入（可选）。根据实际需要和授权，分别执行 `python3 setup.py --install-deps node` 或 `python3 setup.py --install-deps openpyxl`。安装命令单独执行，每次只装一项。包管理器缺失、权限受限或复查失败时，报告具体缺口。
 3. 重新预览并按原协议验证。跨系统回归只使用仓库中的合成样例，真实报告、商品信息和浏览器数据保留在本地。
 
 已有安装先执行[统一更新协议](#update-protocol)。首次安装先读[客户端配置与恢复](#install-policy)。
@@ -123,6 +123,7 @@
 
 | Skill | 作用 | 默认安装 | 本地隐私配置文件（仓库外，更新永不覆盖） |
 | :--- | :--- | :---: | :--- |
+| [`amazon-listing-upload`](./skills/amazon-listing-upload/README.md) | 美国站、德国站上架表草稿生成与校验，须安装 `openpyxl` | ✅ | 可选本地配置，见技能说明 |
 | [`bookmarks-to-notion`](./skills/bookmarks-to-notion/README.md) | 选品链接整理、同款归并、Notion 同步与可选定价 | ✅ | `~/.config/agent-secrets/bookmarks-to-notion/config.json`（可选） |
 | [`amazon-seller-intel`](./skills/amazon-seller-intel/README.md) | 卖家背调、品牌及关联店铺调查 | ✅ | 无必填配置 |
 | [`fba-clearance-eval`](./skills/fba-clearance-eval/README.md) | 库存清理与移除费用比较 | ✅ | 无必填配置 |

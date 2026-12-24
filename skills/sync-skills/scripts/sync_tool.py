@@ -203,6 +203,13 @@ def resolve_repo_dir(cli_repo: str | None, local_env: dict[str, str]) -> Path:
 
 def run_git(repo: Path, args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
     cmd = ["git", "-C", str(repo), "-c", "core.quotepath=false", *args]
+    if "-z" in args:
+        result = run_git_bytes(repo, args)
+        try:
+            output = result.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            return subprocess.CompletedProcess(cmd, 1, "", "Invalid UTF-8 Git path")
+        return subprocess.CompletedProcess(cmd, result.returncode, output, result.stderr.decode("utf-8", "replace"))
     return subprocess.run(
         cmd,
         capture_output=True,
@@ -317,11 +324,11 @@ def parse_frontmatter(md_text: str) -> dict[str, str] | None:
 
 
 def decode_text_bytes(raw: bytes) -> str | None:
-    """Decode UTF-8 or UTF-16 text bytes; return None for genuine binary files."""
+    """Decode text including UTF-16 and BOM-marked UTF-32. Skip binary files."""
     if not raw:
         return ""
     if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        return None
+        return raw.decode("utf-32", errors="replace")
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             return raw.decode("utf-16", errors="replace").lstrip("\ufeff")
@@ -407,21 +414,26 @@ def remote_to_actions_url(remote_url: str) -> str:
 
 def list_unpushed_commits(repo: Path) -> list[str]:
     """Return unpushed commit SHAs (oldest-first), covering both tracked branches and new branches without upstream."""
+    if run_git(repo, ["rev-parse", "--verify", "HEAD"]).returncode:
+        branch = run_git(repo, ["symbolic-ref", "--quiet", "HEAD"])
+        if not branch.returncode and run_git(repo, ["show-ref", "--verify", "--quiet", branch.stdout.strip()]).returncode == 1:
+            return []
+        raise RuntimeError("Cannot resolve HEAD")
     upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     if upstream_res.returncode == 0 and upstream_res.stdout.strip():
         rev_res = run_git(repo, ["rev-list", "--reverse", "@{u}..HEAD"])
     else:
-        rev_res = run_git(repo, ["rev-list", "--reverse", "HEAD", "--not", "--remotes"])
+        rev_res = run_git(repo, ["rev-list", "--reverse", "HEAD", "--not", "--remotes=origin"])
     if rev_res.returncode != 0:
-        return []
+        raise RuntimeError("Cannot enumerate local commit history")
     return [ln.strip() for ln in rev_res.stdout.splitlines() if ln.strip()]
 
 
 def list_commit_changed_entries(repo: Path, sha: str) -> list[tuple[str, str]]:
     """Return (status, repo-relative path) pairs for files touched in a single commit."""
     res = run_git(repo, ["diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "-m", "-z", sha])
-    if res.returncode != 0 or not res.stdout:
-        return []
+    if res.returncode:
+        raise RuntimeError("Cannot enumerate commit paths")
     tokens = [t for t in res.stdout.split("\x00") if t != ""]
     entries: list[tuple[str, str]] = []
     i = 0
@@ -444,7 +456,7 @@ def list_unpushed_changed_rels(repo: Path) -> list[str]:
     if upstream_res.returncode == 0 and upstream_res.stdout.strip():
         diff_res = run_git(repo, ["diff", "--name-only", "-z", "@{u}..HEAD"])
         if diff_res.returncode != 0:
-            return []
+            raise RuntimeError("Cannot inspect upstream diff")
         return [p for p in diff_res.stdout.split("\x00") if p]
 
     rels: list[str] = []
@@ -613,6 +625,9 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                 )
                 ok = proc.returncode == 0
                 tail = _combine_process_output(proc)
+                if ok and re.search(r"(?m)^Ran 0 tests? in ", proc.stderr):
+                    ok = False
+                    tail.append("No root unittest cases collected")
                 results.append(
                     {
                         "skill": "repo-root",
@@ -715,6 +730,9 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                 ok = proc.returncode == 0
                 lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
                 pass_line = next((ln for ln in reversed(lines) if "pass " in ln or "fail " in ln), "")
+                if ok and re.search(r"(?m)^(?:ℹ|#)\s+tests 0\s*$", proc.stdout):
+                    ok = False
+                    pass_line = "No Node tests collected"
                 fail_idx = next((i for i, ln in enumerate(lines) if "failing tests" in ln.lower()), None)
                 detail_lines = lines[fail_idx:] if fail_idx is not None else lines[-60:]
                 results.append(
@@ -728,7 +746,7 @@ def run_skill_tests(repo: Path, skill_names: list[str] | None = None,
                 )
 
         misplaced = any((sdir / "scripts").glob("test_*.py"))
-        if misplaced or (skill_names is not None and not results):
+        if misplaced or (not results and (skill_names is not None or not run_all or any((sdir / "scripts").glob("*.*")))):
             results.append({
                 "skill": name, "runner": "discovery", "ok": False,
                 "summary": ("Uncollected scripts/test_*.py" if misplaced else "No test suite collected"),
@@ -1051,6 +1069,14 @@ def run_doctor(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def tracked_remote(repo: Path) -> str:
+    remote = run_git(repo, ["for-each-ref", "--points-at", "HEAD", "refs/heads",
+                            "--format=%(HEAD) %(upstream:remotename)"])
+    if remote.returncode:
+        raise RuntimeError("Cannot determine tracking remote")
+    return next((line[2:] for line in remote.stdout.splitlines() if line.startswith("* ") and line[2:]), "origin")
+
+
 def get_status_info(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     if not (repo / ".git").exists():
         return {"ok": False, "error": f"Not a git repository: {repo}"}
@@ -1058,7 +1084,11 @@ def get_status_info(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     branch_res = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "(unborn)"
 
-    remote_res = run_git(repo, ["remote", "get-url", "origin"])
+    try:
+        remote = tracked_remote(repo) if branch != "(unborn)" else "origin"
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}
+    remote_res = run_git(repo, ["remote", "get-url", "--push", remote])
     remote_url = remote_res.stdout.strip() if remote_res.returncode == 0 else ""
 
     ok_status, porcelain_entries = parse_porcelain_z(repo)
@@ -1083,6 +1113,8 @@ def get_status_info(repo: Path, local_env: dict[str, str]) -> dict[str, Any]:
     upstream = upstream_res.stdout.strip() if upstream_res.returncode == 0 else ""
     if upstream:
         ab = run_git(repo, ["rev-list", "--left-right", "--count", f"HEAD...{upstream}"])
+        if ab.returncode or not re.fullmatch(r"\d+\s+\d+", ab.stdout.strip()):
+            return {"ok": False, "error": "Cannot verify upstream commit counts"}
         if ab.returncode == 0:
             parts = ab.stdout.strip().split()
             if len(parts) == 2:
@@ -1130,7 +1162,7 @@ def list_files_for_audit(repo: Path, scan_all: bool) -> list[Path]:
     paths: list[Path] = []
     for rel in sorted(set(rels)):
         full = repo / rel
-        if full.is_file():
+        if full.is_symlink() or full.is_file():
             paths.append(full)
     return paths
 
@@ -1428,6 +1460,10 @@ def audit_unpushed_commit_history(
     errors: list[str] = []
     for sha in list_unpushed_commits(repo):
         short_sha = sha[:7]
+        msg = run_git(repo, ["show", "-s", "--format=%B", sha])
+        if msg.returncode:
+            raise RuntimeError("Cannot inspect commit message")
+        errors.extend(scan_text_for_privacy(f"commit {short_sha} message", msg.stdout, allowed_emails, custom_terms))
         for status, rel in list_commit_changed_entries(repo, sha):
             if status.startswith("D"):
                 continue
@@ -1440,7 +1476,7 @@ def audit_unpushed_commit_history(
                 continue
             blob_res = run_git_bytes(repo, ["show", f"{sha}:{rel_posix}"])
             if blob_res.returncode != 0:
-                continue
+                raise RuntimeError(f"Cannot read {short_sha} blob")
             raw = blob_res.stdout
             digest = hashlib.sha256(raw).digest()
             if (rel_posix, digest) in scanned_blobs:
@@ -1500,7 +1536,11 @@ def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> 
             errors.append(f"[forbidden-file] {rel}: file pattern is blocked for public repo")
             continue
 
-        raw = file_path.read_bytes()
+        try:
+            raw = os.fsencode(os.readlink(file_path)) if file_path.is_symlink() else file_path.read_bytes()
+        except OSError:
+            errors.append(f"Cannot read {rel}")
+            continue
         scanned_blobs.add((rel, hashlib.sha256(raw).digest()))
         text = decode_text_bytes(raw)
         if text is None:
@@ -1512,8 +1552,10 @@ def run_audit(repo: Path, local_env: dict[str, str], scan_all: bool = False) -> 
         warnings.extend(check_portability_warnings(rel, text))
         errors.extend(scan_text_for_privacy(rel, text, allowed_emails, custom_terms))
 
-    if not scan_all:
+    try:
         errors.extend(audit_unpushed_commit_history(repo, allowed_emails, custom_terms, scanned_blobs))
+    except RuntimeError as exc:
+        errors.append(str(exc))
 
     return {
         "ok": len(errors) == 0,
@@ -1604,6 +1646,9 @@ def cmd_status(repo: Path, local_env: dict[str, str], as_json: bool) -> int:
 
 def cmd_test(repo: Path, run_all: bool, skill: str | None, as_json: bool) -> int:
     skill_list = [s.strip() for s in skill.split(",") if s.strip()] if skill else None
+    if skill is not None and (not skill_list or run_all or any(not x.strip() for x in skill.split(","))):
+        print(json.dumps({"ok": False, "error": "Use --all or a nonempty --skill list"}))
+        return 2
     res = run_skill_tests(repo, skill_names=skill_list, run_all=run_all)
     if as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1623,13 +1668,13 @@ def cmd_test(repo: Path, run_all: bool, skill: str | None, as_json: bool) -> int
 
 def gate_snapshot(repo: Path) -> str | None:
     """Fingerprint the actual inputs, including unstaged changes and untracked files."""
-    if os.environ.get("CI") or not (repo / ".git").is_dir():
+    if not (repo / ".git").exists():
         return None
     digest = hashlib.sha256()
     try:
         upstream = run_git_bytes(repo, ["rev-parse", "--verify", "@{u}"])
         if upstream.returncode:
-            # A new branch is compared with all remote refs, as in list_unpushed_commits.
+            # Include remote ref changes when no upstream is configured.
             refs = run_git_bytes(repo, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"])
             if refs.returncode:
                 return None
@@ -1646,9 +1691,14 @@ def gate_snapshot(repo: Path) -> str | None:
             if not name:
                 continue
             file = repo / os.fsdecode(name)
-            if file.is_symlink() or not file.is_file():
+            if file.is_symlink():
+                digest.update(b"link" + hashlib.sha256(os.fsencode(os.readlink(file))).digest())
+            elif not file.exists():
+                digest.update(b"deleted")
+            elif file.is_file():
+                digest.update(b"file" + hashlib.sha256(file.read_bytes()).digest())
+            else:
                 return None
-            digest.update(hashlib.sha256(file.read_bytes()).digest())
         digest.update(Path(__file__).read_bytes())
         digest.update(str((sys.version, sys.executable, platform.platform())).encode())
         for executable in (find_python_for_tests(), find_node_for_tests()):
@@ -1662,10 +1712,17 @@ def gate_snapshot(repo: Path) -> str | None:
         return None
 
 
+def gate_file(repo):
+    location = run_git(repo, ["rev-parse", "--absolute-git-dir"])
+    if location.returncode:
+        raise OSError("Missing Git directory")
+    return Path(location.stdout.strip()) / "sync-skills-test.json"
+
+
 def record_gate(repo: Path, snapshot: str) -> None:
     # Store no file contents or environment values. Atomic replacement avoids partial receipts.
-    target = repo / ".git" / "sync-skills-test.json"
     try:
+        target = gate_file(repo)
         with tempfile.NamedTemporaryFile(dir=target.parent, mode="w", delete=False) as temp:
             json.dump({"digest": snapshot, "time": time.time()}, temp)
         os.replace(temp.name, target)
@@ -1676,8 +1733,8 @@ def record_gate(repo: Path, snapshot: str) -> None:
 def consume_gate(repo: Path, snapshot: str | None) -> bool:
     if not snapshot:
         return False
-    receipt = repo / ".git" / "sync-skills-test.json"
     try:
+        receipt = gate_file(repo)
         data = json.loads(receipt.read_text(encoding="utf-8"))
         receipt.unlink()
         return data["digest"] == snapshot and 0 <= time.time() - data["time"] < 600
@@ -1891,7 +1948,7 @@ def cmd_commit_push(
             return 1
 
     print(f"Test gate {time.monotonic()-audited:.2f}s")
-    if snapshot and snapshot != gate_snapshot(repo):
+    if not snapshot or snapshot != gate_snapshot(repo):
         print("Checkout changed during verification. Run the audit again.", file=sys.stderr)
         return 1
     status = get_status_info(repo, local_env)
@@ -1903,18 +1960,31 @@ def cmd_commit_push(
         print("ERROR: Repository is in detached HEAD state. Check out a branch before commit-push.", file=sys.stderr)
         return 1
 
+    allowed = {x.strip().lower() for x in local_env.get("ALLOWED_EMAILS", "").split(",") if x.strip()}
+    terms = [x.strip() for x in local_env.get("CUSTOM_REDACT_TERMS", "").split(",") if len(x.strip()) >= 2]
     if status["hasChanges"]:
+        if scan_text_for_privacy("commit message", message, allowed, terms):
+            print("Commit message failed privacy review.", file=sys.stderr)
+            return 1
         add_res = run_git(repo, ["add", "-A"])
         if add_res.returncode != 0:
             print(add_res.stderr, file=sys.stderr)
             return add_res.returncode
 
+        staged_tree = run_git(repo, ["write-tree"], check=True).stdout.strip()
         commit_res = run_git(repo, ["commit", "-m", message])
         if commit_res.stdout.strip():
             print(commit_res.stdout.strip())
         if commit_res.returncode != 0:
             print(commit_res.stderr, file=sys.stderr)
             return commit_res.returncode
+        try:
+            issues = audit_unpushed_commit_history(repo, allowed, terms, set())
+        except RuntimeError as exc:
+            issues = [str(exc)]
+        if issues or staged_tree != run_git(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip():
+            print("Local commit retained. Actual commit changed or failed privacy checks. Push blocked.", file=sys.stderr)
+            return 1
     else:
         if status["upstream"] != "(none)" and status["ahead"] == 0:
             print("No local changes or unpushed commits to push.")
@@ -1927,22 +1997,49 @@ def cmd_commit_push(
         print("Push and CI not requested.")
         return 0
 
-    remote_res = run_git(repo, ["remote", "get-url", "origin"])
+    remote = tracked_remote(repo)
+    remote_res = run_git(repo, ["remote", "get-url", "--push", "--all", remote])
     if remote_res.returncode != 0 or not remote_res.stdout.strip():
-        print("Local commit retained. No origin remote, push and CI not started.", file=sys.stderr)
+        print("Local commit retained. No destination remote, push and CI not started.", file=sys.stderr)
         return 1
 
+    fetch_url = run_git(repo, ["remote", "get-url", remote])
+    configured = run_git(repo, ["config", "--get", f"branch.{status['branch']}.pushRemote"])
+    if configured.returncode == 1:
+        configured = run_git(repo, ["config", "--get", "remote.pushDefault"])
+    if (fetch_url.returncode or fetch_url.stdout.strip() != remote_res.stdout.strip()
+            or len(remote_res.stdout.splitlines()) != 1 or configured.returncode not in (0, 1)
+            or (not configured.returncode and configured.stdout.strip() != remote)):
+        print("Local commit retained. Conflicting fetch/push destinations. Verify remote settings.", file=sys.stderr)
+        return 1
     upstream_res = run_git(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     if upstream_res.returncode == 0 and upstream_res.stdout.strip():
         if preflight(repo):
             print("Local commit retained. Push blocked by preflight, CI not started.", file=sys.stderr)
             return 1
-        push_args = ["push"]
+        target = run_git(repo, ["for-each-ref", "--format=%(upstream:remoteref)", "refs/heads/" + status["branch"]]).stdout.strip()
+        if not target.startswith("refs/heads/"):
+            print("Cannot verify destination branch", file=sys.stderr)
+            return 1
+        push_args = ["push", remote, f"{local_sha}:{target}"]
     else:
         branch = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() or "main"
-        push_args = ["push", "-u", "origin", branch]
+        target = "refs/heads/" + branch
+        push_args = ["push", "-u", "origin", f"{branch}:{target}"]
 
     sha = run_git(repo, ["rev-parse", "HEAD"], check=True).stdout.strip()
+    if sha != local_sha:
+        print("HEAD changed. Run the audit again.", file=sys.stderr)
+        return 1
+    print(f"Push destination: {remote} {target}")
+    # Fetch may have changed the history no longer reachable at the destination.
+    try:
+        history_errors = audit_unpushed_commit_history(repo, allowed, terms, set())
+    except RuntimeError as exc:
+        history_errors = [str(exc)]
+    if history_errors:
+        print("Local commit retained. Destination history failed privacy review.", file=sys.stderr)
+        return 1
     changes = list_unpushed_changed_rels(repo)
     uploading = time.monotonic()
     push_res = run_git_network(repo, push_args)
@@ -1965,7 +2062,7 @@ def cmd_commit_push(
         return 0
     if wait_ci:
         return cmd_watch_ci(repo, sha, True, False, wait_until_complete=True)
-    if not start_ci_monitor(repo, remote_res.stdout.strip(), sha, status["branch"]):
+    if not start_ci_monitor(repo, remote_res.stdout.strip(), sha, target.removeprefix("refs/heads/")):
         print("Push confirmed, CI unverified. Check Actions or run watch-ci --force --commit " + sha, file=sys.stderr)
         return 2
     print("CI pending. Local monitor will notify on completion. No further polling needed.")
@@ -2005,7 +2102,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
     sha = sha_res.stdout.strip()
     short_sha = sha[:7]
 
-    remote_url = run_git(repo, ["remote", "get-url", "origin"]).stdout.strip()
+    remote_url = run_git(repo, ["remote", "get-url", "--push", tracked_remote(repo)]).stdout.strip()
     actions_url = remote_to_actions_url(remote_url)
 
     # Skip the wait for README-only changes unless --force is given.
@@ -2042,9 +2139,12 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
                 print(f"Check CI manually: {actions_url}")
         return 2
 
+    github = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+)/actions", actions_url)
+    destination = ["--repo", github[1]] if github else []
+
     def gh_run(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [gh_bin, *args],
+            [gh_bin, *args, *destination],
             cwd=str(repo),
             capture_output=True,
             text=True,
@@ -2075,6 +2175,9 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             if res.returncode == 0 and res.stdout.strip():
                 items = json.loads(res.stdout)
                 last_gh_error = ""
+                if not isinstance(items, list) or (items and (not isinstance(items[0], dict)
+                        or type(items[0].get("databaseId")) is not int)):
+                    raise ValueError("Invalid run list")
                 if items:
                     run_info = items[0]
                     break
@@ -2084,7 +2187,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
                 if any(marker in err_msg.lower() for marker in fatal_auth_markers):
                     fatal_gh_error = last_gh_error
                     break
-        except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
+        except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
             last_gh_error = str(exc)
         time.sleep(2)
 
@@ -2131,7 +2234,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
     for attempt in range(2):
         try:
             wres = subprocess.run(
-                [gh_bin, "run", "watch", run_id, "--exit-status"],
+                [gh_bin, "run", "watch", run_id, "--exit-status", *destination],
                 cwd=str(repo),
                 capture_output=True,
                 text=True,
@@ -2166,7 +2269,7 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             vcheck = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs"], timeout=20)
             if vcheck.returncode == 0 and vcheck.stdout.strip():
                 cur = json.loads(vcheck.stdout)
-                if cur.get("status") == "completed":
+                if isinstance(cur, dict) and cur.get("status") == "completed":
                     break
         except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
             last_watch_error = str(exc)
@@ -2174,11 +2277,14 @@ def cmd_watch_ci(repo: Path, commit_ref: str | None, force: bool, as_json: bool,
             time.sleep(2)
 
     try:
-        final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs,headBranch,headSha,attempt"], timeout=20)
+        final_res = gh_run(["run", "view", run_id, "--json", "status,conclusion,url,jobs,headBranch,headSha,attempt,workflowDatabaseId"], timeout=20)
         if final_res.returncode != 0 or not final_res.stdout.strip():
             err_detail = (final_res.stderr or last_watch_error or "empty response").strip()
             raise RuntimeError(err_detail)
         final = json.loads(final_res.stdout)
+        if (not isinstance(final, dict) or not isinstance(final.get("jobs", []), list)
+                or any(not isinstance(j, dict) or not isinstance(j.get("name"), str) for j in final.get("jobs", []))):
+            raise RuntimeError("Invalid run details")
     except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError, RuntimeError) as exc:
         payload = {
             "status": "gh_error",

@@ -24,6 +24,30 @@ def load_setup_module():
 
 
 class SetupAntigravityMountTests(unittest.TestCase):
+    def test_visibility_rejects_ambiguous_and_malformed_metadata(self):
+        skill = self.root / "sample"
+        skill.mkdir()
+        md = skill / "SKILL.md"
+        for value in (b"", b"[open", b"false", b"''", b"\xff", b"ok\nname: duplicate"):
+            md.write_bytes(b"---\nname: sample\ndescription: " + value + b"\n---\n")
+            self.assertTrue(self.setup.validate_skill_md_visibility(md), value)
+        md.write_text("---\nname: sample\ndescription: >-\n  Valid text\n---\n", encoding="utf-8")
+        self.assertIsNone(self.setup.validate_skill_md_visibility(md))
+
+    def test_copy_restores_old_directory_on_failed_promotion(self):
+        src, dst = self.root / "source", self.root / "installed"
+        for path, value in ((src, "new"), (dst, "old")):
+            path.mkdir()
+            (path / "item").write_text(value, encoding="utf-8")
+        with mock.patch.object(Path, "replace", side_effect=OSError("locked")), self.assertRaises(OSError):
+            self.setup.sync_real_directory_copy(src, dst, skill_root=src, skill_name="demo",
+                                                agent_name="codex", src_label="source", dry_run=False)
+        self.assertEqual((dst / "item").read_text(encoding="utf-8"), "old")
+        if os.name != "nt":
+            (src / "foreign").symlink_to(dst, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                self.setup.compute_tree_digest(src)
+
     def setUp(self) -> None:
         self.setup = load_setup_module()
         self.tmp = tempfile.TemporaryDirectory()

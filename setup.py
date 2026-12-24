@@ -111,8 +111,13 @@ def discover_skills() -> list[dict[str, Any]]:
         if manifest_path.is_file():
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                manifest = {}
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Invalid manifest: {sub.name}") from exc
+            if (not isinstance(manifest, dict) or manifest.get("name", sub.name) != sub.name
+                    or any(type(manifest.get(k, False)) is not bool for k in ("maintainerOnly", "optInOnly"))
+                    or any(not isinstance(manifest.get(k) or "", str)
+                           for k in ("localSecretsTemplate", "localSecretsTarget"))):
+                raise ValueError(f"Invalid manifest fields: {sub.name}")
 
         overrides: dict[str, Path] = {}
         agent_rules: dict[str, list[Path]] = {}
@@ -146,7 +151,9 @@ def select_skills(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Filter skills according to --maintainer and --only. Default excludes maintainer-only skills."""
     by_name = {s["name"]: s for s in all_skills}
-    if only_arg:
+    if only_arg is not None:
+        if not any(x.strip() for x in only_arg.split(",")):
+            raise SystemExit("Empty --only selection")
         requested = [item.strip() for item in only_arg.split(",") if item.strip()]
         unknown = [name for name in requested if name not in by_name]
         if unknown:
@@ -218,22 +225,12 @@ def is_reparse_or_symlink(path: Path) -> bool:
 def points_into_repo(path: Path) -> bool:
     if not is_reparse_or_symlink(path):
         return False
-    repo_resolved = REPO_ROOT.resolve()
     try:
-        target = path.resolve()
-        if path_is_within(target, repo_resolved):
-            return True
-    except OSError:
-        pass
-    try:
-        raw = strip_win_extended_prefix(os.readlink(path))
-        raw_path = Path(raw)
-        if not raw_path.is_absolute():
-            raw_path = path.parent / raw_path
-        if path_is_within(raw_path, repo_resolved) or path_is_within(raw_path, REPO_ROOT):
-            return True
-        return path_is_within(raw_path.resolve(), repo_resolved)
-    except OSError:
+        target = Path(strip_win_extended_prefix(os.readlink(path)))
+        if not target.is_absolute():
+            target = path.parent / target
+        return path_is_within(target.resolve(), REPO_ROOT.resolve())
+    except (OSError, RuntimeError):
         return False
 
 
@@ -286,7 +283,7 @@ def read_managed_marker(path: Path) -> dict[str, Any] | None:
         data = json.loads(marker_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("managedBy") == "agent-skills":
             return data
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         pass
     return None
 
@@ -309,33 +306,45 @@ def is_managed_mount(path: Path) -> bool:
 CODEX_SKILLS_DIR = _paths["skills_dir"](CODEX_DIR, is_managed_mount)
 
 
-def iter_tree_files(root: Path) -> list[tuple[str, Path]]:
+def iter_tree_files(root: Path, *, allowed: Path | None = None) -> list[tuple[str, Path]]:
     """List all files under root (following links in source), ignoring transient cache/OS metadata."""
     entries: list[tuple[str, Path]] = []
     if not root.exists():
         return entries
 
+    roots = (root.resolve(), (allowed or root).resolve())
+    active = set()
+
     def _walk(cur: Path, rel_prefix: str) -> None:
+        resolved = cur.resolve(strict=True)
+        if resolved in active:
+            raise ValueError(f"Recursive directory link: {rel_prefix}")
+        active.add(resolved)
         for child in sorted(cur.iterdir(), key=lambda p: p.name):
             name = child.name
             if name in COPY_IGNORE_NAMES:
                 continue
             rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            if is_reparse_or_symlink(child):
+                real = child.resolve(strict=True)
+                if not any(real.is_relative_to(base) for base in roots):
+                    raise ValueError(f"Link leaves skill directory: {rel}")
             if child.is_dir():
                 _walk(child, rel)
             elif child.is_file():
                 if child.suffix.lower() in COPY_IGNORE_SUFFIXES:
                     continue
-                entries.append((rel, child))
+                entries.append((rel, child.resolve(strict=True)))
+        active.remove(resolved)
 
     _walk(root, "")
     return entries
 
 
-def compute_tree_digest(root: Path, *, normalize_eol: bool = False) -> str:
+def compute_tree_digest(root: Path, *, normalize_eol: bool = False, allowed: Path | None = None) -> str:
     """Deterministic 16-char SHA-256 digest of a skill directory tree."""
     h = hashlib.sha256()
-    for rel, fpath in iter_tree_files(root):
+    for rel, fpath in iter_tree_files(root, allowed=allowed):
         h.update(rel.encode("utf-8"))
         h.update(b"\0")
         raw = fpath.read_bytes()
@@ -346,20 +355,13 @@ def compute_tree_digest(root: Path, *, normalize_eol: bool = False) -> str:
     return h.hexdigest()[:16]
 
 
-def copy_tree_real(src: Path, dst: Path) -> None:
-    """Recursively copy src to dst using ONLY real directories and real files (zero Junctions/symlinks)."""
+def copy_tree_real(src: Path, dst: Path, *, allowed: Path | None = None) -> None:
+    entries = iter_tree_files(src, allowed=allowed)
     dst.mkdir(parents=True, exist_ok=True)
-    for child in sorted(src.iterdir(), key=lambda p: p.name):
-        name = child.name
-        if name in COPY_IGNORE_NAMES:
-            continue
-        target = dst / name
-        if child.is_dir():
-            copy_tree_real(child, target)
-        elif child.is_file():
-            if child.suffix.lower() in COPY_IGNORE_SUFFIXES:
-                continue
-            shutil.copy2(child, target)
+    for rel, source in entries:
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def write_managed_marker(
@@ -397,30 +399,33 @@ def sync_real_directory_copy(
     dry_run: bool,
 ) -> str:
     """Create or refresh a managed real directory copy at dst (Windows UI-safe, zero Junctions)."""
-    digest = compute_tree_digest(src)
+    digest = compute_tree_digest(src, allowed=skill_root)
     repo_source_digest = compute_tree_digest(skill_root)
     if dry_run:
         return digest
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=f".{dst.name}-", dir=dst.parent))
-    copy_tree_real(src, tmp)
-    write_managed_marker(
-        tmp,
-        skill_name=skill_name,
-        agent_name=agent_name,
-        src_label=src_label,
-        digest=digest,
-        repo_source_digest=repo_source_digest,
-    )
-    if path_entry_exists(dst):
-        if is_reparse_or_symlink(dst):
-            remove_link(dst)
-        else:
-            safe_rmtree(dst)
-    try:
-        tmp.replace(dst)
-    except OSError:
-        shutil.move(str(tmp), str(dst))
+    with tempfile.TemporaryDirectory(prefix=f".{dst.name}-", dir=dst.parent) as staging:
+        tmp, old = Path(staging) / "new", Path(staging) / "previous"
+        copy_tree_real(src, tmp, allowed=skill_root)
+        if compute_tree_digest(tmp) != digest:
+            raise ValueError("Source changed while copying")
+        write_managed_marker(tmp, skill_name=skill_name, agent_name=agent_name,
+                             src_label=src_label, digest=digest, repo_source_digest=repo_source_digest)
+        # Keep the old tree outside the disposable staging folder during promotion.
+        if path_entry_exists(dst):
+            old = dst.parent / (Path(staging).name + ".previous")
+            dst.rename(old)
+        try:
+            tmp.replace(dst)
+        except BaseException:
+            if path_entry_exists(old):
+                old.rename(dst)
+            raise
+        if path_entry_exists(old):
+            if is_reparse_or_symlink(old):
+                remove_link(old)
+            else:
+                safe_rmtree(old)
     return digest
 
 
@@ -439,7 +444,7 @@ def can_safely_adopt_real_copy(src: Path, dst: Path, skill_name: str) -> bool:
         return False
     if path_entry_exists(dst / MANAGED_COPY_MARKER) or has_private_user_files(dst):
         return False
-    return compute_tree_digest(src, normalize_eol=True) == compute_tree_digest(dst, normalize_eol=True)
+    return compute_tree_digest(src, normalize_eol=True, allowed=SKILLS_DIR / skill_name) == compute_tree_digest(dst, normalize_eol=True)
 
 
 def modified_copy(path: Path) -> bool:
@@ -545,6 +550,12 @@ def matches_override_view(skill: dict[str, Any], agent: str, dst: Path) -> bool:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             expected = build_agent_override_view(skill, agent, False, base=Path(tmp))
+            def names(root):
+                return {p.relative_to(root) for p in root.rglob("*")
+                        if not COPY_IGNORE_NAMES.intersection(p.relative_to(root).parts)
+                        and p.suffix not in COPY_IGNORE_SUFFIXES}
+            if names(expected) != names(dst):
+                return False
             for entry in expected.rglob("*"):
                 actual = dst / entry.relative_to(expected)
                 if entry.is_symlink():
@@ -659,7 +670,7 @@ def mount_link_based_agent(
             dst = target_dir / name
 
             if copy_mode:
-                src_digest = compute_tree_digest(src) if src.exists() else ""
+                src_digest = compute_tree_digest(src, allowed=skill["root"]) if src.exists() else ""
                 repo_src_digest = compute_tree_digest(skill["root"]) if skill["root"].exists() else ""
                 if path_entry_exists(dst):
                     if is_managed_copy_for_repo(dst):
@@ -1015,17 +1026,17 @@ def is_managed_antigravity_rule(child: Path, repo_rules: dict[str, Path]) -> boo
     if points_into_repo(child):
         return True
     src = repo_rules.get(child.name)
-    if src is None or not child.is_file() or child.is_symlink():
+    if not child.is_file() or child.is_symlink() or child.suffix != ".md":
         return False
     try:
-        child_text = child.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-        src_text = src.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-    except OSError:
+        raw = child.read_bytes()
+        if src and raw.replace(b"\r\n", b"\n") == src.read_bytes().replace(b"\r\n", b"\n"):
+            return True
+        marker = child.parent / ".agent-skills-backups" / (child.name + ".sha256")
+        return (marker.is_file() and not marker.is_symlink()
+                and marker.read_text(encoding="ascii") == hashlib.sha256(raw).hexdigest())
+    except (OSError, ValueError):
         return False
-    if child_text == src_text:
-        return True
-    marker = child.parent / ".agent-skills-backups" / (child.name + ".sha256")
-    return marker.is_file() and marker.read_text(encoding="ascii") == hashlib.sha256(child.read_bytes()).hexdigest()
 
 
 
@@ -1145,11 +1156,8 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False,
         re.DOTALL,
     )
 
-    existing = (
-        CODEX_AGENTS_MD.read_bytes().decode("utf-8")
-        if CODEX_AGENTS_MD.is_file()
-        else ""
-    )
+    baseline = CODEX_AGENTS_MD.read_bytes() if CODEX_AGENTS_MD.is_file() else None
+    existing = (baseline or b"").decode("utf-8")
 
     if (existing.count(MANAGED_BLOCK_START) != existing.count(MANAGED_BLOCK_END)
             or existing.count(MANAGED_BLOCK_START) != len(block_re.findall(existing))
@@ -1172,8 +1180,9 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False,
         if not dry_run:
             backup(CODEX_AGENTS_MD)
             if cleaned.strip():
-                _config["atomic"](CODEX_AGENTS_MD, cleaned.encode())
+                _config["atomic"](CODEX_AGENTS_MD, cleaned.encode(), expected=baseline)
             else:
+                _config["unchanged"](CODEX_AGENTS_MD, baseline)
                 CODEX_AGENTS_MD.unlink()
         return report
 
@@ -1198,7 +1207,7 @@ def sync_codex_rule(dry_run: bool, uninstall: bool, quiet: bool = False,
     if not dry_run:
         CODEX_DIR.mkdir(parents=True, exist_ok=True)
         backup(CODEX_AGENTS_MD)
-        _config["atomic"](CODEX_AGENTS_MD, updated.encode())
+        _config["atomic"](CODEX_AGENTS_MD, updated.encode(), expected=baseline)
     return report
 
 
@@ -1247,13 +1256,20 @@ def init_missing_secrets(
                 tag = "[dry-run] create" if dry_run else "CREATED "
                 print(f"  {tag} {skill['name']}: {dst_path} <- {tpl_rel} (fill in your local values)")
             if not dry_run:
-                dst_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(tpl_path, dst_path)
+                dst_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                payload = tpl_path.read_bytes()
+                try:
+                    fd = os.open(dst_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    results[-1]["status"] = "SKIP_EXISTING"
+                    continue
+                with os.fdopen(fd, "wb") as output:
+                    output.write(payload)
     return results
 
 
 def validate_skill_md_visibility(skill_md: Path) -> str | None:
-    """Verify SKILL.md is UI-parseable (UTF-8 without BOM, valid YAML frontmatter with name & description)."""
+    """Check UTF-8 and frontmatter. Without PyYAML, only basic syntax is checked."""
     if not skill_md.is_file():
         return "SKILL.md is missing"
     try:
@@ -1262,7 +1278,10 @@ def validate_skill_md_visibility(skill_md: Path) -> str | None:
         return f"cannot read SKILL.md ({exc})"
     if raw.startswith(b"\xef\xbb\xbf"):
         return "SKILL.md starts with UTF-8 BOM (some UI frontmatter parsers skip BOM files)"
-    text = raw.decode("utf-8", errors="replace")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "Invalid UTF-8 in SKILL.md"
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return "SKILL.md is missing opening YAML frontmatter '---'"
@@ -1279,8 +1298,35 @@ def validate_skill_md_visibility(skill_md: Path) -> str | None:
     names = re.findall(r"^name[ \t]*:[ \t]*([^\n#]+)", fm_block, re.MULTILINE)
     if len(names) != 1 or names[0].strip().strip("\"'") != skill_md.parent.name:
         return "SKILL.md frontmatter name does not match skill directory"
-    if not re.search(r"^\s*description\s*:", fm_block, re.MULTILINE):
-        return "SKILL.md frontmatter is missing 'description'"
+    # Validate the repository's scalar and block description forms, even without PyYAML.
+    found = re.findall(r"^description[ \t]*:[ \t]*(.*)$", fm_block, re.M)
+    if len(found) != 1 or not found[0].strip().strip("'\"") or found[0].startswith(("#", "[", "{")):
+        return "Invalid or missing top-level description"
+    if found[0].strip() in {">", "|", ">-", "|-"} and not re.search(
+            r"^description:[ \t]*[>|]-?[ \t]*\n[ \t]+[^ #\t\n]", fm_block, re.M):
+        return "Empty block description"
+    try:
+        import yaml
+    except ImportError:
+        scalar = found[0].strip()
+        if scalar.lower() in {"null", "~", "false", "true"} or scalar.isdecimal():
+            return "Description must be text"
+        if scalar[0] in ("'", '"') and (len(scalar) < 2 or not scalar.endswith(scalar[0])):
+            return "Unclosed description"
+        for line in lines[1:end_idx]:
+            if line and not line.startswith((" ", "#")) and not re.match(r"^[\w-]+:", line):
+                return "Unsupported frontmatter syntax"
+            if re.match(r"^\s*[\w-]+:\s+[\[{]", line):
+                return "Flow collections require YAML validation"
+            if re.match(r"^[\w-]+:\s+[^'\"].*:\s", line):
+                return "Quote scalar containing a colon"
+    else:
+        try:
+            parsed = yaml.safe_load(fm_block)
+        except yaml.YAMLError:
+            return "Invalid YAML frontmatter"
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("description"), str) or not parsed["description"].strip():
+            return "Invalid YAML description"
     return None
 
 
@@ -1294,9 +1340,9 @@ def inspect_local_secret_status(
             f"Run setup.py --init-secrets to create {secret_path} from template without overwriting existing files.",
         )
     try:
-        text = secret_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ("configured", None)
+        text = secret_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return ("unreadable", "Cannot read local configuration. Check permissions and encoding.")
 
     if skill_name == "web-access":
         active_keys = {
@@ -1328,30 +1374,37 @@ def inspect_local_secret_status(
         return ("configured", None)
 
     if skill_name == "amazon-ads-optimizer":
+        import runpy
+        validator = Path(__file__).resolve().parent / "skills/amazon-ads-optimizer/scripts/product_db.py"
+        prev = sys.path[:]
         try:
-            data = json.loads(text)
-            products = data.get("products", []) if isinstance(data, dict) else []
-            if not isinstance(products, list) or not products:
-                return (
-                    "template_placeholder",
-                    "products.json has no product entries yet; copy your real products.json from another device or add real ASIN/SKU records.",
-                )
-            all_placeholder = all(
-                isinstance(p, dict)
-                and (
-                    str(p.get("key", "")).startswith("example-")
-                    or str(p.get("asin", "")).upper().startswith("B0EXAMPLE")
-                )
-                for p in products
+            module = runpy.run_path(str(validator))
+            data = module["load_unique_json"](text)
+            module["validate_product_database"](data)
+        except (SystemExit, ValueError, TypeError, OSError, ImportError, KeyError, AttributeError):
+            return "invalid_json", "Cannot validate product records. Check identifiers and field types."
+        finally:
+            sys.path[:] = prev
+        products = data["products"]
+        if not products:
+            return (
+                "template_placeholder",
+                "products.json has no product entries yet; copy your real products.json from another device or add real ASIN/SKU records.",
             )
-            if all_placeholder:
-                return (
-                    "template_placeholder",
-                    "products.json still contains only placeholder template records (B0EXAMPLE1); copy your real products.json from another device or fill in real ASINs.",
-                )
-            return ("configured", None)
-        except json.JSONDecodeError:
-            return ("invalid_json", f"{secret_path} is not valid JSON; please check its syntax.")
+        all_placeholder = all(
+            isinstance(p, dict)
+            and (
+                str(p.get("key", "")).startswith("example-")
+                or str(p.get("asin", "")).upper().startswith("B0EXAMPLE")
+            )
+            for p in products
+        )
+        if all_placeholder:
+            return (
+                "template_placeholder",
+                "products.json still contains only placeholder template records (B0EXAMPLE1); copy your real products.json from another device or fill in real ASINs.",
+            )
+        return ("configured", None)
 
     if skill_name == "sync-skills":
         has_val = False
@@ -1566,6 +1619,8 @@ def probe_browser_mcp(config: dict[str, Any]) -> dict[str, str]:
             return {"startup": startup, "status": "connection_unverified"}
         commands = ["browser list"] if properties["commands"].get("type") == "array" else "browser list"
         response = request("tools/call", 3, name="browser", arguments={"commands": commands})
+        if response.get("isError"):
+            return {"startup": startup, "status": "connection_unverified"}
         output = "\n".join(item.get("text", "") for item in response["content"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, queue.Empty):
         status = "connection_unverified" if startup == "tool_available" else startup
@@ -1691,8 +1746,14 @@ def run_verify(
     errors: list[str] = []
     onboarding_actions: list[dict[str, Any]] = []
 
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        yaml_check = "basic syntax only (PyYAML unavailable)"
+    else:
+        yaml_check = "PyYAML"
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    has_openpyxl = importlib.util.find_spec("openpyxl") is not None
+    has_openpyxl = "openpyxl" not in missing_dependencies({"amazon-listing-upload"})
     node_ok, node_ver = check_node_version()
 
     if agent in ("all", "antigravity"):
@@ -1724,7 +1785,7 @@ def run_verify(
                 expected_digest = marker.get("digest")
                 with tempfile.TemporaryDirectory() as tmp:
                     source = build_agent_override_view(skill_obj, agent_label, False, base=Path(tmp)) if override else expected
-                    correct = compute_tree_digest(source) == expected_digest
+                    correct = compute_tree_digest(source, allowed=skill_obj["root"]) == expected_digest
                 if (
                     not correct or marker.get("agent") != agent_label or marker.get("skill") != sname
                     or marker.get("repoSourceDigest") != repo_src_digest
@@ -1832,7 +1893,7 @@ def run_verify(
                 )
             if not has_openpyxl:
                 required = name == "amazon-listing-upload"
-                warnings.append(
+                (errors if required else warnings).append(
                     "[runtime] amazon-listing-upload requires openpyxl for template processing"
                     if required else
                     "[runtime] amazon-ads-optimizer Excel (.xlsx) input needs openpyxl (pip install openpyxl); CSV works without it"
@@ -1888,7 +1949,7 @@ def run_verify(
                         "action": sec_hint or f"Initialize {secret_path}",
                     }
                 )
-            elif sec_status in {"template_default", "template_placeholder", "invalid_json"}:
+            elif sec_status in {"template_default", "template_placeholder", "invalid_json", "unreadable"}:
                 warnings.append(f"[config] {name} at {secret_path} is {sec_status}: {sec_hint}")
                 onboarding_actions.append(
                     {
@@ -1907,6 +1968,7 @@ def run_verify(
         "mode": "user" if user_mode else "maintainer",
         "repo": str(REPO_ROOT),
         "platform": platform.system(),
+        "frontmatterValidation": yaml_check,
         "skills": checks,
         "onboardingActions": onboarding_actions,
         "errors": errors,
@@ -1974,7 +2036,11 @@ def print_status(all_skills: list[dict[str, Any]], as_json: bool) -> None:
             },
         }
         for client in ("codex", "antigravity"):
-            enabled, maintainer = rule_preference(client)
+            try:
+                enabled, maintainer = rule_preference(client)
+            except (OSError, ValueError) as exc:
+                payload.setdefault("warnings", []).append(f"{client} preferences: {type(exc).__name__}")
+                enabled, maintainer = None, None
             payload[client]["rulePreferences"] = {
                 "rules": enabled, "maintainer": maintainer,
                 "recorded": (CLIENTS[client][1] / ".agent-skills-install.json").is_file(),
@@ -2179,7 +2245,13 @@ def main() -> int:
         return open_browser_mcp_guide()
     if args.probe_browser_mcp and (not args.verify or args.dry_run or args.status):
         parser.error("--probe-browser-mcp requires --verify without --dry-run or --status")
-    all_skills = discover_skills()
+    try:
+        all_skills = discover_skills()
+    except (OSError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [str(exc)]}))
+            return 1
+        parser.error(str(exc))
 
     if args.update is not None or args.refresh_installed:
         if any((args.only is not None, args.maintainer, args.user, args.uninstall, args.rules_only,
@@ -2187,7 +2259,7 @@ def main() -> int:
             parser.error("Refresh accepts only --agent, --dry-run, --no-rules and --json")
         return refresh_installed(args, all_skills, parser)
 
-    if args.only is not None and not args.only.strip(" ,"):
+    if args.only is not None and not any(part.strip() for part in args.only.split(",")):
         parser.error("--only requires a non-empty list")
     if args.only and args.uninstall:
         parser.error("--uninstall removes all managed mounts for the chosen agent. Do not combine with --only.")
@@ -2237,6 +2309,7 @@ def main() -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             print(f"Verify mode: {result['mode']} ({len(result['skills'])} skill(s))")
+            print("Frontmatter validation:", result["frontmatterValidation"])
             for item in result["skills"]:
                 mounts = ", ".join(f"{k}={v}" for k, v in item["mounts"].items())
                 print(f"  - {item['skill']}: {mounts}")

@@ -61,6 +61,20 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.observe()["status"], "query_error")
         self.assertEqual(self.query.call_count, 4)
 
+    def test_post_timeout_observes_next_attempt_without_resubmission(self):
+        self.query.side_effect = [self.failed(1), self.failed(1), dict(self.failed(2), conclusion="success")]
+        def ambiguous(gh, slug, state, path, deadline):
+            state["confirmUntil"] = self.now + 120
+            return "request_unconfirmed"
+        with mock.patch.object(CI, "retry_runner_failure", side_effect=ambiguous) as retry:
+            result = self.observe()
+        self.assertEqual((result["attempt"], result["conclusion"]), (2, "success"))
+        retry.assert_called_once()
+
+    def test_invalid_response_shapes_end_in_query_error(self):
+        self.query.side_effect = [TypeError(), AttributeError(), KeyError(), IndexError()]
+        self.assertEqual(self.observe()["status"], "query_error")
+
     def test_stale_first_attempt_never_emits_false_failure(self):
         self.query.return_value = {"attempt": 1, "status": "completed", "conclusion": "failure"}
         with mock.patch.object(CI, "retry_runner_failure", return_value="requested") as retry:
