@@ -250,3 +250,18 @@ test('HN preserves unfetched items as index_only when stopping early on rate lim
   assert.equal(items[2].status, 'index_only');
   assert.equal(items[2].title, 'Skipped Third');
 });
+
+test('V2EX selects relevant experience before promotions without losing promo searches', async t => {
+  const topics = [
+    { id: 1, title: '示例服务 注册送额度', content: '回帖领福利。'.repeat(90) },
+    { id: 2, title: '其他工具体验', content: '偶尔试过示例服务。' },
+    { id: 3, title: '示例服务使用体验', content: '有时需要重试。' },
+  ];
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.ok(url.includes('/api/search?'));
+    return Response.json({ total: topics.length, hits: topics.map(_source => ({ _source })) });
+  });
+  const search = async query => (await searchV2ex(query, { useCache: false })).topics.map(t => t.id);
+  assert.deepEqual(await search('示例服务'), [3, 2, 1]);
+  assert.equal((await search('示例服务 福利'))[0], 1);
+});

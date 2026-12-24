@@ -3,6 +3,7 @@
 // 依赖：Node.js 22+ 内置 HTML 解析器，无需另装依赖；自动阻断小红书与私有/内网地址。
 
 import fs from 'node:fs';
+import { timed } from './lib/timing.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyUrlForJina, redactUrl } from './url-safety.mjs';
@@ -254,7 +255,7 @@ async function main() {
   const { positional, flags } = parseCliArgs(process.argv.slice(2));
   if (!positional.length || flags.help) {
     printUsage();
-    process.exit(0);
+    return;
   }
 
   const cacheOptions = {
@@ -420,9 +421,8 @@ async function main() {
     process.stderr.write(
       `fetch-clean error: ${err instanceof SyntaxError ? 'Invalid JSON or pattern' : err.message}\n`,
     );
-    process.exit(
-      err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1,
-    );
+    process.exitCode =
+      err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1;
   }
 }
 
@@ -436,5 +436,5 @@ function isDirectRun() {
 }
 
 if (isDirectRun()) {
-  await main().catch(err => { console.error(err.message); process.exitCode = 1; });
+  await timed('fetch-clean.total', main).catch(err => { console.error(err.message); process.exitCode = 1; });
 }

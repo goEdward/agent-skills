@@ -7,18 +7,19 @@ import {
   runBounded, runQueries, sinceTimestamp, validateIndex,
   selectReplies,
 } from '../lib/discussion.mjs';
+import { timed } from '../lib/timing.mjs';
 import { safeFetch } from '../lib/http-client.mjs';
 
 const RATE_LIMIT_RE = /HTTP (401|403|429)/;
 const V2EX_PROMO_RE = /邀请码|接力|词元|redeem my code|10\s*亿|助力|成品号|代解封|卡网/i;
+const GIVEAWAY_RE = /(?:回帖|回复|留言|留\s*(?:用户)?\s*ID|注册).{0,18}(?:赠送|送(?:额度|会员|积分|礼|券|\s*\d)|领取|领(?:福利|额度|会员|积分|券)|抽奖)|(?:免费|限时)试用.{0,12}(?:注册|回帖|领取)/i;
 const V2EX_SUBSTANTIVE_RE = /用来|做什么|干嘛|体验|实测|评测|玩法|对比|踩坑|避坑|推荐|优缺点|怎么用|如何/;
 
 function scoreV2exHit(title, content, tokens) {
   const t = String(title || '').toLowerCase();
   const c = String(content || '').toLowerCase();
-  const text = `${t}\n${c}`;
   let score = 0;
-  if (tokens.length >= 2) {
+  if (tokens.length) {
     let matched = 0;
     for (const tok of tokens) {
       if (t.includes(tok)) {
@@ -34,7 +35,9 @@ function scoreV2exHit(title, content, tokens) {
   const isPromo =
     (V2EX_PROMO_RE.test(title) || (V2EX_PROMO_RE.test(content) && content.length < 240)) &&
     !V2EX_SUBSTANTIVE_RE.test(title);
-  if (isPromo) score -= 40;
+  // Retain every candidate. Prefer first-hand reports over sign-up campaigns.
+  const giveaway = GIVEAWAY_RE.test(title) || GIVEAWAY_RE.test(content.slice(0, 500));
+  if ((isPromo || giveaway) && !tokens.some(tok => /赠送|邀请码|抽奖|注册|福利|试用|优惠/.test(tok))) score -= 40;
   else if (content.length >= 120) score += 6;
   return score;
 }
@@ -97,7 +100,7 @@ export async function searchV2ex(query, options = {}) {
   const queries = normalizeQueries(query);
   if (!queries.length) throw new Error('Missing query for v2ex');
   const searchOpts = { ...options, limit, since, minReplies, repliesPerTopic, sort, sov2exBase };
-  const { batches, queryErrors, stopped } = await runQueries(
+  const { batches, queryErrors, stopped } = await timed('v2ex.search', runQueries,
     queries,
     Math.min(3, concurrency),
     async (q) => querySov2ex(q, searchOpts),
@@ -111,7 +114,7 @@ export async function searchV2ex(query, options = {}) {
 
   if (!stopped && repliesPerTopic > 0 && topics.length) {
     const readDetail = discussionCache(options);
-    await runBounded(
+    await timed('v2ex.read', runBounded,
       topics,
       Math.min(4, Math.max(1, concurrency)),
       async (topic) => {
