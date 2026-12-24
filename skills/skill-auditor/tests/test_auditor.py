@@ -131,6 +131,40 @@ def create_synthetic_repo(root: Path) -> Path:
 
 
 class AuditorTests(unittest.TestCase):
+    def test_concurrent_record_preserves_all_ids_and_rejects_future_schema(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def record(i):
+            return run_auditor("ledger", "record", "--skill", "demo-skill", "--status", "deferred",
+                               "--kind", "lens", "--target", f"D{i}", "--severity", "P1",
+                               "--note", "check again", repo=self.repo, ledger=self.ledger)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for result in pool.map(record, range(1, 7)):
+                self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(self.ledger.read_bytes())
+        self.assertEqual(len({task["id"] for task in data["skills"]["demo-skill"]["deferred"]}), 6)
+        data["schemaVersion"] = 999
+        self.ledger.write_text(json.dumps(data), encoding="utf-8")
+        before = self.ledger.read_bytes()
+        self.assertNotEqual(record(7).returncode, 0)
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_override_script_and_unicode_line_semantics(self):
+        rel = "skills/demo-skill/agents/codex/scripts/extra.py"
+        script = self.repo / rel
+        script.parent.mkdir(parents=True)
+        script.write_text("value = 'x\u2028a'\n", encoding="utf-8")
+        def run(*args):
+            return run_auditor(*args, repo=self.repo, ledger=self.ledger)
+        self.assertIn("extra.py", run("map", "demo-skill", "--json").stdout)
+        cmd = ("ledger", "record", "--skill", "demo-skill", "--status", "clean", "--kind", "script-block",
+               "--target", "agents/codex/scripts/extra.py:B1", "--files", rel, "--lines", "1-1")
+        result = run(*cmd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script.write_text("value = 'x\u2028b'\n", encoding="utf-8")
+        self.assertTrue(json.loads(run("map", "demo-skill", "--json").stdout)["ledger"]["stale"])
+        script.write_bytes(b"# coding: latin-1\nvalue = '\xff'\n")
+        self.assertNotEqual(run(*cmd).returncode, 0)
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = create_synthetic_repo(Path(self._tmp.name) / "repo")

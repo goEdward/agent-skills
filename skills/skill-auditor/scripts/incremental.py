@@ -10,6 +10,14 @@ from collections import Counter
 from pathlib import Path
 
 
+def read_lines(path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeError as exc:
+        raise SystemExit("ERROR: Convert non-UTF-8 input before reviewing.") from exc
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
@@ -20,8 +28,8 @@ def git(repo, *args):
                                 env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=5, check=True)
-        return result.stdout.decode("utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
+        return result.stdout.decode("utf-8").replace("\r\n", "\n")
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return ""
 
 
@@ -68,7 +76,7 @@ def legacy(repo, path, entry, js_decl):
               "skills/skill-auditor/ledger.json").strip()
     if not re.fullmatch("[0-9a-f]{40,64}", rev):
         return [], None
-    old = git(repo, "show", rev + ":" + path).splitlines()
+    old = git(repo, "show", rev + ":" + path).removesuffix("\n").split("\n")
     lo, hi = map(int, entry["lines"].split("-"))
     content = digest("\n".join(old[lo-1:hi]))
     if hi > len(old) or digest(f"{path}:{content}\n") != expected:
@@ -96,7 +104,7 @@ def locate(lines, path, entry):
 
 def compare(repo, file, entries, js_decl, estimate):
     path = file.relative_to(repo).as_posix()
-    lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = read_lines(file)
     parts = list(segments(lines, file.suffix, js_decl))
     current = Counter(p["name"] for p in parts)
     prior = {}
@@ -105,7 +113,9 @@ def compare(repo, file, entries, js_decl, estimate):
     unresolved = False
     for e in entries:
         lo, hi = map(int, e["lines"].split("-"))
-        exact = lo if e["fresh"] else locate(lines, path, e)
+        part_hash = digest("\n".join(lines[lo-1:hi]))
+        current_match = digest(f"{path}:{part_hash}\n") == e["hash"] and hi <= len(lines)
+        exact = lo if current_match else locate(lines, path, e)
         data = e.get("symbols")
         base = e.get("baseRevision")
         if data is None and not exact:
@@ -115,10 +125,18 @@ def compare(repo, file, entries, js_decl, estimate):
         if base:
             bases.add(base)
         if exact:
-            ranges.append((exact, exact+hi-lo, "fresh" if e["fresh"] else "moved"))
+            ranges.append((exact, exact+hi-lo, "fresh" if current_match else "moved"))
         for p in data or []:
             if lo <= p["start"] <= p["end"] <= hi:
                 prior.setdefault(p["name"], []).append(p)
+    merged = []
+    for start, end, status in sorted(ranges):
+        if merged and start <= merged[-1][1]+1:
+            a, b, existing = merged.pop()
+            merged.append((a, max(b, end), "moved" if "moved" in (existing, status) else "fresh"))
+        else:
+            merged.append((start, end, status))
+    ranges = merged
     for p in parts:
         name = p["name"]
         state = next((s for a,b,s in ranges if a <= p["start"] and p["end"] <= b), None)

@@ -6,7 +6,7 @@ import difflib
 import json
 import re
 
-from incremental import git, segments
+from incremental import git, segments, read_lines
 
 BUDGETS = {"quick": (1, 2500), "standard": (2, 6000), "deep": (3, 12000)}
 
@@ -92,6 +92,20 @@ def plan(api, repo, folder, ledger, args, limit):
                               "--expect-hash", pair["hash"]])
         done = {e["target"] for e in status["fresh"] if e["kind"] == "rule-file" and not e["lines"]}
         for doc in rules["docs"]:
+            intervals = sorted(tuple(map(int, e["lines"].split("-"))) for e in status["fresh"]
+                               if e["kind"] == "rule-file" and e["target"] == doc["path"] and e["lines"])
+            if intervals:
+                contents = read(repo / doc["repoPath"])
+                remaining = [i for i, line in enumerate(contents, 1)
+                             if line.strip() and not any(a <= i <= b for a,b in intervals)]
+                if not remaining:
+                    done.add(doc["path"])
+                elif doc["path"] not in done and doc["repoPath"] not in paired:
+                    lo = remaining[0]
+                    hi = min((a-1 for a,b in intervals if a > lo), default=len(contents))
+                    offer(6, doc["path"], api.estimate_tokens("\n".join(contents[lo-1:hi])),
+                          "unreviewed lines", files=[doc["path"]], lines=f"{lo}-{hi}")
+                    continue
             if doc["repoPath"] not in paired and doc["path"] not in done and not doc.get("dynamicLoaded"):
                 offer(6, doc["path"], doc["estTokens"], "standalone rule", files=[doc["path"]])
         for item in rules["brokenReferences"]:
@@ -121,7 +135,7 @@ def safe_files(api, folder):
 
 
 def read(path):
-    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return read_lines(path)
 
 
 def select(api, folder, args):
@@ -201,7 +215,7 @@ def history(api, repo, path, ledger, args, name, current):
         if len(candidates) != 1:
             continue
         p = candidates[0]
-        old = git(repo, "show", rev + ":" + rel).splitlines()[p["start"]-1:p["end"]]
+        old = api.source_lines(git(repo, "show", rev + ":" + rel))[p["start"]-1:p["end"]]
         if api.sha256_short("\n".join(old).encode()) == p["hash"]:
             return rev, list(difflib.unified_diff(old, current, fromfile=rev[:8], tofile="current", n=1, lineterm=""))
     return None, []
@@ -253,6 +267,8 @@ def excerpt(api, repo, folder, ledger, args, limit):
         if track:
             record.extend(["--lines", track])
         checksum = api.compute_target_hash(repo, [file], track)
+        if read(path) != lines:
+            raise SystemExit("Source changed during extraction")
         if read(path) != lines:
             raise SystemExit("ERROR: Source changed while extracting. Retry.")
         record.extend(["--expect-hash", checksum])

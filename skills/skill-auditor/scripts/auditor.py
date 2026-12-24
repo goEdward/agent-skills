@@ -8,6 +8,9 @@ Pure Python 3 standard library implementation for macOS, Windows, and Linux.
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
+from contextlib import contextmanager
 import ast
 import hashlib
 import io
@@ -226,7 +229,7 @@ def detect_trigger_overlaps(skill_maps: list[dict[str, Any]]) -> list[dict[str, 
 
 def analyze_rule_specificity(text: str) -> dict[str, Any]:
     """Compute bilingual directive specificity (strong vs weak wording) and fenced-code ratio."""
-    lines = text.splitlines()
+    lines = source_lines(text)
     start_idx = 0
     if lines and lines[0].strip() == "---":
         for idx in range(1, len(lines)):
@@ -288,13 +291,24 @@ def normalize_line_range(line_range: str | None) -> str | None:
 def hash_file_or_range(file_path: Path, line_range: str | None = None) -> str | None:
     if not file_path.is_file():
         return None
-    text = file_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        text = file_path.read_text(encoding="utf-8")
+    except UnicodeError as exc:
+        raise SystemExit("ERROR: Non-UTF-8 audit input. Convert it before reviewing.") from exc
+    return hash_source(text, line_range)
+
+
+def source_lines(text):
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def hash_source(text, line_range):
     if line_range:
         m = re.fullmatch(r"[Ll]?(\d+)\s*-\s*[Ll]?(\d+)", line_range.strip())
         if not m:
             return None
         start, end = int(m.group(1)), int(m.group(2))
-        lines = text.splitlines()
+        lines = source_lines(text)
         if not 1 <= start <= end <= len(lines):
             return None
         snippet = "\n".join(lines[start - 1:end])
@@ -362,6 +376,8 @@ def parse_frontmatter(md_text: str) -> dict[str, str]:
             buf.append(line)
             continue
         flush()
+        if line.startswith((" ", "\t")):
+            continue
         if not line.strip() or line.strip().startswith("#") or ":" not in line:
             continue
         k, v = line.split(":", 1)
@@ -384,7 +400,11 @@ def is_test_script(path: Path) -> bool:
 
 
 def production_scripts(skill: Path):
-    root = skill / "scripts"
+    for root in [skill / "scripts", *sorted(skill.glob("agents/*/scripts"))]:
+        yield from scripts_in(skill, root)
+
+
+def scripts_in(skill, root):
     ignored = {"tests", "test", "fixtures", "vendor", "node_modules", "dist", "build", "generated", "__pycache__"}
     for p in sorted(root.rglob("*")):
         if any(x in ignored or x.startswith(".") for x in p.relative_to(root).parts):
@@ -418,7 +438,36 @@ def load_ledger(ledger_path: Path) -> dict[str, Any]:
         return {"schemaVersion": 1, "skills": {}}
     try:
         data = json.loads(ledger_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("skills"), dict):
+        if (isinstance(data, dict) and isinstance(data.get("skills"), dict)
+                and type(data.get("schemaVersion", 1)) is int and data.get("schemaVersion", 1) in (1, 2)):
+            for bucket in data["skills"].values():
+                if (not isinstance(bucket, dict) or not isinstance(bucket.get("entries", {}), dict)
+                        or not isinstance(bucket.get("deferred", []), list)):
+                    raise ValueError("Invalid ledger bucket")
+                for item in bucket.get("entries", {}).values():
+                    if (not isinstance(item, dict) or not isinstance(item.get("files"), list)
+                            or not all(isinstance(f, str) for f in item["files"])
+                            or not all(isinstance(item.get(k), str) for k in ("kind", "target", "hash"))
+                            or (item.get("lines") is not None and (not isinstance(item["lines"], str)
+                                or not re.fullmatch(r"[1-9]\d*-[1-9]\d*", item["lines"])))
+                            or any(not isinstance(item.get(k, ""), str)
+                                   for k in ("auditedAt", "baseRevision", "anchor"))
+                            or not isinstance(item.get("symbols", []), list)
+                            or any(not isinstance(sym, dict) or not isinstance(sym.get("name"), str)
+                                   or not isinstance(sym.get("hash"), str)
+                                   or not all(type(sym.get(k)) is int for k in ("start", "end"))
+                                   for sym in item.get("symbols", []))):
+                        raise ValueError("Invalid ledger entry")
+                seen = set()
+                for task in bucket.get("deferred", []):
+                    if (not isinstance(task, dict)
+                            or not all(isinstance(task.get(k), str) and task[k].strip()
+                                       for k in ("id", "severity", "summary", "target"))
+                            or not isinstance(task.get("files"), list)
+                            or any(not isinstance(f, str) for f in task["files"])
+                            or task["id"] in seen):
+                        raise ValueError("Invalid deferred item or duplicate ID")
+                    seen.add(task["id"])
             return data
     except (OSError, ValueError) as exc:
         raise SystemExit(f"ERROR: Cannot load ledger: {exc}") from exc
@@ -427,9 +476,31 @@ def load_ledger(ledger_path: Path) -> dict[str, Any]:
 
 def save_ledger(ledger_path: Path, data: dict[str, Any]) -> None:
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ledger_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(ledger_path)
+    fd, name = tempfile.mkstemp(dir=ledger_path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
+            stream.write("\n")
+        os.replace(name, ledger_path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@contextmanager
+def ledger_lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise SystemExit("Refusing to write through a ledger link")
+    lock = path.with_name(path.name + ".local.lock")
+    with lock.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def evaluate_ledger_entries(repo: Path, ledger: dict[str, Any], skill_name: str) -> dict[str, Any]:
@@ -510,7 +581,7 @@ def extract_doc_references(skill_dir: Path, doc_path: Path) -> tuple[list[str], 
         candidates.append((raw, False))
 
     for raw, is_md_link in candidates:
-        if any(marker in raw for marker in EXAMPLE_PATH_MARKERS):
+        if any(marker in raw for marker in ("<", ">", "*", "...")) or (not is_md_link and Path(raw).stem in {"foo", "bar", "example", "demo"}):
             continue
         if raw.endswith("/"):
             target_dir = (doc_dir / raw).resolve() if is_md_link else (skill_dir / raw).resolve()
@@ -578,7 +649,7 @@ def js_markers(text):
 
 def analyze_python_script(script_path: Path, test_corpus: str, chunk_lines: int = 500) -> dict[str, Any]:
     text = script_path.read_text(encoding="utf-8-sig", errors="replace")
-    lines = text.splitlines()
+    lines = source_lines(text)
     total_lines = len(lines)
     hotspots: list[dict[str, Any]] = []
     symbols: list[dict[str, Any]] = []
@@ -673,7 +744,7 @@ def analyze_python_script(script_path: Path, test_corpus: str, chunk_lines: int 
 
 def analyze_js_script(script_path: Path, test_corpus: str, chunk_lines: int = 500) -> dict[str, Any]:
     text = script_path.read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
+    lines = source_lines(text)
     total_lines = len(lines)
     hotspots: list[dict[str, Any]] = []
     starts: list[tuple[str, str, int]] = []
@@ -842,10 +913,12 @@ def build_rules_map(repo: Path, skill_dir: Path, ledger: dict[str, Any], *, ledg
     suspected_flag_drift: list[dict[str, str]] = []
 
     for doc in doc_files:
+        if not doc.resolve().is_relative_to(skill_dir.resolve()):
+            continue
         rel = doc.relative_to(skill_dir).as_posix()
         repo_rel = doc.relative_to(repo).as_posix()
         text = doc.read_text(encoding="utf-8", errors="replace")
-        lines = text.splitlines()
+        lines = source_lines(text)
         headings = []
         in_fence = False
         for idx, ln in enumerate(lines, start=1):
@@ -1015,13 +1088,13 @@ def build_skill_map(repo: Path, skill_name: str, ledger: dict[str, Any], *, summ
 
     test_corpus = "" if summary else collect_test_corpus(skill_dir)
     main_md = skill_dir / "SKILL.md"
-    main_text = main_md.read_text(encoding="utf-8", errors="replace") if main_md.is_file() else ""
+    main_text = main_md.read_text(encoding="utf-8", errors="replace") if main_md.is_file() and main_md.resolve().is_relative_to(skill_dir.resolve()) else ""
     fm = parse_frontmatter(main_text)
 
     scripts_info: list[dict[str, Any]] = []
     for p in production_scripts(skill_dir):
         if summary:
-            scripts_info.append({"lines": len(p.read_text(encoding="utf-8", errors="replace").splitlines())})
+            scripts_info.append({"lines": len(source_lines(p.read_text(encoding="utf-8", errors="replace")))})
             continue
         analysis = (
             analyze_python_script(p, test_corpus)
@@ -1347,6 +1420,11 @@ def cmd_ledger_show(repo: Path, ledger: dict[str, Any], skill_name: str | None, 
 
 
 def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -> int:
+    with ledger_lock(ledger_path):
+        return record_locked(repo, ledger_path, args)
+
+
+def record_locked(repo, ledger_path, args):
     validate_public_note(args.note or "")
     validate_public_note(args.target or "")
     validate_public_note(args.files or "")
@@ -1380,14 +1458,24 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
     ledger = load_ledger(ledger_path)
     skill_bucket = ledger.setdefault("skills", {}).setdefault(args.skill, {"entries": {}, "deferred": []})
 
-    digest = compute_target_hash(repo, files, norm_lines) if files else ""
+    if len(files) == 1 and args.status != "deferred":
+        source = (repo / files[0]).read_text(encoding="utf-8")
+        token = hash_source(source, norm_lines)
+        if token is None:
+            raise SystemExit("Invalid source range")
+        digest = sha256_short(f"{files[0]}:{token}\n".encode())
+    else:
+        digest = compute_target_hash(repo, files, norm_lines) if files else ""
     if args.expect_hash and args.expect_hash != digest:
         raise SystemExit("ERROR: Source changed since review. Extract and review the current slice.")
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     if args.status == "deferred":
         deferred_list = skill_bucket.setdefault("deferred", [])
-        item_id = args.deferred_id or f"D-{len(deferred_list) + 1}"
+        used = {e["id"] for e in deferred_list}
+        item_id = args.deferred_id or next(f"D-{i}" for i in range(1, len(used)+2) if f"D-{i}" not in used)
+        if item_id in used:
+            raise SystemExit("Duplicate deferred ID")
         deferred_list.append(
             {
                 "id": item_id,
@@ -1405,6 +1493,8 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
         return 0
 
     entry_key = f"{args.kind}:{target}"
+    if args.kind == "rule-file" and norm_lines:
+        entry_key += ":L" + norm_lines
     skill_bucket.setdefault("entries", {})[entry_key] = {
         "kind": args.kind,
         "target": target,
@@ -1418,7 +1508,7 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
     if args.kind == "script-block":
         from incremental import digest as fingerprint, git, snapshot
         path = repo / files[0]
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = source_lines(source)
         lo, hi = map(int, norm_lines.split("-"))
         symbols = snapshot(lines, path.suffix, JS_DECL_RE, lo, hi)
         for symbol in symbols:
@@ -1426,15 +1516,22 @@ def cmd_ledger_record(repo: Path, ledger_path: Path, args: argparse.Namespace) -
         entry = skill_bucket["entries"][entry_key]
         entry.update(symbols=symbols, anchor=fingerprint(lines[lo-1]))
         revision = git(repo, "rev-parse", "--verify", "HEAD").strip()
-        if re.fullmatch("[0-9a-f]{40,64}", revision) and git(repo, "show", revision + ":" + files[0]).splitlines() == lines:
+        if re.fullmatch("[0-9a-f]{40,64}", revision) and source_lines(git(repo, "show", revision + ":" + files[0])) == lines:
             entry["baseRevision"] = revision
         ledger["schemaVersion"] = max(2, ledger.get("schemaVersion", 1))
+    if digest != compute_target_hash(repo, files, norm_lines):
+        raise SystemExit("Source changed during ledger update")
     save_ledger(ledger_path, ledger)
     print(f"Recorded [{entry_key}] for {args.skill} (status={args.status}, hash={digest or 'none'}).")
     return 0
 
 
 def cmd_ledger_resolve(ledger_path: Path, skill_name: str, item_id: str) -> int:
+    with ledger_lock(ledger_path):
+        return resolve_locked(ledger_path, skill_name, item_id)
+
+
+def resolve_locked(ledger_path, skill_name, item_id):
     ledger = load_ledger(ledger_path)
     deferred = ledger.get("skills", {}).get(skill_name, {}).get("deferred", [])
     found = False
