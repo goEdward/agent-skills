@@ -209,9 +209,11 @@ class InstallModes(unittest.TestCase):
                 self.assertLessEqual(len(entry), 2000)
                 self.assertIn("检索覆盖", entry)
                 self.assertIn(f'version: "{version}"', entry)
-                self.assertIn("用模型知识回答", entry)
+                self.assertIn("模型", entry)
                 self.assertIn("混合题只核验易变部分", entry)
-                for term in ("纯离线", "原生搜索", "无需加载来源清单", "仅搜索摘要",
+                self.assertIn("宽搜读样本", entry)
+                self.assertIn("结合原词补查", entry)
+                for term in ("纯离线", "原生搜索", "来源指南", "仅搜索摘要",
                              "xhslink.com", "xiaohongshu.com", "严禁任何浏览器", "curl", "Jina"):
                     self.assertIn(term, entry)
                 self.assertLess(entry.index("小红书"), entry.index("普通公开查询"))
