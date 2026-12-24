@@ -119,7 +119,7 @@ function parseCliArgs(argv) {
     'json',
     'help',
   ]);
-  const valued = new Set('q cache-dir mode keyword reply-id preview-chars max-bytes retries timeout limit since min-replies replies sort concurrency comments max-chars section offset match context base'.split(' '));
+  const valued = new Set('q cache-dir mode keyword reply-id preview-chars max-bytes retries timeout limit since until min-replies replies sort concurrency comments max-chars section offset match context base'.split(' '));
   const setFlag = (key, val) => {
     if (!booleanFlags.has(key) && !valued.has(key)) throw Error('Unknown --' + key);
     if (booleanFlags.has(key) ? val !== true : typeof val !== 'string' || !val.trim()) throw Error('Invalid --' + key);
@@ -158,20 +158,32 @@ function marker(r) {
   return r.truncated ? ' [truncated, original chars=' + r.originalChars + ']' : '';
 }
 function coverage(r) {
-  return [r.status, 'retrieved=' + (r.retrieved ?? 0), 'returned=' + (r.returned ?? 0), r.error]
+  const dates = r.inWindow == null ? '' : 'inWindow=' + r.inWindow + ' unknownDates=' + r.unknownDates + ' outsideWindow=' + r.outsideWindow;
+  return [r.status, dates, 'retrieved=' + (r.retrieved ?? 0), 'returned=' + (r.returned ?? 0), r.error]
     .filter(Boolean)
     .join(' | ');
 }
-export function formatV2exTopicText(t) {
+// Keep structural offsets so user-supplied line breaks cannot inflate coverage.
+function appendReply(lines, line, row, spans) {
+  if (Array.isArray(spans)) {
+    const start = (spans.at(-1)?.end ?? lines.join('\n').length) + 1;
+    const body = row.content ?? row.text ?? '';
+    const bodyStart = start + line.length - marker(row).length - body.length;
+    spans.push({ bodyStart: bodyStart + body.length - body.trimStart().length,
+      bodyEnd: bodyStart + body.length, end: start + line.length, truncated: row.truncated });
+  }
+  lines.push(line);
+}
+export function formatV2exTopicText(t, spans) {
   const lines = [`=== [${t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`, `URL: ${t.url}`];
   if (t.content) lines.push(`OP(${t.member}): ${t.content}${marker(t)}`);
   for (const r of t.replyList || []) {
-    lines.push(`  #${r.floor} ${r.member} id=${r.id ?? '-'}: ${r.content}${marker(r)}`);
+    appendReply(lines, `  #${r.floor} ${r.member} id=${r.id ?? '-'} ${r.createdAt || 'undated'}: ${r.content}${marker(r)}`, r, spans);
   }
   lines.push(coverage(t));
   return lines.join('\n');
 }
-export function formatHnItemText(it) {
+export function formatHnItemText(it, spans) {
   const lines = [
     `=== [${it.created}] (${it.points}pt / ${it.numComments ?? '?'}c) ${it.title} ===`,
     `URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}`,
@@ -179,7 +191,7 @@ export function formatHnItemText(it) {
   if (it.content) lines.push('OP: ' + it.content + marker(it));
   lines.push(coverage(it));
   for (const c of it.comments || []) {
-    lines.push(`  - [${c.author}] id=${c.id ?? '-'} depth=${c.depth}: ${c.text}${marker(c)}`);
+    appendReply(lines, `  - [${c.author}] id=${c.id ?? '-'} depth=${c.depth} ${c.createdAt || 'undated'}: ${c.text}${marker(c)}`, c, spans);
   }
   return lines.join('\n');
 }
@@ -188,16 +200,20 @@ export function clipText(text, budget) {
   return text.slice(0, cut).replace(/[\uD800-\uDBFF]$/, '');
 }
 
-export function formatBudgetedBlocks(items, formatItem, summarizeOmitted, maxChars) {
+export function formatBudgetedBlocks(items, formatItem, summarizeOmitted, maxChars, onVisible) {
   const blocks = items.map(formatItem);
   const full = blocks.join('\n\n');
-  if (!maxChars || maxChars <= 0 || full.length <= maxChars) return full;
+  if (!maxChars || maxChars <= 0 || full.length <= maxChars) {
+    if (onVisible) blocks.forEach((block, i) => onVisible(i, block.length));
+    return full;
+  }
   let output = '';
   for (let i = 0; i < blocks.length; i++) {
     const block = (i ? '\n\n' : '') + blocks[i];
     const remaining = blocks.length - i - 1;
     const note = remaining ? '\n\n[omitted ' + remaining + ' item(s)]' : '';
     if (output.length + block.length + note.length <= maxChars) {
+      onVisible?.(i, blocks[i].length);
       output += block;
       continue;
     }
@@ -206,7 +222,9 @@ export function formatBudgetedBlocks(items, formatItem, summarizeOmitted, maxCha
       const marker = '\n... [truncated by --max-chars]';
       const room = maxChars - note.length - marker.length;
       if (room < 1) return clipText('[omitted ' + items.length + ' item(s)]', maxChars);
-      output = clipText(block, room) + marker;
+      const shown = clipText(block, room);
+      onVisible?.(i, shown.length);
+      output = shown + marker;
       omitted++;
     }
     if (omitted < items.length) {
@@ -237,9 +255,9 @@ function printUsage() {
     [
       'Usage:',
       '  node fetch-clean.mjs <url> [--max-chars 8000] [--match REGEX] [--context 1] [--cache-dir DIR] [--no-cache]',
-      '  node fetch-clean.mjs v2ex <query> [--q <query2> ...] [--limit 8] [--since YYYY-MM-DD] [--min-replies 10] [--replies 15] [--concurrency 2] [--max-chars N] [--sort sumup|created]',
+      '  node fetch-clean.mjs v2ex <query> [--q <query2> ...] [--limit 8] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--min-replies 10] [--replies 15] [--concurrency 2] [--max-chars N] [--sort sumup|created]',
       '  node fetch-clean.mjs v2ex-topic <id> [--replies 20]',
-      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--since YYYY-MM-DD] [--sort relevance|date] [--comments 6] [--concurrency 4] [--max-chars N]',
+      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--sort relevance|date] [--comments 6] [--concurrency 4] [--max-chars N]',
       '  node fetch-clean.mjs hn-item <id> [--comments 6]',
       '  node fetch-clean.mjs file <local.html> [--base URL] (offline)',
       '  Page: --outline | [--section N] [--tables] [--match REGEX] [--context 1] [--whole] [--offset N]',
@@ -265,6 +283,8 @@ async function main() {
     mode: flags.mode,
     full: Boolean(flags.full),
     keyword: flags.keyword,
+    since: flags.since,
+    until: flags.until,
     replyId: flags['reply-id'],
     previewChars: flags['preview-chars'] ? Number(flags['preview-chars']) : undefined,
     maxBytes: Number(flags['max-bytes'] || 8388608),
@@ -295,7 +315,6 @@ async function main() {
       if (!queries.length) throw new Error('Missing query for v2ex');
       const result = await searchV2ex(queries.length === 1 ? queries[0] : queries, {
         limit: flags.limit ? Number(flags.limit) : 8,
-        since: typeof flags.since === 'string' ? flags.since : '',
         minReplies: flags['min-replies'] ? Number(flags['min-replies']) : 0,
         repliesPerTopic: flags.replies ? Number(flags.replies) : 0,
         sort: typeof flags.sort === 'string' ? flags.sort : 'sumup',
@@ -345,7 +364,6 @@ async function main() {
       if (!queries.length) throw new Error('Missing query for hn');
       const opts = {
         limit: flags.limit ? Number(flags.limit) : 5,
-        since: typeof flags.since === 'string' ? flags.since : '',
         sort: typeof flags.sort === 'string' ? flags.sort : 'relevance',
         comments: flags.comments ? Number(flags.comments) : 6,
         ...(flags.concurrency ? { concurrency: Number(flags.concurrency) } : {}),
@@ -422,7 +440,7 @@ async function main() {
       `fetch-clean error: ${err instanceof SyntaxError ? 'Invalid JSON or pattern' : err.message}\n`,
     );
     process.exitCode =
-      err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1;
+      err.code === 'SITE_POLICY' || err.code === 'XHS_BLOCKED' || err.code === 'X_BLOCKED' || err.code === 'PRIVATE_HOST_BLOCKED' ? 2 : 1;
   }
 }
 

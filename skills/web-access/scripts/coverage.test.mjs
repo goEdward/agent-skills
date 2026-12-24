@@ -96,7 +96,7 @@ test('restricted and partial bodies, redirect destinations, vary, sensitive head
   status = 200;
   headers = { vary: '*' };
   assert.equal((await safeFetch(url)).cacheable, false);
-  assert.equal((await safeResolveUrl('https://t.co/test')).issue, 'unresolved_broker');
+  assert.equal((await safeResolveUrl('https://tinyurl.com/test')).issue, 'unresolved_broker');
   headers = { 'Content-Range': 'bytes 0-3/8' };
   assert.equal((await fetchCleanPage(url, {useCache: false})).issue, 'partial_response');
 });
@@ -123,4 +123,46 @@ test('older responses cannot overwrite a private refresh; disabled cache never t
   const res = await fetchCleanPage(url, { cacheDir: disabled, useCache: false });
   assert.doesNotMatch(res.text, /OLD|FAKE/);
   assert.equal(fs.existsSync(disabled), false);
+});
+
+test('social URL boundaries, nested readers and redirects stop before network dispatch', async t => {
+  const { blockedNavigation } = await import('./url-safety.mjs');
+  const { validateFetchUrl } = await import('./lib/site-policy.mjs');
+  const mock = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://mobile.twitter.com/post'));
+  for (const host of ['x.com', 'api.x.com.', 'TWITTER.com', 'mobile.twitter.com', 't.co']) {
+    const target = 'https://' + host + '/1';
+    assert.ok(blockedNavigation('view-source:' + target));
+    for (const value of [target, 'https://r.jina.ai/' + encodeURIComponent(target)]) {
+      assert.throws(() => validateFetchUrl(value), { code: 'X_BLOCKED' });
+      assert.equal(classifyUrlForJina(value).ok, false);
+    }
+  }
+  assert.equal(blockedNavigation('https://examplex.com/'), false);
+  assert.equal(classifyUrlForJina('https://m.wearesellers.com/').ok, false);
+  assert.equal(mock.mock.callCount(), 0);
+  await assert.rejects(safeFetch(url), { code: 'X_BLOCKED' });
+  assert.equal(mock.mock.callCount(), 1);
+});
+
+test('all packaged seller policies deny direct access and imports default to no transport', async t => {
+  const mock = t.mock.method(globalThis, 'fetch', async () => { throw Error('Unexpected HTTP'); });
+  for (const prefix of ['', 'agents/antigravity/', 'agents/codex/']) {
+    const policy = new URL('../' + prefix + 'references/site-patterns/wearesellers.com.md', import.meta.url);
+    assert.throws(() => checkSellerPolicy(fs.readFileSync(policy, 'utf8')), /Browser only/);
+  }
+  assert.throws(() => checkSellerPolicy('---\ndomain: wearesellers.com\n---\n'), /Browser only/);
+  const { runSurvey } = await import('./seller-survey.mjs');
+  await assert.rejects(runSurvey('survey', { queries: 'example' }, []), /Browser only/);
+  await assert.rejects(probeQueries({ queries: 'example' }), /Browser only/);
+  const result = await runResearchBatch({ wearesellers: ['example'] });
+  assert.match(result.errors.wearesellers, /Browser only/);
+  assert.equal(mock.mock.callCount(), 0);
+});
+
+test('invalid and reversed dates are rejected before any channel starts', async t => {
+  const mock = t.mock.method(globalThis, 'fetch', async () => { throw Error('Unexpected HTTP'); });
+  for (const until of ['2026-02-29', '2026-03-01']) {
+    await assert.rejects(runResearchBatch({ hn: ['x'], urls: [url] }, { since: '2026-03-02', until }), /until/);
+  }
+  assert.equal(mock.mock.callCount(), 0);
 });

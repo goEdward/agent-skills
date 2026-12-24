@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 // 知无不言（wearesellers.com）三层漏斗大样本调研辅助脚本（跨平台、零依赖，需 Node.js 22+）
-// 用法：
-//   node wearesellers-scan.mjs search --queries "精铺,小批量,测款" --pages 5 --out index.json
-//   node wearesellers-scan.mjs enrich --in index.json --years 2025,2026 --max 200 --out scored.json
+// 仅使用 *-js 生成本地浏览器命令，静态命令受站点策略限制。
 
 import { runSurvey } from './seller-survey.mjs';
 import { isDirectRun } from './user-data.mjs';
@@ -386,37 +384,11 @@ export function parseCliArgs(argv) {
 }
 
 function printHelp() {
-  const text = `知无不言（wearesellers.com）三层漏斗扫描工具
-
-用法：
-  node wearesellers-scan.mjs search --queries "词1,词2,词3" [选项]
-  node wearesellers-scan.mjs enrich --in index.json [选项]
-
-  node wearesellers-scan.mjs probe --queries "词1,词2,词3" [--exact] [--limit 6] [--delay 350] [--json]
-  node wearesellers-scan.mjs survey | survey-js | comments-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--exact-any] [--mode quick|normal|deep|large]
+  const text = `知无不言仅限本地浏览器，以下命令只生成同源 Browser MCP 代码，--cdp 输出表达式。
+  node wearesellers-scan.mjs survey-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--exact-any] [--mode quick|normal|deep|large]
   node wearesellers-scan.mjs expand-js [--cdp]
-  probe 仅拉第 1 页标题与状态（区分空结果/限流/登录墙），适合多词快速摸底；--exact 要求标题命中完整词组。
-  survey 直接读取公开索引和主帖。*-js 只生成单行 Browser MCP 命令，--cdp 输出表达式。
-  expand-js 点击当前页所有未展开的非零楼中楼按钮；comments-js --slim [--max-chars 420] [--offset 0] [--limit 15] 返回精简回答与楼中楼（含 opDate、回复时间、服务商 v 与 ≥30 天后续 f 标记）。
-  --must 逗号分隔必含维度、| 分隔同义词（复合查询防跑偏）；--exact-any 要求标题命中至少一个完整查询词组；--start-page N 从第 N 页继续，--skip 已读帖子ID列表，--exclude 标题排除词，均以逗号分隔。
-
-search 选项（L1 索引发现层）：
-  --queries <列表>     必填，逗号分隔的中文关键词
-  --pages <数>         每个关键词最多翻页数（默认 5）
-  --years <列表>       仅保留指定年份（如 2025,2026），不填则全部保留
-  --max-items <数>     最多收录去重帖子数（默认 800）
-  --delay <毫秒>       翻页间隔基准毫秒数（默认 150）
-  --out <路径>         输出 JSON 文件路径（必填或输出到 stdout）
-
-enrich 选项（L2 主帖静态淘金层）：
-  --in <路径>          必填，search 生成的索引 JSON 路径
-  --years <列表>       仅对指定年份的帖子抓取静态正文（如 2025,2026）
-  --max <数>           最多抓取静态主帖数量（默认 150）
-  --concurrency <数>   并发数（默认 5，建议 ≤ 6）
-  --delay <毫秒>       每批间隔基准毫秒数（默认 200）
-  --low-reply-max <数> 低回复遗珠阈值（默认 15，回复 ≤ 该值进入遗珠池）
-  --top <数>           推荐进入 L3 登录态精读的帖子总数（默认 15，约 60% 热议 + 40% 遗珠）
-  --out <路径>         输出打分结果 JSON 路径
+  node wearesellers-scan.mjs comments-js --slim [--max-chars 420] [--offset 0] [--limit 15]
+  --start-page N 续读，--skip 排除已读 ID，--exclude 排除标题词。
 `;
   process.stdout.write(text);
 }
@@ -437,10 +409,11 @@ export function checkSellerPolicy(text) {
     fields.set(pair[1], pair[2]);
   }
   if (fields.get('domain')?.toLowerCase() !== 'wearesellers.com' ||
-      (fields.has('browser_only') && !/^false$/i.test(fields.get('browser_only')))) fail();
+      !/^false$/i.test(fields.get('browser_only') || '')) fail();
 }
 
-export async function probeQueries(opts, fetchImpl = fetch) {
+export async function probeQueries(opts, fetchImpl) {
+  if (!fetchImpl) throw Error('Browser only: use survey-js');
   const queries = [...new Set(String(opts.queries || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean))];
   if (!queries.length || queries.length > 12 || opts.queries === true) {
     throw new Error('probe 需要 --queries 参数（1–12 个逗号分隔关键词）');
@@ -515,7 +488,7 @@ export async function probeQueries(opts, fetchImpl = fetch) {
 }
 
 async function runProbe(opts) {
-  const payload = await probeQueries(opts);
+  const payload = await probeQueries(opts, fetch);
   if (payload.stoppedReason || payload.results.some(r => r.status === 'parse_error')) process.exitCode = 1;
   if (opts.json) {
     process.stdout.write(JSON.stringify(payload) + '\n');
@@ -799,7 +772,7 @@ async function main() {
   }
   if (['survey', 'survey-js', 'comments-js', 'expand-js'].includes(command)) {
     const parsers = [decodeHtmlEntities, stripHtml, extractBalancedDivByMarker, parseSearchResultHtml, parseQuestionStaticHtml];
-    process.stdout.write(await runSurvey(command, opts, parsers) + '\n');
+    process.stdout.write(await runSurvey(command, opts, parsers, command === 'survey' ? fetch : undefined) + '\n');
   } else if (command === 'probe') {
     await runProbe(opts);
   } else if (command === 'search') {

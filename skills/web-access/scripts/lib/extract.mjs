@@ -207,5 +207,11 @@ export function pageIssue(status, doc) {
     )
   )
     return 'possible_access_wall';
+  // A title and a loading placeholder alone do not establish a login failure.
+  if (doc.lines.length <= 3 && sample.length < 300) {
+    const body = doc.lines.map(line => line.replace(/^#+\s*/, '').trim()).filter(Boolean);
+    if (body.every(line => line === doc.title?.trim() || /^(?:loading|正在加载|加载中|请稍等)[.。…\s]*$/i.test(line)))
+      return 'possible_shell';
+  }
   return null;
 }

@@ -62,3 +62,12 @@ test('Chinese Cloudflare challenge pages are detected as possible_access_wall an
   assert.equal(first.issue, 'possible_access_wall');
   assert.equal(second.issue, 'possible_access_wall');
 });
+
+test('a title-only shell is distinct from a login wall or a short factual answer', async () => {
+  const { pageIssue } = await import('./lib/extract.mjs');
+  const check = lines => pageIssue(200, { title: 'Product', lines });
+  assert.equal(check(['# Product', 'Loading...']), 'possible_shell');
+  assert.equal(check(['# Product']), 'possible_shell');
+  assert.equal(check(['请先登录']), 'possible_access_wall');
+  assert.equal(check(['# Product', 'Free']), null);
+});

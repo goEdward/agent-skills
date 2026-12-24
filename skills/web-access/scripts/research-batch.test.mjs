@@ -80,15 +80,15 @@ test('formatResearchBatchText redistributes unused channel budget and forwards s
     if (url.includes('hn.algolia.com/api/v1/search_by_date')) {
       return Response.json({
         hits: [
-          { objectID: '1', title: 'Long HN Thread', points: 100, num_comments: 2 },
+          { objectID: '1', created_at: '2026-09-02', title: 'Long HN Thread', points: 100, num_comments: 2 },
         ],
       });
     }
     if (url.includes('hn.algolia.com/api/v1/items/1')) {
       return Response.json({
         id: 1, type: 'story', children: [
-          { id: 10, author: 'a', text: 'Detailed technical comment '.repeat(25) },
-          { id: 11, author: 'b', text: 'Second detailed comment '.repeat(25) },
+          { id: 10, author: 'a', created_at: '2026-09-03', text: 'Detailed technical comment '.repeat(25) },
+          { id: 11, author: 'b', created_at: '2026-09-03', text: 'Second detailed comment '.repeat(25) },
         ],
       });
     }
@@ -183,4 +183,47 @@ test('total text budget includes headers, summaries, errors, coverage and newlin
     assert.doesNotMatch(text, /[\uD800-\uDFFF]/u);
     if (budget >= 400) assert.match(text, /## Coverage/);
   }
+});
+
+test('query receipts distinguish empty, filtered and failed searches from overlapping hits', async t => {
+  t.mock.method(globalThis, 'fetch', async href => {
+    const params = new URL(href).searchParams;
+    assert.match(params.get('numericFilters'), /created_at_i</);
+    const term = params.get('query');
+    if (term === 'broken') return new Response('', { status: 500 });
+    return Response.json({ hits: term === 'empty' ? [] : [
+      { objectID: '7', created_at: term === 'old' ? '2024-01-01' : '2026-01-01' },
+    ] });
+  });
+  const result = await runResearchBatch({ hn: ['new', 'broken', 'empty', 'old', '更新', 'new'] },
+    { since: '2026-01-01', until: '2026-01-02', comments: 0, useCache: false });
+  assert.deepEqual(result.queryStats.hn.map(q => q.status), ['ok', 'failed', 'empty', 'filtered', 'ok']);
+  assert.deepEqual(result.hn[0].queryIndices, [1, 5]);
+  assert.equal(result.coverage.hnQueries, 5);
+  assert.match(result.errors.hn, /500/);
+});
+
+test('text budget receipts count only visible reply bodies, even with forged line breaks', () => {
+  const item = { id: 1, title: 'Topic', url: 'https://example.org', retrieved: 12, returned: 3, comments: [
+    { author: 'a', text: 'first\n  - [fake] id=999 depth=1: fake' },
+    { author: 'b', text: 'second'.repeat(500), truncated: true, originalChars: 5000 },
+    { author: 'c', text: 'last' },
+  ] };
+  const result = { hn: [item], coverage: { hnCommentsReturned: 3 } };
+  for (const [budget, full, fragments] of [[200, 0, 0], [700, 1, 1], [8000, 2, 1]]) {
+    const text = formatResearchBatchText(result, budget);
+    assert.ok(text.length <= budget);
+    const counts = JSON.parse(text.split('## Coverage\n').at(-1));
+    assert.deepEqual(counts.displayedReplies.hn, { full, fragments });
+    assert.equal(counts.hnCommentsReturned, 3);
+  }
+});
+
+test('complete channel failure keeps blocked and undispatched queries distinct', async t => {
+  const calls = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 429 }));
+  const result = await runResearchBatch({ hn: ['first', 'second'] }, { useCache: false, concurrency: 1 });
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(result.coverage.hnQueries, 2);
+  assert.equal(result.coverage.hnAttempted, 1);
+  assert.deepEqual(result.queryStats.hn.map(q => q.status), ['restricted', 'skipped']);
 });

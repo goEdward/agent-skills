@@ -11,8 +11,8 @@
 | 正文缺失 | 默认选唯一 main 或 article，否则取 body。用 `--whole` 查正文区外的注释，仍过滤导航和隐藏内容。无标题时直接匹配正文 |
 | 离线 HTML | `node scripts/fetch-clean.mjs file scripts/fixtures/reading.html --base https://example.org --tables`，base 只供解析链接，不联网、不写缓存 |
 | 多网页 | `node scripts/collect-pages.mjs https://a.example/ https://b.example/ --concurrency 4 --format jsonl --dedupe`（也支持 `--input urls.json` 或 `--stdin` 传 JSON 数组/逐行 URL，最多 100 个公开 URL）。默认同主机串行，遇拒绝或限流跳过该组余项 |
-| 只解包重定向链 | `node scripts/collect-pages.mjs "https://vertexaisearch.cloud.google.com/grounding-api-redirect/..." --resolve-only`（只读 `Location` 并发还原脱敏真实 URL，不下载正文、不写缓存；`HEAD` 遇 `403/405/501` 自动回退 `GET` 并立刻取消响应体） |
-| 跨源一键并抓 | `node scripts/research-batch.mjs --v2ex "词1" --hn "query" [--wearesellers "词"] --url "https://a.example/" --since YYYY-MM-DD --sort date --replies 10 --preview-chars 400 --mode spread --max-chars 8000`（也支持 `--stdin` JSON），多源真正并发、自动去重并按通道实际内容量弹性分配预算；`--wearesellers` 仅限允许公开直读的客户端（`browser_only` 端自动拒接） |
+| 只解包重定向链 | `node scripts/collect-pages.mjs "https://vertexaisearch.cloud.google.com/grounding-api-redirect/..." --resolve-only`（只读 `Location` 并发还原脱敏真实 URL，不下载正文、不写缓存；`HEAD` 遇 `405/501` 自动回退 `GET` 并立刻取消响应体，403 不回退） |
+| 跨源一键并抓 | `node scripts/research-batch.mjs --v2ex "词1" --hn "query" --url "https://a.example/" --since YYYY-MM-DD --sort date --replies 10 --preview-chars 400 --mode spread --max-chars 8000`（也支持 `--stdin` JSON），多源真正并发、自动去重并按通道实际内容量弹性分配预算；知无不言只按本地浏览器流程独立处理 |
 | 新帖计数滞后/多词去重 | `node scripts/fetch-clean.mjs v2ex "词1" --q "词2" --since YYYY-MM-DD --limit 6 --min-replies 3 --replies 12 --preview-chars 400 --verify-counts --mode spread --concurrency 2 --max-chars 7500 --no-cache`，多关键词并发查、自动降权纯邀请码水帖并按主题 ID 交错去重；超预算时以单行索引保留剩余线索 |
 | V2EX 已知帖 | `node scripts/fetch-clean.mjs v2ex-topic 123 --replies 20 --preview-chars 500 --mode spread --json`，也接受完整主题链接（单帖内主帖与回复并发读取） |
 | HN 讨论 | `node scripts/fetch-clean.mjs hn "q1" --q "q2" --since YYYY-MM-DD --sort relevance|date --limit 5 --comments 8 --preview-chars 400 --mode spread --concurrency 4 --max-chars 7500`，多词去重并按树深度优先展开，保留父级 ID |
@@ -20,12 +20,19 @@
 
 测速时可为本次命令设置 `WEB_ACCESS_TIMING=1`，按[计时说明](../README.md#查询与性能验证)记录阶段耗时与失败回退。默认关闭。
 
+## 时间窗与查询回执
+
+- V2EX/HN 可加 `--since YYYY-MM-DD --until YYYY-MM-DD`，单边可省略，UTC 首尾日均包含。搜索筛主帖索引，再筛回复，已知帖 `v2ex-topic` / `hn-item` 只筛回复，主帖保留作背景。查旧帖近期变化时先找到原帖 ID 再带窗补读。普通 URL 不受日期参数过滤。
+- 窗内抽样在 first/spread/author/keyword 之前执行，未知日期排除并计数。无时区的 V2EX 索引时间只取标示日期；临界样本需看详情。上游候选有限，仍可能漏掉旧帖。回溯不还原编辑历史，不能据此证明当日看到的内容。
+- `research-batch.mjs --json` 的 `queryStats` 按渠道及去重后的查询顺序列出状态；`raw` 是本次收到的索引条数，`kept` 是该查询过滤后、跨词合并和截取前的数量。命中项 `queryIndices` 从 1 起，便于对照双语检索。实际查询按 `*Attempted` 计，`*Queries` 是计划数，`skipped` 不算已查。整渠道不可用时查看 `errors`。
+- 批量文本底栏 `displayedReplies` 在字符裁剪后按来源列出完整可见回复 full、部分可见 fragments，忽略只显示标题或回复标头的项。JSON 返回抽样数据，不推定展示或精读。实际精读由回答者按可见内容及回读记录去重确认，工具外层截断时只报可证下限。
+
 ## 抽样与覆盖
 
 - 默认 first 取前 N 条。last 取接口顺序末段，spread 均匀取样，author 筛楼主，keyword 配 `--keyword "失效"` 匹配全文。all 仍受 N 限制，先看 retrieved 再按预算调高 `--replies` 或 `--comments`。搜索 V2EX 默认不取回复。HN 的顺序不代表时间。样本不能推断全帖比例。
 - 先读 status 和 error。index_only 仅索引，not_requested 未请求，partial 有缺口。retrieved 为获得数量，returned 为选中数量。truncated 和 originalChars 标明预览截断。网站报数、接口实得、输出和实际精读分开统计。对结论关键的截断项补读后再引用。
 - 批量 JSONL 末行是 coverage，按输入顺序编号。sameUrlAs 忽略片段，sameContentAs 比较完整提取文本的 SHA-256，保留来源。similarTo 仅是文本片段相似提示，不自动删除或认定转载。可用 `--no-dedupe` 关闭内容比较。精读量和独立来源仍需人工或模型核实。
-- 普通页 issue、空壳或疑似登录墙不计精读。识别属于启发式判断。通用页面或批量有失败时退出码非零，仍检查输出中的可用记录。论坛部分失败保留主帖并显示原因。
+- 普通页 issue、空壳或疑似登录墙不计精读。仅标题或加载占位标为 possible_shell，不能推断未登录；识别属于启发式判断。通用页面或批量有失败时退出码非零，仍检查输出中的可用记录。论坛部分失败保留主帖并显示原因。
 
 ## 资源与隐私
 
