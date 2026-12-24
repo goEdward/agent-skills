@@ -261,8 +261,12 @@ class InstallModes(unittest.TestCase):
             rows = re.findall(r"^\| ([^|]+) \|", guide, re.MULTILINE)
             for domain in domains:
                 self.assertTrue(any(domain in row for row in rows), (key, domain))
-            for term in ("只算一份证据", "独立核验并找反例", "使用率", "监管", "临床指南"):
+            for term in ("只算一份证据", "独立核验并找反例", "零命中时先删限定词",
+                         "使用率", "监管", "临床指南"):
                 self.assertIn(term, guide)
+            site = (root / "references/site-patterns/linux.do.md").read_text(encoding="utf-8")
+            self.assertIn("每组短而聚焦一个角度", site)
+            self.assertIn("零命中先去限定词", site)
         self.assertEqual(*policies)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the station matcher")
