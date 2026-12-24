@@ -26,7 +26,7 @@ metadata:
 
 - 优先一手证据：规则查官方，体验/对比查实测与社区原帖，降权 SEO/转载，同源只算一次；争议或高风险须独立交叉核验并找反例。
 - **按领域触发**，即使问题简短或限定单站：AI/软件、数码、服装、电商、金融、法律税务、医疗、交通、新闻，及比较、真实体验、实操踩坑与核查，检索前读[来源指南](references/search-source-routing.md)；缩写按意图选源。截图先提主张再核；亚马逊卖家实操/申诉/讨论加读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
-- 普通公开查询/链接优先 Codex 原生搜索直读，长页/受限用 `fetch-clean.mjs`；查多站**同轮并发**搜索与 `research-batch.mjs --since` / `collect-pages.mjs`，见[提取速查](references/reading.md)。时效加 `--no-cache`。纯提取无需加载来源清单。Jina 前读[隐私](references/access-details.md#jina)。
+- 普通公开查询优先 Codex 原生搜索，长页/受限用 `fetch-clean.mjs`；多站并发用 `research-batch.mjs` / `collect-pages.mjs`。时效用 `--no-cache`，纯提取无需加载来源清单。Jina 前读[隐私](references/access-details.md#jina)。查询规划遵循主入口。
 - 登录评论用浏览器，回复数与预览不算精读。
 - 交互/登录读[浏览器操作](references/access-details.md)。指定与个人规则优先，其余默认用 Codex 内置浏览器；未登录或不可用改本地 CDP（读[CDP](references/cdp-api.md)），有 Browser skill 先加载。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
 
