@@ -1,6 +1,6 @@
 ---
 name: loon-app-adblock
-description: 用 Loon 给指定 App 抓包定位开屏广告或漏掉的广告，复测并打包独立去广告插件。适用于“继续抓某个 App”“现有插件去不干净”“把实测规则做成 Loon 插件”。节点、测速、策略组及全局规则维护使用其他流程。
+description: 用 Loon 给指定 App 抓包定位开屏广告或漏网广告，搜索并验证现成规则，复测及打包独立去广告插件。适用于“抓包某个 App”“开屏广告还在”“搜索网上的 Loon 规则”“把实测规则做成插件”。节点、测速、策略组及全局规则维护使用其他流程。
 metadata:
   repository: https://github.com/goEdward/agent-skills
   source_path: skills/loon-app-adblock
