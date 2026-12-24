@@ -51,13 +51,41 @@ export async function runBounded(items, concurrency, workerFn, shouldStop = () =
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return { results, stopped };
 }
-export function sinceTimestamp(since = '') {
+export function sinceTimestamp(since = '', name = 'since') {
   if (since === '') return NaN;
   const date = new Date(since + 'T00:00:00Z');
   if (typeof since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(since) ||
       !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== since)
-    throw Error('Invalid --since (expected YYYY-MM-DD)');
+    throw Error('Invalid --' + name + ' (expected YYYY-MM-DD)');
   return date.getTime() / 1000;
+}
+
+// Inclusive UTC calendar days. Missing timestamps never default to today.
+export function discussionWindow({ since = '', until = '' } = {}) {
+  const start = sinceTimestamp(since);
+  const end = sinceTimestamp(until, 'until') + 86400;
+  if (end <= start) throw Error('Invalid --until: earlier than --since');
+  return { start, end };
+}
+
+export function utcTime(value) {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value <= 0 || value > 253402300799) return null;
+    return new Date(value * 1000).toISOString();
+  }
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d(?:T.*(?:Z|[+-]\d\d:\d\d))?$/.test(value)) return null;
+  const stamp = Date.parse(value);
+  const day = Date.parse(value.slice(0, 10));
+  if (!Number.isFinite(stamp) || !Number.isFinite(day) ||
+      new Date(day).toISOString().slice(0, 10) !== value.slice(0, 10)) return null;
+  return new Date(stamp).toISOString();
+}
+
+export function inWindow(iso, { since, until }) {
+  if (!since && !until) return true;
+  if (!iso) return false;
+  const day = iso.slice(0, 10);
+  return (!since || day >= since) && (!until || day <= until);
 }
 
 export async function runQueries(queries, concurrency, search) {
@@ -67,13 +95,34 @@ export async function runQueries(queries, concurrency, search) {
   }, row => /HTTP (401|403|429)/.test(row.error));
   const batches = [];
   const queryErrors = [];
+  const queryStats = [];
   queries.forEach((query, i) => {
     const row = results[i];
-    if (row && 'value' in row) batches.push(row.value);
-    else queryErrors.push(row || { query, error: 'skipped after access restriction' });
+    if (row && 'value' in row) {
+      const { hits, rawCount, unknownDates = 0 } = row.value;
+      batches.push({ ...row.value, queryIndex: i + 1 });
+      queryStats.push({ queryIndex: i + 1, raw: rawCount, kept: hits.length, unknownDates,
+        status: hits.length ? 'ok' : rawCount ? 'filtered' : 'empty' });
+    } else {
+      const error = row?.error || 'skipped after access restriction';
+      queryErrors.push({ query, error });
+      const status = !row ? 'skipped' : /HTTP (401|403|429)/.test(error) ? 'restricted'
+        : /timeout|timed out|abort/i.test(error) ? 'timeout' : 'failed';
+      queryStats.push({ queryIndex: i + 1, status });
+    }
   });
-  if (!batches.length) throw Error(JSON.stringify(queryErrors));
-  return { batches, queryErrors, stopped };
+  if (!batches.length) throw Object.assign(Error(JSON.stringify(queryErrors)), { queryStats });
+  const matches = new Map();
+  for (const batch of batches) {
+    for (const hit of batch.hits) {
+      const key = String(hit.objectID ?? hit.id);
+      if (!matches.has(key)) matches.set(key, new Set());
+      matches.get(key).add(batch.queryIndex);
+    }
+  }
+  for (const batch of batches) for (const hit of batch.hits)
+    hit.queryIndices = [...matches.get(String(hit.objectID ?? hit.id))];
+  return { batches, queryErrors, stopped, queryStats };
 }
 
 export function validateIndex(data, getId, totalKey) {
@@ -106,7 +155,7 @@ export function discussionCache(options) {
         url,
       );
     const enabled = publicDetail && options.useCache !== false && ttl > 0 && (ready ??= prepareCache(dir));
-    const file = enabled && cachePathFor('discussion:' + url, dir);
+    const file = enabled && cachePathFor('discussion:v2:' + url, dir);
     const cached = file && !options.refresh && readCache(file, ttl);
     if (cached && cached.url === url && validDetail(url, cached.detail)) return cached.detail;
     const token = file && beginRequest(file);
@@ -138,18 +187,20 @@ export function preview(key, raw, size, options) {
 }
 
 export function selectReplies(rows, reported, budget, author, options, key) {
-  let chosen = rows;
+  const filter = options.since || options.until;
+  const eligible = filter ? rows.filter(row => inWindow(row.createdAt, options)) : rows;
+  let chosen = eligible;
   const mode = options.mode || 'first';
-  if (options.replyId) chosen = rows.filter((r) => r.id != null && String(r.id) === String(options.replyId));
-  else if (mode === 'author') chosen = rows.filter((r) => author && (r.member ?? r.author) === author);
+  if (options.replyId) chosen = eligible.filter((r) => r.id != null && String(r.id) === String(options.replyId));
+  else if (mode === 'author') chosen = eligible.filter((r) => author && (r.member ?? r.author) === author);
   else if (mode === 'keyword') {
     if (!options.keyword) throw Error('Expected --keyword');
-    chosen = rows.filter((r) => r[key].toLowerCase().includes(options.keyword.toLowerCase()));
-  } else if (mode === 'last') chosen = budget ? rows.slice(-budget) : [];
-  else if (mode === 'spread' && rows.length > budget && budget > 1) {
+    chosen = eligible.filter((r) => r[key].toLowerCase().includes(options.keyword.toLowerCase()));
+  } else if (mode === 'last') chosen = budget ? eligible.slice(-budget) : [];
+  else if (mode === 'spread' && eligible.length > budget && budget > 1) {
     chosen = Array.from(
       { length: budget },
-      (_, i) => rows[Math.round((i * (rows.length - 1)) / (budget - 1))],
+      (_, i) => eligible[Math.round((i * (eligible.length - 1)) / (budget - 1))],
     );
   } else if (!['first', 'spread', 'all'].includes(mode)) throw Error('Unknown selection mode');
   const replyPreview = options.previewChars || (key === 'content' ? 240 : 260);
@@ -161,8 +212,13 @@ export function selectReplies(rows, reported, budget, author, options, key) {
     selected,
     coverage: {
       status: missing || rows.length < reported ? 'partial' : 'retrieved',
-      ...(missing ? { error: 'Reply ID not found in retrieved rows' } : {}),
+      ...(missing ? { error: filter ? 'Reply ID not found in requested date window' : 'Reply ID not found in retrieved rows' } : {}),
       retrieved: rows.length,
+      ...(filter ? {
+        inWindow: eligible.length,
+        unknownDates: rows.filter(row => !row.createdAt).length,
+        outsideWindow: rows.filter(row => row.createdAt && !inWindow(row.createdAt, options)).length,
+      } : {}),
       returned: selected.length,
       mode: options.replyId ? 'id' : mode,
       truncatedReplies: selected.filter((r) => r.truncated).length,

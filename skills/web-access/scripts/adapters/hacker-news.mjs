@@ -8,7 +8,7 @@ import {
   normalizeQueries,
   preview,
   requestOptions,
-  runBounded, runQueries, sinceTimestamp, validateIndex,
+  runBounded, runQueries, discussionWindow, utcTime, inWindow, validateIndex,
   selectReplies,
 } from '../lib/discussion.mjs';
 
@@ -31,6 +31,7 @@ function project(data, id) {
     if (c.text)
       rows.push({
         id: c.id,
+        createdAt: utcTime(c.created_at) ?? utcTime(c.created_at_i),
         parentId,
         depth,
         author: c.author || '',
@@ -46,7 +47,7 @@ function project(data, id) {
     content: extractDocument(data.text || '', 'text/html', 'https://news.ycombinator.com/').lines.join('\n'),
     externalUrl: external(data.url),
     points: data.points,
-    created: data.created_at?.slice(0, 10),
+    created: (utcTime(data.created_at) ?? utcTime(data.created_at_i))?.slice(0, 10),
   };
 }
 function baseHnItem(id, hit = {}) {
@@ -55,7 +56,7 @@ function baseHnItem(id, hit = {}) {
     title: hit.title || hit.story_title || '(untitled)',
     points: hit.points ?? 0,
     numComments: hit.num_comments ?? null,
-    created: (hit.created_at || '').slice(0, 10),
+    created: (utcTime(hit.created_at) ?? utcTime(hit.created_at_i))?.slice(0, 10) || '',
     url: 'https://news.ycombinator.com/item?id=' + id,
     externalUrl: external(hit.url),
     comments: [],
@@ -66,6 +67,7 @@ function baseHnItem(id, hit = {}) {
 export async function fetchHnItem(id, options = {}, hit = {}) {
   if (!/^\d+$/.test(String(id))) throw Error('Invalid HN ID');
   const { comments = 6, hnBase = 'https://hn.algolia.com', readDetail = discussionCache(options) } = options;
+  discussionWindow(options);
   const item = baseHnItem(id, hit);
   if (!comments) return { ...item, status: 'not_requested' };
   let detail;
@@ -97,7 +99,6 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
 export async function searchHackerNews(query, options = {}) {
   const {
     limit = 6,
-    since = '',
     sort = 'relevance',
     concurrency = 4,
     hnBase = 'https://hn.algolia.com',
@@ -105,17 +106,22 @@ export async function searchHackerNews(query, options = {}) {
   const queries = normalizeQueries(query);
   if (!queries.length) throw Error('Missing query for hn');
   const endpoint = sort === 'date' ? '/api/v1/search_by_date?' : '/api/v1/search?';
-  const sinceTs = sinceTimestamp(since);
-  const { batches, queryErrors, stopped } = await timed('hn.search', runQueries, queries, Math.min(4, concurrency), async (q) => {
+  const { start, end } = discussionWindow(options);
+  const { batches, queryErrors, stopped, queryStats } = await timed('hn.search', runQueries, queries, Math.min(4, concurrency), async (q) => {
     const params = new URLSearchParams({ query: q, hitsPerPage: String(limit), tags: 'story' });
-    if (Number.isFinite(sinceTs)) params.set('numericFilters', `created_at_i>=${sinceTs}`);
+    const filters = [];
+    if (Number.isFinite(start)) filters.push('created_at_i>=' + start);
+    if (Number.isFinite(end)) filters.push('created_at_i<' + end);
+    if (filters.length) params.set('numericFilters', filters.join(','));
     const res = await safeFetch(hnBase + endpoint + params, requestOptions(options));
     if (!res.ok || res.partial) throw Error('HN Algolia HTTP ' + res.status);
     const data = JSON.parse(res.body);
     validateIndex(data, hit => hit?.objectID, 'nbHits');
-    return data.hits;
+    const date = h => utcTime(h.created_at) ?? utcTime(h.created_at_i);
+    return { hits: data.hits.filter(hit => inWindow(date(hit), options)), rawCount: data.hits.length,
+      unknownDates: data.hits.filter(hit => !date(hit)).length };
   });
-  const { items: hits } = interleaveUnique(batches, (h) => h?.objectID, limit);
+  const { items: hits } = interleaveUnique(batches.map(b => b.hits), (h) => h?.objectID, limit);
   const readDetail = discussionCache(options);
   const { results } = await timed('hn.read', runBounded,
     stopped ? [] : hits,
@@ -124,6 +130,8 @@ export async function searchHackerNews(query, options = {}) {
     (item) => Boolean(item?.error && RATE_LIMIT_RE.test(item.error)),
   );
   const items = hits.map((hit, idx) => results[idx] || { ...baseHnItem(hit.objectID, hit), status: 'index_only' });
+  items.forEach((item, i) => { item.queryIndices = hits[i].queryIndices; });
+  Object.defineProperty(items, 'queryStats', { value: queryStats });
   if (queryErrors.length) items.queryErrors = queryErrors;
   return items;
 }

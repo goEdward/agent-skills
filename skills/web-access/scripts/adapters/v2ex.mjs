@@ -4,7 +4,7 @@ import {
   normalizeQueries,
   preview,
   requestOptions,
-  runBounded, runQueries, sinceTimestamp, validateIndex,
+  runBounded, runQueries, discussionWindow, utcTime, inWindow, validateIndex,
   selectReplies,
 } from '../lib/discussion.mjs';
 import { timed } from '../lib/timing.mjs';
@@ -42,12 +42,21 @@ function scoreV2exHit(title, content, tokens) {
   return score;
 }
 
+// Some index versions send zone-less datetimes. Preserve the reported
+// calendar date as a discovery hint, not a precise UTC instant.
+function indexDay(raw) {
+  if (typeof raw === 'string' && /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(raw))
+    return utcTime(raw.slice(0, 10))?.slice(0, 10);
+  return utcTime(raw)?.slice(0, 10);
+}
+
 async function querySov2ex(query, options) {
-  const { limit, since, minReplies, repliesPerTopic, sort, sov2exBase } = options;
+  const { limit, minReplies, repliesPerTopic, sort, sov2exBase } = options;
   const size = Math.min(50, Math.max(limit * 3, 20));
   const params = new URLSearchParams({ q: query, size: String(size), sort, order: '0' });
-  const ts = sinceTimestamp(since);
+  const { start: ts, end } = discussionWindow(options);
   if (Number.isFinite(ts)) params.set('gte', String(ts));
+  if (Number.isFinite(end)) params.set('lte', String(end - 1));
   const searchRes = await safeFetch(`${sov2exBase}/api/search?${params.toString()}`, {
     ...requestOptions(options),
   });
@@ -63,6 +72,8 @@ async function querySov2ex(query, options) {
     if (!/^\d+$/.test(String(s.id))) continue;
     if (!(options.verifyCounts && repliesPerTopic > 0) && (s.replies || 0) < minReplies) continue;
     seen.add(s.id);
+    const created = indexDay(s.created);
+    if (!inWindow(created, options)) continue;
     const rawTitle = s.title || '';
     const rawContent = String(s.content || '');
     scored.push({
@@ -71,7 +82,7 @@ async function querySov2ex(query, options) {
       item: {
         id: s.id,
         title: rawTitle,
-        created: (s.created || '').slice(0, 10),
+        created: created || '',
         replies: s.replies || 0,
         member: s.member || '',
         url: `https://www.v2ex.com/t/${s.id}`,
@@ -83,7 +94,8 @@ async function querySov2ex(query, options) {
   }
   scored.sort((a, b) => b.score - a.score || a.rank - b.rank);
   const hits = scored.map((entry) => entry.item);
-  return { total: data.total ?? hits.length, hits };
+  return { total: data.total ?? hits.length, hits, rawCount: data.hits.length,
+    unknownDates: data.hits.filter(h => !indexDay(h._source.created)).length };
 }
 
 export async function searchV2ex(query, options = {}) {
@@ -97,10 +109,11 @@ export async function searchV2ex(query, options = {}) {
     sov2exBase = 'https://www.sov2ex.com',
     v2exBase = 'https://www.v2ex.com',
   } = options;
+  discussionWindow(options);
   const queries = normalizeQueries(query);
   if (!queries.length) throw new Error('Missing query for v2ex');
   const searchOpts = { ...options, limit, since, minReplies, repliesPerTopic, sort, sov2exBase };
-  const { batches, queryErrors, stopped } = await timed('v2ex.search', runQueries,
+  const { batches, queryErrors, stopped, queryStats } = await timed('v2ex.search', runQueries,
     queries,
     Math.min(3, concurrency),
     async (q) => querySov2ex(q, searchOpts),
@@ -125,7 +138,7 @@ export async function searchV2ex(query, options = {}) {
             replies: repliesPerTopic,
             v2exBase,
           });
-          Object.assign(topic, detail);
+          Object.assign(topic, detail, { created: detail.created || topic.created });
           return detail;
         } catch (err) {
           topic.error = err.message;
@@ -137,7 +150,7 @@ export async function searchV2ex(query, options = {}) {
     );
   }
   return {
-    total,
+    total, queryStats,
     ...(queryErrors.length ? { queryErrors } : {}),
     ...(queries.length > 1 ? { queries, deduped: dupes } : {}),
     topics: topics.filter((t) => t.status === 'index_only' || t.error || t.replies >= minReplies),
@@ -155,6 +168,7 @@ function parseTopicId(input) {
 }
 export async function fetchV2exTopic(topicId, options = {}) {
   const { replies = 20, readDetail = discussionCache(options), v2exBase = 'https://www.v2ex.com' } = options;
+  discussionWindow(options);
   const id = parseTopicId(topicId);
   const topicPromise = readDetail(v2exBase + '/api/topics/show.json?id=' + id, 'V2EX topic', (data) => {
     const t = Array.isArray(data) ? data[0] : data;
@@ -174,6 +188,7 @@ export async function fetchV2exTopic(topicId, options = {}) {
         return data.map((r, i) => ({
           id: r.id,
           floor: i + 1,
+          createdAt: utcTime(r.created),
           member: r.member?.username || '',
           content: String(r.content ?? ''),
         }));
@@ -188,7 +203,7 @@ export async function fetchV2exTopic(topicId, options = {}) {
     ...topic,
     id: Number(id),
     url: 'https://www.v2ex.com/t/' + id,
-    created: topic.created ? new Date(topic.created * 1000).toISOString().slice(0, 10) : '',
+    created: utcTime(topic.created)?.slice(0, 10) || '',
     ...preview('content', topic.content, options.previewChars || 300, options),
     replyList: [],
     retrieved: 0,

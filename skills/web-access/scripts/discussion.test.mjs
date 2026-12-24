@@ -204,7 +204,7 @@ test('V2EX reranks promo spam below substantive discussions, supports previewCha
       return Response.json([{ id: 1, member: { username: 'r' }, content: '回'.repeat(350) }]);
     }
     if (url.includes('hn.algolia.com/api/v1/search_by_date')) {
-      return Response.json({ hits: [{ objectID: '99', title: 'Fresh Muse', points: 10, num_comments: 0 }] });
+      return Response.json({ hits: [{ objectID: '99', created_at: '2026-09-02', title: 'Fresh Muse', points: 10, num_comments: 0 }] });
     }
     if (url.includes('hn.algolia.com/api/v1/items/99')) {
       return Response.json({ id: Number(url.split('/').at(-1)), type: 'story', children: [] });
@@ -264,4 +264,41 @@ test('V2EX selects relevant experience before promotions without losing promo se
   const search = async query => (await searchV2ex(query, { useCache: false })).topics.map(t => t.id);
   assert.deepEqual(await search('示例服务'), [3, 2, 1]);
   assert.equal((await search('示例服务 福利'))[0], 1);
+});
+
+test('known old HN story retains only dated updates within inclusive UTC days before sampling', async t => {
+  const dates = ['2025-12-31T23:59:59Z', '2026-01-01T00:00:00Z', '2026-01-02T07:59:59+08:00', '2026-01-02T00:00:00Z', null];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    id: 3, type: 'story', created_at: '2023-07-02',
+    children: dates.map((created_at, i) => ({ id: i + 11, created_at, text: 'update' })),
+  }));
+  const opts = { since: '2026-01-01', until: '2026-01-01', useCache: false };
+  const item = await fetchHnItem(3, opts);
+  assert.equal(item.created, '2023-07-02');
+  assert.deepEqual(item.comments.map(r => r.id), [12, 13]);
+  assert.deepEqual([item.retrieved, item.inWindow, item.unknownDates, item.outsideWindow], [5, 2, 1, 2]);
+  assert.equal((await fetchHnItem(3, { ...opts, mode: 'last', comments: 1 })).comments[0].id, 13);
+  assert.equal((await fetchHnItem(3, { ...opts, replyId: 14 })).returned, 0);
+});
+
+test('V2EX timestamp projection and cross-query attribution survive detail loading', async t => {
+  const created = Date.parse('2026-01-01T00:00:00Z') / 1000;
+  t.mock.method(globalThis, 'fetch', async href => {
+    if (href.includes('/api/search?')) {
+      assert.equal(new URL(href).searchParams.get('lte'), String(created + 86399));
+      return Response.json({ hits: [
+        { _source: { id: 10, created: '2026-01-01T08:00:00' } },
+        { _source: { id: 11, created: '2026-01-03' } }, { _source: { id: 12 } },
+      ] });
+    }
+    if (href.includes('/topics/')) return Response.json([{ id: 10, title: 'update', created }]);
+    return Response.json([{ id: 1, created, content: 'ok' }, { id: 2, content: 'unknown' },
+      { id: 3, created: created + 86400, content: 'too late' }]);
+  });
+  const data = await searchV2ex(['版本', 'version'], { useCache: false, since: '2026-01-01', until: '2026-01-01', repliesPerTopic: 2 });
+  assert.equal(data.topics.length, 1);
+  assert.deepEqual(data.topics[0].queryIndices, [1, 2]);
+  assert.deepEqual(data.topics[0].replyList.map(r => r.createdAt), ['2026-01-01T00:00:00.000Z']);
+  assert.equal(data.topics[0].unknownDates, 1);
+  assert.equal(data.queryStats[0].unknownDates, 1);
 });

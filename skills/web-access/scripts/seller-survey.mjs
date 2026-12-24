@@ -76,7 +76,7 @@ export function browserExpression(options, parsers, comments = false) {
   return `async () => { if (!['https://www.wearesellers.com','https://wearesellers.com'].includes(location.origin)) throw Error('Wrong origin'); ${source} const opts=${config}; return ${run}; }`;
 }
 
-export async function runSurvey(command, opts, parsers) {
+export async function runSurvey(command, opts, parsers, fetchImpl) {
   if (command === 'expand-js') {
     const fn = expandCommentsExpression();
     if (opts.cdp) return '(' + fn + ')()';
@@ -97,6 +97,7 @@ export async function runSurvey(command, opts, parsers) {
     // Browser MCP preserves backslashes in eval and only unescapes the outer delimiter.
     return 'eval "' + fn.replaceAll('"', '\\"') + '"';
   }
+  if (!fetchImpl) throw Error('Browser only: use survey-js');
   const useCache = !opts['no-cache'];
   const cacheDir = typeof opts['cache-dir'] === 'string' ? opts['cache-dir'] : defaultCacheDir();
   const cacheReady = useCache && prepareCache(cacheDir);
@@ -114,7 +115,7 @@ export async function runSurvey(command, opts, parsers) {
     const token = cacheFile && beginRequest(cacheFile);
     try {
       if (cacheFile && refresh) invalidateCache(cacheFile, token);
-      const res = await fetch(url, {
+      const res = await fetchImpl(url, {
         redirect: 'error',
         signal: AbortSignal.timeout(12000),
         headers: { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },

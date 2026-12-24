@@ -122,7 +122,7 @@ test('public Node transport matches browser scoring on the same fixtures', async
     return reply(url.includes('/question/') ? body : index(1));
   });
   const opts = { queries: '协同,飞书', pages: '1' };
-  const expected = await runSurvey('survey', opts, [parseSearchResultHtml, parseQuestionStaticHtml]);
+  const expected = await runSurvey('survey', opts, [parseSearchResultHtml, parseQuestionStaticHtml], fetch);
   const result = await vm.runInNewContext(generated('survey-js', '--pages', '1'),
     { location: { origin }, fetch: path => fetch(origin + path), AbortSignal, setTimeout });
   assert.equal(JSON.stringify(result), expected);
@@ -241,7 +241,7 @@ test('runSurvey sends Chrome User-Agent and never caches login walls, verificati
   await runSurvey(
     'survey',
     { queries: '协同', pages: '1', max: '10', 'cache-dir': cacheDir, delay: '200' },
-    [parseSearchResultHtml, parseQuestionStaticHtml],
+    [parseSearchResultHtml, parseQuestionStaticHtml], fetch,
   );
   assert.ok(seenUAs.length >= 2 && seenUAs.every(ua => /Chrome\/\d+/.test(ua)), 'expected Chrome User-Agent');
 

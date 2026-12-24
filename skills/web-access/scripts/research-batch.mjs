@@ -18,18 +18,16 @@ import {
 import { collectPages } from './collect-pages.mjs';
 import { runSurvey } from './seller-survey.mjs';
 import { isDirectRun } from './user-data.mjs';
-import { sinceTimestamp } from './lib/discussion.mjs';
+import { discussionWindow, normalizeQueries } from './lib/discussion.mjs';
 import { checkSellerPolicy, parseSearchResultHtml, parseQuestionStaticHtml } from './wearesellers-scan.mjs';
 
 function checkWearesellersBrowserOnly(policyPath) {
-  const candidates = policyPath
-    ? [policyPath]
-    : [
-        path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../references/site-patterns/wearesellers.com.md'),
-        ...(isDirectRun(import.meta.url)
-          ? [path.resolve(path.dirname(path.resolve(process.argv[1])), '../references/site-patterns/wearesellers.com.md')]
-          : []),
-      ];
+  const relative = '../references/site-patterns/wearesellers.com.md';
+  const candidates = [
+    ...(policyPath ? [policyPath] : []),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), relative),
+    ...(isDirectRun(import.meta.url) ? [path.resolve(path.dirname(process.argv[1]), relative)] : []),
+  ];
   for (const policy of new Set(candidates)) {
     let text;
     try {
@@ -42,9 +40,9 @@ function checkWearesellersBrowserOnly(policyPath) {
 }
 
 export async function runResearchBatch(spec, options = {}) {
-  sinceTimestamp(options.since);
-  const v2exQueries = (spec.v2ex || []).map((q) => String(q).trim()).filter(Boolean);
-  const hnQueries = (spec.hn || []).map((q) => String(q).trim()).filter(Boolean);
+  discussionWindow(options);
+  const v2exQueries = normalizeQueries(spec.v2ex || []);
+  const hnQueries = normalizeQueries(spec.hn || []);
   const wearesellersQueries = (spec.wearesellers || []).map((q) => String(q).trim()).filter(Boolean);
   const urls = (spec.urls || []).map((u) => String(u).trim()).filter(Boolean);
   if (!v2exQueries.length && !hnQueries.length && !wearesellersQueries.length && !urls.length) {
@@ -62,6 +60,7 @@ export async function runResearchBatch(spec, options = {}) {
       searchV2ex(v2exQueries, {
         limit: options.limit ?? 6,
         since: options.since ?? '',
+        until: options.until ?? '',
         sort: options.sort === 'date' ? 'created' : options.sort || 'sumup',
         minReplies: options.minReplies ?? 0,
         repliesPerTopic: options.replies ?? 10,
@@ -85,6 +84,7 @@ export async function runResearchBatch(spec, options = {}) {
       searchHackerNews(hnQueries, {
         limit: options.limit ?? 5,
         since: options.since ?? '',
+        until: options.until ?? '',
         sort: options.sort === 'created' ? 'date' : options.sort === 'date' ? 'date' : 'relevance',
         comments: options.comments ?? 6,
         mode: options.mode || 'spread',
@@ -116,7 +116,7 @@ export async function runResearchBatch(spec, options = {}) {
             ...(options.refresh ? { refresh: true } : {}),
             ...(options.cacheDir ? { 'cache-dir': options.cacheDir } : {}),
           },
-          [parseSearchResultHtml, parseQuestionStaticHtml],
+          [parseSearchResultHtml, parseQuestionStaticHtml], fetch,
         );
         return JSON.parse(raw);
       })(),
@@ -142,16 +142,19 @@ export async function runResearchBatch(spec, options = {}) {
 
   const settled = await Promise.allSettled(tasks);
   const out = { errors: {} };
+  const queryStats = {};
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     if (settled[i].status === 'fulfilled') {
       const data = settled[i].value;
       out[key] = data;
+      if (data.queryStats) queryStats[key] = data.queryStats;
       if (data.queryErrors?.length) out.errors[key] = JSON.stringify(data.queryErrors);
       if (key === 'wearesellers' && (data.failed || data.stopped || data.unreadBodies || data.skippedUnknown)) {
         out.errors[key] = `stopped=${data.stopped || '-'} failed=${data.failed} unreadBodies=${data.unreadBodies} unknownDate=${data.skippedUnknown || 0}`;
       }
     } else {
+      if (settled[i].reason?.queryStats) queryStats[key] = settled[i].reason.queryStats;
       out.errors[key] = settled[i].reason?.message || String(settled[i].reason);
     }
   }
@@ -159,14 +162,23 @@ export async function runResearchBatch(spec, options = {}) {
   const details = [...(out.v2ex?.topics || []), ...(out.hn || [])];
   const coverage = {
     ...(options.since ? { since: Object.fromEntries(keys.filter(key => key !== 'pages').map(key => [key, options.since])) } : {}),
+    ...(options.until ? { until: Object.fromEntries(keys.filter(key => key === 'hn' || key === 'v2ex').map(key => [key, options.until])) } : {}),
+    ...(options.since || options.until ? {
+      repliesUnknownDate: details.reduce((sum, row) => sum + (row.unknownDates || 0), 0),
+      repliesOutsideWindow: details.reduce((sum, row) => sum + (row.outsideWindow || 0), 0),
+    } : {}),
     partialItems: details.filter(item => item.status === "partial").length,
     detailErrors: details.filter(item => item.error).length,
+    ...Object.fromEntries(Object.entries(queryStats).map(([source, stats]) =>
+      [source + 'Attempted', stats.filter(stat => stat.status !== 'skipped').length])),
     v2exQueries: v2exQueries.length,
     v2exTopics: out.v2ex?.topics?.length ?? 0,
+    v2exRepliesRetrieved: (out.v2ex?.topics || []).reduce((s, t) => s + (t.retrieved || 0), 0),
     v2exRepliesReturned: (out.v2ex?.topics || []).reduce((s, t) => s + (t.returned || 0), 0),
     v2exDeduped: out.v2ex?.deduped ?? 0,
     hnQueries: hnQueries.length,
     hnItems: out.hn?.length ?? 0,
+    hnCommentsRetrieved: (out.hn || []).reduce((s, it) => s + (it.retrieved || 0), 0),
     hnCommentsReturned: (out.hn || []).reduce((s, it) => s + (it.returned || 0), 0),
     wearesellersQueries: wearesellersQueries.length,
     wearesellersIndexed: out.wearesellers?.indexed ?? 0,
@@ -177,7 +189,7 @@ export async function runResearchBatch(spec, options = {}) {
     pagesFailedOrSkipped: out.pages?.coverage?.failedOrSkipped ?? 0,
     channelErrors: Object.keys(out.errors).length,
   };
-  return { ...out, coverage };
+  return { ...out, queryStats, coverage };
 }
 
 function formatPageBlock(page) {
@@ -260,10 +272,24 @@ export function formatResearchBatchText(result, maxChars = 8000) {
     });
   }
 
+  const visible = {};
   const needs = {};
   const formattedByChannel = new Map();
   for (const ch of channels) {
-    const blocks = ch.items.map(ch.format);
+    const forum = ch.key === 'v2ex' || ch.key === 'hn';
+    const spans = ch.items.map(() => []);
+    const blocks = ch.items.map((item, i) => ch.format(item, spans[i]));
+    if (forum) {
+      const max = spans.reduce((count, rows) => count + rows.length, 0);
+      const counts = visible[ch.key] = { full: max, fragments: max };
+      ch.onVisible = (index, chars) => {
+        for (const row of spans[index]) {
+          if (chars <= row.bodyStart || row.bodyEnd <= row.bodyStart) continue;
+          if (row.truncated || chars < row.bodyEnd) counts.fragments++;
+          else counts.full++;
+        }
+      };
+    }
     formattedByChannel.set(ch.key, blocks);
     const rawLen = blocks.join('\n\n').length;
     needs[ch.key] = Math.max(120, rawLen);
@@ -274,10 +300,16 @@ export function formatResearchBatchText(result, maxChars = 8000) {
     channels.push({ key: errorKey, header: '## ' + labels[key] + ' Error', error: String(error) });
     needs[errorKey] = String(error).length;
   }
-  const footer = '## Coverage\n' + JSON.stringify(result.coverage) + '\n';
+  // Reserve the widest possible counters before allocating the text budget.
+  const renderFooter = () => '## Coverage\n' + JSON.stringify({
+    ...result.coverage, ...(result.queryStats && Object.keys(result.queryStats).length ? { queries: result.queryStats } : {}),
+    ...(Object.keys(visible).length ? { displayedReplies: visible } : {}),
+  }) + '\n';
+  const footer = renderFooter();
+  for (const counts of Object.values(visible)) counts.full = counts.fragments = 0;
   const overhead = channels.reduce((sum, ch) => sum + ch.header.length + 3, footer.length);
   if (overhead >= maxChars) {
-    if (footer.length <= maxChars) return footer;
+    if (renderFooter().length <= maxChars) return renderFooter();
     const counts = result.coverage;
     const errors = (counts.channelErrors || 0) + (counts.detailErrors || 0) + (counts.pagesFailedOrSkipped || 0);
     return clipText('## Coverage\nerrors=' + errors + ' partial=' + (counts.partialItems || 0) + ' [truncated]\n', maxChars);
@@ -287,10 +319,10 @@ export function formatResearchBatchText(result, maxChars = 8000) {
     const blocks = formattedByChannel.get(ch.key);
     const limit = alloc[ch.key];
     const body = !limit ? '' : ch.error != null ? clipText(ch.error, limit)
-      : formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, limit);
+      : formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, limit, ch.onVisible);
     return ch.header + '\n' + body;
   });
-  return [...sections, footer].join('\n\n');
+  return [...sections, renderFooter()].join('\n\n');
 }
 
 function parsePositiveIntFlag(name, raw) {
@@ -324,6 +356,7 @@ async function main() {
       stdin: { type: 'boolean' },
       limit: { type: 'string' },
       since: { type: 'string' },
+      until: { type: 'string' },
       sort: { type: 'string' },
       'min-replies': { type: 'string' },
       replies: { type: 'string' },
@@ -348,9 +381,9 @@ async function main() {
     console.log(
       [
         'Usage: node scripts/research-batch.mjs [targets] [options]',
-        'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--wearesellers QUERY ...] [--url URL ...] [--stdin]',
-        'WeAreSellers: [--wearesellers-mode quick|normal|deep|large] [--wearesellers-must SPEC] [--wearesellers-terms TERMS]',
-        'Discussion: [--limit N] [--since YYYY-MM-DD] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
+        'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--url URL ...] [--stdin]',
+        'WeAreSellers: browser only. Legacy --wearesellers-mode, --wearesellers-must, --wearesellers-terms do not grant access.',
+        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
         'Text budget includes coverage. Detail errors keep partial output and set exit code 1.',
         'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
       ].join('\n'),
@@ -372,6 +405,7 @@ async function main() {
   const result = await runResearchBatch(spec, {
     limit,
     since: v.since,
+    until: v.until,
     sort: v.sort,
     minReplies,
     replies,

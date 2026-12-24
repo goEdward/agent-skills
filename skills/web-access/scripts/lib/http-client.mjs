@@ -7,7 +7,7 @@ const MAX_REDIRECTS = 5;
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
-export const REDIRECT_BROKERS = new Set(['vertexaisearch.cloud.google.com', 't.co', 'bit.ly', 'tinyurl.com', 'goo.gl', 'lnkd.in']);
+export const REDIRECT_BROKERS = new Set(['vertexaisearch.cloud.google.com', 'bit.ly', 'tinyurl.com', 'goo.gl', 'lnkd.in']);
 
 function publicHeaders(headers) {
   const normalized = new Headers(headers);

@@ -176,6 +176,7 @@ function redactFragment(raw) {
 export function classifyUrlForJina(raw) {
   const parsed = parseHttpUrl(raw);
   if (!parsed) return { ok: false, reason: 'invalid_or_unsupported_scheme' };
+  if (blockedNavigation(raw) || /(?:^|\.)(?:wearesellers\.com|linux\.do)$/i.test(parsed.hostname.replace(/\.+$/, ''))) return { ok: false, reason: 'site_policy' };
   if (parsed.username || parsed.password) return { ok: false, reason: 'embedded_credentials' };
   if (hostnameIsPrivate(parsed.hostname)) return { ok: false, reason: 'private_or_local_host' };
   for (const [name, value] of parsed.searchParams) {
@@ -234,28 +235,34 @@ export function isBlockedXiaohongshuHost(hostname) {
 }
 
 // Shared by explicit CDP navigation and URL-policy checks. Never fetch to classify.
-export function blockedNavigation(raw) {
+export function navigationBlockCode(raw) {
   let current = String(raw ?? '').trim();
   for (let depth = 0; depth < 6; depth++) {
     if (/^view-source:/i.test(current)) {
       current = current.replace(/^view-source:/i, '').trim();
-      if (!current) return true;
+      if (!current) return 'SITE_POLICY';
       continue;
     }
     const url = URL.parse(current);
-    if (!url) return true;
-    if (isBlockedXiaohongshuHost(url.hostname)) return true;
-    if (url.hostname.toLowerCase().replace(/\.+$/, '') === 'r.jina.ai') {
+    if (!url) return 'SITE_POLICY';
+    if (isBlockedXiaohongshuHost(url.hostname)) return 'XHS_BLOCKED';
+    const host = url.hostname.toLowerCase().replace(/\.+$/, '');
+    if (/(?:^|\.)(?:x\.com|twitter\.com|t\.co)$/.test(host)) return 'X_BLOCKED';
+    if (host === 'r.jina.ai') {
       try {
         const inner = decodeURIComponent(url.pathname.slice(1)).trim();
-        if (!inner) return true;
+        if (!inner) return 'SITE_POLICY';
         current = inner;
         continue;
       } catch {
-        return true;
+        return 'SITE_POLICY';
       }
     }
-    return false;
+    return null;
   }
-  return true;
+  return 'SITE_POLICY';
+}
+
+export function blockedNavigation(raw) {
+  return navigationBlockCode(raw) !== null;
 }

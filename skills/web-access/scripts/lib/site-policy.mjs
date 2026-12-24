@@ -1,4 +1,4 @@
-import { hostnameIsPrivate, blockedNavigation } from '../url-safety.mjs';
+import { hostnameIsPrivate, navigationBlockCode } from '../url-safety.mjs';
 
 export { isBlockedXiaohongshuHost } from '../url-safety.mjs';
 export function validateFetchUrl(raw, { allowPrivate = false } = {}) {
@@ -11,12 +11,11 @@ export function validateFetchUrl(raw, { allowPrivate = false } = {}) {
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error(`Unsupported protocol: ${parsed.protocol}`);
   }
-  if (blockedNavigation(parsed.href)) {
-    const err = new Error(
-      'Blocked by hard policy: 小红书（xiaohongshu.com / xhslink.com）禁止任何抓取或浏览器访问，仅可使用公开搜索摘要。',
-    );
-    err.code = 'XHS_BLOCKED';
-    throw err;
+  const code = navigationBlockCode(parsed.href);
+  if (code) {
+    const message = code === 'XHS_BLOCKED' ? '小红书仅可使用公开搜索摘要'
+      : code === 'X_BLOCKED' ? 'X/Twitter: public search snippets only' : 'Blocked navigation URL';
+    throw Object.assign(Error(message), { code });
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   const under = (domain) => host === domain || host.endsWith('.' + domain);
