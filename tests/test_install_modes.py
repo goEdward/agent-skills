@@ -249,14 +249,15 @@ class InstallModes(unittest.TestCase):
             policies.append(policy)
             self.assertNotIn("单站无需", entry)
             self.assertNotIn("比较才读", entry)
-            for term in (*domains, "问题简短或限定单站", "检索前读", "指定来源不扩搜",
-                         "独立交叉核验", "真实体验", "references/search-source-routing.md"):
+            for term in ("简单事实且权威出处明确时直查原文", "来源选择不明确",
+                         "体验/比较或高风险主张时读", "指定来源不扩搜",
+                         "references/search-source-routing.md"):
                 self.assertIn(term, policy)
             guide = (root / "references/search-source-routing.md").read_text(encoding="utf-8")
             rows = re.findall(r"^\| ([^|]+) \|", guide, re.MULTILINE)
             for domain in domains:
                 self.assertTrue(any(domain in row for row in rows), (key, domain))
-            for term in ("只算一份证据", "独立证据及反例", "使用率", "监管", "临床指南"):
+            for term in ("只算一份证据", "独立核验并找反例", "使用率", "监管", "临床指南"):
                 self.assertIn(term, guide)
         self.assertEqual(*policies)
 
