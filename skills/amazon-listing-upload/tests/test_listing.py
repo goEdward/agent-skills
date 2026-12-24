@@ -68,7 +68,7 @@ class Test(unittest.TestCase):
     def test_notion_card_binding(self):
         link = dict(page_id='1'*32, variant='blue', snapshot='a'*64, fields={'title':'title'})
         self.row['notion'] = link
-        card = dict(site='US', page_id=link['page_id'], variant='blue', snapshot=link['snapshot'],
+        card = dict(seller_sku='000012', site='US', page_id=link['page_id'], variant='blue', snapshot=link['snapshot'],
                     fields={'title':self.row['values']['title']}, st_status='unverified')
         cards = {'000012':card}
         self.assertIn('000012', l.check_cards(self.p, cards, True))
@@ -78,13 +78,78 @@ class Test(unittest.TestCase):
                 l.check_cards(self.p, {'000012':{**card,**change}}, True)
         with self.assertRaises(ValueError):
             l.check_cards(self.p, None, True)
+        self.p['columns']['terms'] = dict(id='generic_keyword',col='E')
         link['fields']['terms'] = 'st'
         card['fields']['st'] = self.row['values']['terms'] = 'shelf'
         self.assertEqual(l.check_cards(self.p,cards,False)['000012']['st_status'], 'unverified')
         with self.assertRaises(ValueError):
             l.check_cards(self.p,cards,True)
         link['st_ack'] = 'unverified'
+        for change in (dict(st_status='unused'),dict(seller_sku='other')):
+            with self.assertRaises(ValueError):
+                l.check_cards(self.p, {'000012':{**card,**change}}, True)
+        link['fields']['title']='st'
+        with self.assertRaises(ValueError):
+            l.check_cards(self.p,cards,True)
+        link['fields']['title']='title'
         l.check_cards(self.p,cards,True)
+
+    def test_plan_boundaries(self):
+        from copy import deepcopy
+        for key, value in [('weight','-1'),('title','a\x01b'),('action','Delete')]:
+            p=deepcopy(self.p)
+            p['rows'][0]['values'][key]=value
+            if key=='action':
+                p['columns']['action']['allowed'].append(value)
+                p['actions']['new']=value
+            with self.assertRaises(ValueError):
+                l.plan(self.data,p)
+        self.p['columns']['weight']['kind']='Number'
+        with self.assertRaises(ValueError):
+            l.plan(self.data,self.p)
+
+    def test_sheet_rules(self):
+        from openpyxl.worksheet.datavalidation import DataValidation
+        from openpyxl import load_workbook
+        book = load_workbook(io.BytesIO(self.data))
+        ws=book.active
+        ws.column_dimensions['D'].hidden=True
+        rule=DataValidation(type="decimal",operator="between",formula1=1,formula2=5)
+        rule.add("D4")
+        ws.add_data_validation(rule)
+        def prepare():
+            buf=io.BytesIO()
+            book.save(buf)
+            data=buf.getvalue()
+            self.p['sha256']=l.digest(data)
+            return data
+        data=prepare()
+        warnings=set()
+        l.plan(data,self.p,warnings)
+        self.assertTrue(any("隐藏列" in w for w in warnings))
+        self.row['values']['weight']='6'
+        with self.assertRaises(ValueError):
+            l.plan(data,self.p)
+        self.row['values']['weight']='2'
+        ws.sheet_state='hidden'
+        with self.assertRaises(ValueError):
+            l.plan(prepare(),self.p)
+
+    def test_private_paths(self):
+        from tempfile import TemporaryDirectory
+        import os
+        with TemporaryDirectory() as folder:
+            target=Path(folder)/'new'/'out.xlsx'
+            l.save(target,self.data)
+            if os.name != 'nt':
+                self.assertEqual(target.stat().st_mode & 0o077,0)
+                link=target.parent/'link'
+                link.symlink_to(target.parent/'other')
+                with self.assertRaises(ValueError):
+                    l.save(link,self.data)
+                self.assertFalse(link.exists())
+            with self.assertRaises(ValueError):
+                l.inspect(target,['US','EXAMPLE'])
 
     def test_copy(self):
         edits = l.plan(self.data,self.p)
@@ -114,7 +179,13 @@ class Test(unittest.TestCase):
                 req.write_text(l.dump(self.p),encoding='utf8')
                 a.command='review'
                 a.args=[src,req]
+                preview=l.run(a)
+                self.assertTrue(preview['warnings'])
+                self.assertIsNone(preview['review'])
+                self.p['acknowledged_warnings']=preview['warnings']
+                req.write_text(l.dump(self.p),encoding='utf8')
                 code=l.run(a)['review']
+                self.p.pop('acknowledged_warnings')
                 a.command='write'
                 a.mode=mode
                 a.approve='invalid'
@@ -229,13 +300,7 @@ class Test(unittest.TestCase):
         from unittest.mock import patch
         with TemporaryDirectory() as temp:
             path = Path(temp) / 'draft.audit.json'
-            stream = path.open('xb')
-            def fail(data):
-                stream.write(data[:1])
-                raise OSError('disk full')
-            with patch.object(Path, 'open') as opened:
-                opened.return_value.__enter__.return_value.write.side_effect = fail
-                opened.return_value.__exit__.side_effect = lambda *args: stream.close()
+            with patch.object(l.os, 'fsync', side_effect=OSError('disk full')):
                 with self.assertRaises(OSError):
                     l.save(path, b'{}')
             self.assertFalse(path.exists())
@@ -254,6 +319,8 @@ class Test(unittest.TestCase):
             src.write_bytes(self.data)
             req.write_text(l.dump(self.p), encoding='utf-8')
             a = SimpleNamespace(command='review', args=[src, req], full_ack=False)
+            self.p['acknowledged_warnings'] = l.run(a)['warnings']
+            req.write_text(l.dump(self.p), encoding='utf-8')
             token = l.run(a)['review']
             # Pre-existing audit blocks write without writing xlsx
             audit.write_text('{}', encoding='utf-8')
@@ -279,6 +346,16 @@ class Test(unittest.TestCase):
                     l.run(a)
             self.assertFalse(out.exists())
             self.assertFalse(audit.exists())
+
+            def interrupt_after_save(path, data):
+                identity = orig_save(path, data)
+                if path == out:
+                    raise KeyboardInterrupt
+                return identity
+            with mock_patch.object(l, 'save', side_effect=interrupt_after_save):
+                with self.assertRaises(KeyboardInterrupt):
+                    l.run(a)
+            self.assertEqual(json.loads(audit.read_bytes())['output_sha256'], l.digest(out.read_bytes()))
 
     def test_inspect_bad_arg_count_raises_clean_value_error(self):
         from types import SimpleNamespace

@@ -17,6 +17,54 @@ import bookmarks_tool  # noqa: E402
 
 
 class TestCacheLock(unittest.TestCase):
+    def test_stale_prune_conflicts_and_incomplete_rows(self):
+        cache = {"databases": {}}
+        card = {"page_url": "https://example.com/card", "last_edited": "a", "links": []}
+        bookmarks_tool.cache_update(cache, "db", [card])
+        revision = bookmarks_tool.cache_diff(cache, "db", [])["base_revision"]
+        updated = dict(card, last_edited="b")
+        out = bookmarks_tool.cache_diff(cache, "db", [updated, card])
+        self.assertEqual((out["stale_count"], out["unchanged_count"]), (1, 0))
+        bookmarks_tool.cache_update(cache, "db", [updated], base_revision=revision)
+        with self.assertRaises(ValueError):
+            bookmarks_tool.cache_update(cache, "db", [], [card["page_url"]], revision)
+        with self.assertRaises(ValueError):
+            bookmarks_tool.cache_diff(cache, "db", [{}])
+        self.assertEqual(bookmarks_tool.cache_diff(cache, "db", [updated])["unchanged_count"], 1)
+
+    def test_only_damaged_cards_require_refresh_and_cannot_be_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cache"
+            cards = {"ok": {"last_edited": "a", "links": []}, "broken": None}
+            path.write_text(json.dumps({"databases": {"db": {"cards": cards}}}), encoding="utf-8")
+            warnings = []
+            cache = bookmarks_tool.load_sync_cache(path, warnings=warnings)
+            self.assertTrue(warnings)
+            rows = [{"page_url": key, "last_edited": "a"} for key in cards]
+            result = bookmarks_tool.cache_diff(cache, "db", rows)
+            self.assertEqual((result["unchanged_count"], result["stale_count"]), (1, 1))
+            with self.assertRaises(ValueError):
+                bookmarks_tool.load_sync_cache(path)
+
+    def test_url_boundaries_and_conflicting_incoming(self):
+        us = "https://www.amazon.com/dp/B000000001?th=1%26tracking%3D2"
+        de = "https://www.amazon.de/Küchen/dp/B000000002"
+        rows = bookmarks_tool.parse_url_inputs(us.split() + [de], only_products=True)
+        self.assertEqual(rows, bookmarks_tool.parse_url_inputs([us + ";" + de], only_products=True))
+        self.assertEqual(len(rows), 2)
+        self.assertNotIn("tracking", rows[0]["clean_url"])
+        with self.assertRaises(ValueError):
+            bookmarks_tool.incoming_identity(dict(raw_url=us, clean_url=de))
+
+    def test_bad_cache_never_looks_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cache"
+            for raw in ('{', '{"version":3,"databases":{}}', '{"databases":{"db":{"cards":[]}}}'):
+                path.write_text(raw, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    bookmarks_tool.load_sync_cache(path)
+                self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
     def test_concurrent_process_updates(self):
         from concurrent.futures import ThreadPoolExecutor
         with tempfile.TemporaryDirectory() as directory:
@@ -244,10 +292,10 @@ class TestBookmarksTool(unittest.TestCase):
         de = us.replace(".com", ".de")
         offer = "https://detail.1688.com/offer/123456789.html"
         other = "https://example.org/item"
-        cards = {str(i): {"last_edited": "v1", "links": [url]}
+        cards = {f"https://example.org/cards/{i}": {"last_edited": "v1", "links": [url]}
                  for i, url in enumerate([us, de, offer, other, us, de, offer])}
         cache = {"databases": {"demo": {"cards": cards}}}
-        rows = [{"page_url": str(i), "last_edited": "v2" if i == 5 else "v1"} for i in range(6)]
+        rows = [{"page_url": f"https://example.org/cards/{i}", "last_edited": "v2" if i == 5 else "v1"} for i in range(6)]
         full = bookmarks_tool.cache_diff(cache, "demo", rows)
         for incoming in ([], [{"url": us+"?th=1"}, {"raw_url": us+"?psc=1"}],
                          [{"clean_url": de, "raw_url": other}], [{"url": offer+"?ref=1"}],
@@ -255,17 +303,18 @@ class TestBookmarksTool(unittest.TestCase):
             short = bookmarks_tool.cache_diff(cache, "demo", rows, incoming)
             for key in full.keys() - {"cached_existing"}:
                 self.assertEqual(short[key], full[key])
-            reread = [{"page_url": "5", "url": other}]
+            reread = [{"page_url": "https://example.org/cards/5", "url": other}]
             self.assertEqual(bookmarks_tool.check_links(incoming, full["cached_existing"] + reread),
                              bookmarks_tool.check_links(incoming, short["cached_existing"] + reread))
         self.assertEqual(bookmarks_tool.cache_diff(cache, "other", rows, [{"url": us}])["stale_count"], 6)
-        cards["0"]["links"].append(None)
+        cards["https://example.org/cards/0"]["links"].append(None)
         self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows, [{"url": us}])["stale_count"], 2)
 
         self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows)["stale_count"], 2)
         for bad in (us, [None], ["not-a-url"]):
-            result = bookmarks_tool.cache_update(cache, "demo", [{**rows[0], "links": bad}])
-            self.assertEqual(result["stale_pages"], ["0"])
+            result = bookmarks_tool.cache_update(cache, "demo", [{**rows[0], "links": bad}],
+                                                 base_revision=bookmarks_tool.cache_revision(cache["databases"]["demo"]))
+            self.assertEqual(result["stale_pages"], ["https://example.org/cards/0"])
             self.assertEqual(bookmarks_tool.cache_diff(cache, "demo", rows)["stale_count"], 2)
 
     def test_filtered_cache_cli(self):
@@ -375,7 +424,7 @@ class TestBookmarksTool(unittest.TestCase):
             prune_proc = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "cache-update", "--cache-file", str(cache_file)],
                 input=json.dumps(
-                    {"database_id": db_id, "cards": [], "prune_pages": [card_b]},
+                    {"database_id": db_id, "cards": [], "prune_pages": [card_b], "base_revision": warm["base_revision"]},
                     ensure_ascii=False,
                 ).encode("utf-8"),
                 capture_output=True,

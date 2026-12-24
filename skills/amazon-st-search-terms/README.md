@@ -26,3 +26,7 @@ Amazon 后台 Search Terms（ST）生成与严格 250-byte 计数字节裁剪 Sk
 ## 可选的商品卡协作
 
 “$amazon-st-search-terms 用这张 Notion 卡的最新文案和我附的竞品词表生成 ST。” 确认后可只写回 ST 栏。 搭配 bookmarks-to-notion 的共享脚本，默认只读。未指定卡片时保持原有独立输入方式。
+
+### 管道与规格
+
+使用 UTF-8 管道，旧版 PowerShell 先设置 $OutputEncoding = [Text.UTF8Encoding]::new($false)。脚本拒绝无法解码的输入。小数、分数、螺纹规格等列入 specifications_for_review，人工核实等义写法后再使用，避免只保留部分数字。

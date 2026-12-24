@@ -25,6 +25,21 @@ DRAFT = dict(title="Kitchen Rack", highlights="Two shelves", bullets=list("abcde
 
 
 class CardTest(unittest.TestCase):
+    def test_unknown_versions_fences_and_incorrect_st_size(self):
+        for label in ("Description - Alternate", "描述（DE）", "描述（版本二）"):
+            with self.assertRaises(ValueError):
+                card.parse(template().replace("描述（限制 2000）", label))
+        for body in ("~~old~~", "*old*"):
+            self.assertIn("title", card.parse(template().replace(toggle("标题-75字符"),
+                                                                 toggle("标题-75字符", body)))[2])
+        fence = "\x60" * 3
+        text = template().replace(toggle("描述（限制 2000）"), toggle("描述（限制 2000）", fence + "\n# Listing\n" + fence))
+        self.assertIn("st", card.parse(text)[0])
+        for st, count in (("测试", 2), ("a" * 250, 250)):
+            with self.assertRaises(ValueError):
+                self.apply("st", {"st": st}, fit=dict(search_terms=st, amazon_counted_bytes=count,
+                                                      limit_exclusive=999))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -42,6 +57,18 @@ class CardTest(unittest.TestCase):
                 update["old_str"], update["new_str"], 1)
         self.run_card("verify", scope=scope, receipt=plan["receipt"])
         return plan
+
+    def test_inspection_tracks_page_sku_separately_from_row_key(self):
+        def inspect(sku):
+            props = json.dumps({"赛狐 SKU": sku}, ensure_ascii=False)
+            return self.run_card(content=f"<properties>{props}</properties><content>{template()}</content>")
+        first = inspect("000012")
+        self.assertEqual(first["seller_sku"], "000012")
+        self.assertNotEqual(first["snapshot"], inspect("000013")["snapshot"])
+        self.assertIsNone(self.run_card(seller_sku="row-key")["seller_sku"])
+        with self.assertRaises(ValueError):
+            self.run_card(properties={"赛狐SKU": "other"},
+                          content='<properties>{"赛狐 SKU":"000012"}</properties><content>' + template() + '</content>')
 
     def test_end_to_end_and_fingerprint(self):
         self.apply()

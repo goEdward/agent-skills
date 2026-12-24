@@ -13,7 +13,7 @@
 
 从本参考文件所在的技能目录定位 `scripts/listing_card.py`。先验证 Python 3.10+，用绝对路径调用。脚本离线运行，命令为 `python3 -B scripts/listing_card.py inspect`、`plan` 或 `verify`。使用 UTF-8 JSON 标准输入，避免把卡片内容插值为命令或放入命令行参数。只在仓库外使用临时数据，用完清理。脚本不接收凭据，不请求网页。
 
-每次输入都含 `page_id`（页面 UUID）、`site`（大写站点代码）、`variant`（稳定子体标识或空字符串）、`content`（最新读取的完整页面正文，保留原始 Notion Markdown）。可传含 page 和 content 标签的返回文本。正文被截断、关键块未知或缺页时先补齐。不能只截取自己想要的一套文案来绕过歧义。
+每次输入都含 `page_id`（页面 UUID）、`site`（大写站点代码）、`variant`（稳定子体标识或空字符串）、`content`（最新读取的完整页面正文，保留原始 Notion Markdown）。可传含 page 和 content 标签的返回文本。上架表联动时须在每次读取后传入最新页面属性对象 `properties`，或保留原文中的 JSON 格式 properties 标签。inspect 从赛狐 SKU 属性提取 `seller_sku`（保留前导零）并纳入 snapshot。缺少属性时返回 null，不能据此绑定上架表。正文被截断、关键块未知或缺页时先补齐。不能只截取自己想要的一套文案来绕过歧义。
 
 - **inspect** 提取 `fields`、`issues`、`snapshot` 和 `st_status`。保存本轮 snapshot 以便比对。字段名为 title、highlights、bullets 数组、description、description_code、st。支持新旧字符数标记、独立折叠栏、纯文本和简单代码块。不根据栏目中的旧字符提示覆盖技能校验规则。合并标题与亮点、多个 Listing 区、重复栏目、复杂富文本或多版本时仅展示候选，请用户确认边界。无法精确解析时允许人工核对后只读使用，不自动写回。不得把卡片名称当标题，或把亮点当五点。
 - **ST 状态**。current 表示本机已核验的标题、五点和 ST 全部匹配；source_changed 提醒复查标题去重及五点语义；st_edited 表示 ST 已被修改，保留手改值并提示核对；missing 表示缺少 ST；unverified 表示本机无可靠记录或格式不明。换设备可能未核验。状态只供提示，不能证明合规或替代人工确认。若影响本次填表，非 current 的已有 ST 先列为待确认项，禁止自动重新生成或替换。与本次无关的局部更新不阻断。

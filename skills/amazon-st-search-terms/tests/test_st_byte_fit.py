@@ -109,5 +109,16 @@ class StByteFitTests(unittest.TestCase):
                 self.assertIn("must appear before --terms", completed.stderr)
 
 
+    def test_specs_and_utf8(self):
+        import os
+        data = "große 3.5mm 1/2 inch 2,5 liter M8×1.25"
+        args = [sys.executable, str(SCRIPT_PATH), "--stdin"]
+        proc = subprocess.run(args, input=data.encode(), capture_output=True,
+                              env=dict(os.environ, PYTHONIOENCODING="ascii"))
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["search_terms"], "große")
+        self.assertEqual(len(result["specifications_for_review"]), 4)
+        self.assertNotEqual(subprocess.run(args, input=b"\xff", capture_output=True).returncode, 0)
+
 if __name__ == "__main__":
     unittest.main()

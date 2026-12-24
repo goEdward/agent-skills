@@ -47,6 +47,9 @@ def plain(body, key):
     else:
         require(not re.search(r"(?m)^\s*(?:#|>)|<[/a-zA-Z]|\]\(|\*\*|__|\x60|\\\n", raw),
                 f"{key} 含格式或复杂内容，先核对原文")
+    if not fence:
+        require(not re.search(r"~~|(?<!\w)(?:\*[^*\n]+\*|_[^_\n]+_)(?!\w)", raw),
+                f"{key} 含删除线或斜体，先核对原文")
     if key == "bullets":
         lines = [line for line in raw.splitlines() if line.strip()]
         if not fence:
@@ -61,9 +64,14 @@ def plain(body, key):
 
 
 def parse(text):
-    headings = list(re.finditer(r"(?im)^#\s+Listing\s*[:：]?[ \t]*$", text))
+    # Find the section in a same-length mask. Preserve the original toggle bodies.
+    masked = re.sub(r"(?ms)^\x60{3}[^\n]*\n.*?^\x60{3}[ \t]*$",
+                    lambda m: " " * len(m[0]), text)
+    headings = list(re.finditer(r"(?im)^#[ \t]+Listing[ \t]*[:：]?[ \t]*$", masked))
     require(len(headings) == 1, "需唯一 Listing 区，多个版本请先指定")
-    section = re.split(r"(?m)^# ", text[headings[0].end():], maxsplit=1)[0]
+    start = headings[0].end()
+    boundary = re.search(r"(?m)^# ", masked[start:])
+    section = text[start:start + boundary.start() if boundary else None]
     blocks = list(BLOCK.finditer(section))
     require(blocks and len(blocks) == section.count("<toggle") == section.count("</toggle>"),
             "折叠栏不完整、嵌套或样式不支持，先核对")
@@ -72,10 +80,10 @@ def parse(text):
         label = block[2].strip()
         require(not (re.search("标题|title", label, re.I) and
                      re.search("亮点|highlight", label, re.I)), "标题和亮点需分开核对")
-        name = re.sub(r"\s*(?:[-－–—:： ]*\d+\s*(?:个)?(?:字符|字节|bytes?)|（[^）]*）|\([^)]*\))$", "", label, flags=re.I)
+        name = re.sub(r"\s*(?:[-－–—:： ]*\d+\s*(?:个)?(?:字符|字节|bytes?)|[（(]\s*(?:限制|max)?\s*\d+\s*(?:字符|字节|bytes?)?\s*[）)])$", "", label, flags=re.I)
         key = next((k for k, pattern in LABELS.items() if re.fullmatch(pattern, name, re.I)), None)
         if not key:
-            require(not re.search("标题|亮点|五点|title|highlight|bullet|search terms|^ST", label, re.I),
+            require(not re.search("标题|亮点|五点|title|highlight|bullet|search terms|^ST|描述|description", label, re.I),
                     "存在合并栏或未知版本，先核对栏目")
             continue
         require(key not in found, f"{key} 有多个候选，先选定")
@@ -86,6 +94,26 @@ def parse(text):
             errors[key] = str(exc)
     require(found, "未找到可识别的 Listing 栏")
     return found, fields, errors
+
+
+def source_sku(data):
+    """Bind only a fresh page property, never the caller's output row key."""
+    candidates = []
+    header, sep, _ = data["content"].partition("<content>")
+    sources = [data.get("properties", {})]
+    if sep:
+        properties = re.findall(r"(?s)<properties>\s*(.*?)\s*</properties>", header)
+        require(len(properties) <= 1, "页面属性重复")
+        if properties and "赛狐" in properties[0]:
+            sources.append(json.loads(properties[0]))
+    for props in sources:
+        require(isinstance(props, dict), "需提供完整页面属性对象")
+        for key, value in props.items():
+            if re.fullmatch(r"赛狐\s*SKU", key.strip(), re.I) and value is not None and value != "":
+                require(isinstance(value, str) and value.strip(), "赛狐 SKU 需为非空文本")
+                candidates.append(value.strip())
+    require(len(set(candidates)) <= 1, "赛狐 SKU 不一致，重新读取核实")
+    return candidates[0] if candidates else None
 
 
 def card(data):
@@ -156,10 +184,11 @@ def save_st(cache, identity, fields):
 
 def run(action, data, cache=CACHE):
     text, blocks, fields, errors, identity = card(data)
-    snapshot = digest([identity, {k: b[0] for k, b in blocks.items()}])
+    seller_sku = source_sku(data)
+    snapshot = digest([identity, seller_sku, {k: b[0] for k, b in blocks.items()}])
     if action == "inspect":
         return {"page_id": UUID(data["page_id"]).hex, "site": data["site"],
-                "variant": data.get("variant", ""),
+                "variant": data.get("variant", ""), "seller_sku": seller_sku,
                 "snapshot": snapshot, "fields": fields, "issues": errors,
                 "st_status": state(identity, fields, errors, cache)}
     scope = data["scope"]
@@ -179,9 +208,13 @@ def run(action, data, cache=CACHE):
     draft = data["draft"]
     require(isinstance(draft, dict), "需提供已确认文案")
     if scope == "st":
-        require(data.get("fit", {}).get("search_terms") == draft["st"] and
-                0 < data["fit"]["amazon_counted_bytes"] < data["fit"]["limit_exclusive"],
-                "ST 须与字节脚本结果一致")
+        st, fit = draft.get("st"), data.get("fit")
+        require(isinstance(st, str) and isinstance(fit, dict), "需提供 ST 与字节核验结果")
+        count = len(st.replace(" ", "").encode("utf-8"))
+        require(fit.get("search_terms") == st and 0 < count < 250 and
+                type(fit.get("amazon_counted_bytes")) is int and count == fit["amazon_counted_bytes"]
+                and type(fit.get("limit_exclusive")) is int and count < fit["limit_exclusive"] <= 250,
+                "ST 须与实际 UTF-8 字节数一致且低于平台上限")
     require(set(draft) == set(keys), "字段与授权范围不符")
     require(not errors.keys() & set(keys), "目标栏有复杂内容，不自动覆盖")
     missing = set(keys) - blocks.keys()

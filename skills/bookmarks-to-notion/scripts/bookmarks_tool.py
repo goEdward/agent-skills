@@ -9,6 +9,8 @@ clean Amazon / 1688 URLs.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import tempfile
 from contextlib import contextmanager
 import json
 import os
@@ -25,9 +27,9 @@ DEFAULT_CACHE_PATH = (
 )
 
 AMAZON_ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.IGNORECASE)
-AMAZON_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*(amazon\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2}))")
+AMAZON_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*(amazon\.(?:com|ca|com\.mx|com\.br|co\.uk|de|fr|it|es|nl|pl|se|com\.be|ie|co\.jp|in|sg|com\.au|ae|sa|com\.tr|eg|co\.za))")
 OFFER_1688_RE = re.compile(r"/offer/(\d+)(?:\.html)?/?", re.IGNORECASE)
-URL_EXTRACT_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]+", re.IGNORECASE)
+URL_EXTRACT_RE = re.compile(r"""https?://[^\s<>"'，；。、《》]+""", re.IGNORECASE)
 
 MACOS_APP_NAMES: dict[str, str] = {
     "chrome": "Google Chrome",
@@ -114,14 +116,22 @@ def load_bookmarks_json(path: Path) -> dict[str, Any]:
 
 def iter_folders(data: dict[str, Any]) -> list[dict[str, Any]]:
     folders: list[dict[str, Any]] = []
-    roots = data.get("roots", {})
+    if not isinstance(data, dict) or not isinstance(data.get("roots"), dict):
+        raise ValueError("Invalid bookmark roots")
+    roots = data["roots"]
+
+    def children_of(node):
+        children = node.get("children", []) if isinstance(node, dict) else None
+        if not isinstance(children, list) or any(not isinstance(item, dict) for item in children):
+            raise ValueError("Invalid bookmark children")
+        return children
 
     def walk(node: dict[str, Any], parts: list[str], root_key: str) -> None:
         if node.get("type") != "folder":
             return
         name = str(node.get("name") or "")
         next_parts = parts + ([name] if name else [])
-        children = node.get("children") or []
+        children = children_of(node)
         url_count = sum(1 for item in children if item.get("type") == "url")
         folders.append(
             {
@@ -138,25 +148,25 @@ def iter_folders(data: dict[str, Any]) -> list[dict[str, Any]]:
                 walk(child, next_parts, root_key)
 
     for root_key, root_node in roots.items():
-        if isinstance(root_node, dict):
-            for child in root_node.get("children") or []:
-                if isinstance(child, dict) and child.get("type") == "folder":
-                    walk(child, [], root_key)
+        for child in children_of(root_node):
+            if child.get("type") == "folder":
+                walk(child, [], root_key)
     return folders
 
 
 def find_folder(data: dict[str, Any], query: str) -> dict[str, Any]:
     normalized = query.strip().strip("/")
     folders = iter_folders(data)
+    by_id = [f for f in folders if normalized and f["id"] == normalized]
+    if len(by_id) > 1:
+        raise ValueError("Ambiguous folder ID")
+    if by_id:
+        return by_id[0]
     exact_path = [f for f in folders if f["path"] == normalized]
     if len(exact_path) == 1:
         return exact_path[0]
     if len(exact_path) > 1:
         raise ValueError(f"Multiple folders matched path '{normalized}': {[f['id'] for f in exact_path]}")
-
-    by_id = [f for f in folders if f["id"] == normalized]
-    if len(by_id) == 1:
-        return by_id[0]
 
     by_name = [f for f in folders if f["name"] == normalized]
     if len(by_name) == 1:
@@ -169,16 +179,17 @@ def find_folder(data: dict[str, Any], query: str) -> dict[str, Any]:
 
 def clean_product_url(raw_url: str) -> dict[str, Any]:
     parsed = urlparse(raw_url)
-    host = parsed.hostname or ""
+    host = parsed.hostname if parsed.scheme in ("http", "https") and parsed.username is None else ""
+    host = host or ""
     if marketplace := AMAZON_HOST_RE.fullmatch(host):
         match = AMAZON_ASIN_RE.search(parsed.path or "")
         if match:
             asin = match.group(1).upper()
             qs = parse_qs(parsed.query)
             kept: list[str] = []
-            if "th" in qs and qs["th"]:
+            if qs.get("th") in (["1"], ["0"]):
                 kept.append(f"th={qs['th'][0]}")
-            if "psc" in qs and qs["psc"]:
+            if qs.get("psc") in (["1"], ["0"]):
                 kept.append(f"psc={qs['psc'][0]}")
             suffix = ("?" + "&".join(kept)) if kept else ""
             return {
@@ -226,7 +237,11 @@ def incoming_identity(item: dict[str, Any]) -> tuple[str, ...]:
     url = item.get("clean_url") or item.get("raw_url") or item.get("url")
     if not isinstance(url, str):
         raise ValueError("Each incoming item must contain a URL")
-    return link_identity(url)
+    identities = [link_identity(item[key]) for key in ("raw_url", "clean_url", "url") if item.get(key)]
+    products = {identity for identity in identities if identity[0] != "url"}
+    if len(products) > 1:
+        raise ValueError("Conflicting incoming product links")
+    return next(iter(products), link_identity(url))
 
 
 def check_links(
@@ -234,6 +249,10 @@ def check_links(
 ) -> list[dict[str, Any]]:
     pages_by_link: dict[tuple[str, ...], dict[str, None]] = {}
     for record in existing:
+        page = record.get("page_url")
+        if not isinstance(page, str) or not page.strip() or re.search(r"\s", page):
+            raise ValueError("Missing or invalid card address")
+        link_identity(page)
         key = link_identity(record["url"])
         pages_by_link.setdefault(key, {})[record["page_url"]] = None
 
@@ -287,7 +306,12 @@ def resolve_single_bookmarks_file(
         path = Path(bookmarks_file).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Bookmarks file not found: {path}")
-        return (browser or "custom", profile or path.parent.name, path)
+        if browser or profile:
+            for family, directory, candidate in discover_bookmark_files(browser, profile):
+                if candidate.resolve() == path:
+                    return family, directory, path
+            raise ValueError("Bookmarks file does not match selected browser/profile")
+        return ("custom", path.parent.name, path)
     matches = discover_bookmark_files(browser_filter=browser, profile_filter=profile)
     if not matches:
         raise FileNotFoundError(
@@ -305,7 +329,8 @@ def cmd_list_folders(args: argparse.Namespace) -> int:
     for family, profile, path in files:
         try:
             data = load_bookmarks_json(path)
-        except Exception as exc:
+            folders_read = iter_folders(data)
+        except (OSError, ValueError, RecursionError) as exc:
             output.append({"browser": family, "profile": profile, "error": str(exc)})
             continue
         folders = [
@@ -314,7 +339,7 @@ def cmd_list_folders(args: argparse.Namespace) -> int:
                 "path": f["path"],
                 "url_count": f["url_count"],
             }
-            for f in iter_folders(data)
+            for f in folders_read
             if (not args.non_empty) or f["url_count"] > 0
         ]
         output.append(
@@ -368,7 +393,7 @@ def cmd_export(args: argparse.Namespace) -> int:
 def parse_url_inputs(raw_inputs: list[str], only_products: bool = False, dedupe: bool = False) -> list[dict[str, Any]]:
     urls: list[str] = []
     for chunk in raw_inputs:
-        found = URL_EXTRACT_RE.findall(chunk)
+        found = URL_EXTRACT_RE.findall(re.sub(r"[,;](?=https?://)", " ", chunk, flags=re.I))
         if found:
             urls.extend(found)
         elif chunk.strip().startswith(("http://", "https://")):
@@ -434,24 +459,15 @@ def read_macos_browser_tabs(browser_family: str) -> list[dict[str, Any]]:
         raise ValueError(f"Unsupported browser for tab listing: {browser_family}")
     if not is_browser_running(browser_family):
         return []
-    script = (
-        f'tell application "{app_name}"\n'
-        'set outLines to {}\n'
-        'set wIdx to 0\n'
-        'repeat with w in windows\n'
-        '  set wIdx to wIdx + 1\n'
-        '  set tIdx to 0\n'
-        '  repeat with t in tabs of w\n'
-        '    set tIdx to tIdx + 1\n'
-        '    set end of outLines to (wIdx as string) & tab & (tIdx as string) & tab & (URL of t) & tab & (title of t)\n'
-        '  end repeat\n'
-        'end repeat\n'
-        'set AppleScript\'s text item delimiters to linefeed\n'
-        'return outLines as string\n'
-        'end tell'
-    )
+    script = f"""
+    const windows = Application({json.dumps(app_name)}).windows();
+    const rows = [];
+    windows.forEach((win, wi) => win.tabs().forEach((tab, ti) =>
+      rows.push({{window_index: wi+1, tab_index: ti+1, url: tab.url(), title: tab.title()}})));
+    JSON.stringify(rows);
+    """
     proc = subprocess.run(
-        ["osascript", "-e", script],
+        ["osascript", "-l", "JavaScript", "-e", script],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -460,23 +476,9 @@ def read_macos_browser_tabs(browser_family: str) -> list[dict[str, Any]]:
     )
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"Failed to inspect open tabs in {app_name}")
-    records: list[dict[str, Any]] = []
-    for line in proc.stdout.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t", 3)
-        if len(parts) < 3:
-            continue
-        w_idx, t_idx, url = parts[0], parts[1], parts[2]
-        title = parts[3] if len(parts) > 3 else ""
-        records.append(
-            {
-                "window_index": int(w_idx) if w_idx.isdigit() else w_idx,
-                "tab_index": int(t_idx) if t_idx.isdigit() else t_idx,
-                "url": url,
-                "title": title,
-            }
-        )
+    records = json.loads(proc.stdout)
+    if not isinstance(records, list) or not all(isinstance(r, dict) and isinstance(r.get("url"), str) for r in records):
+        raise ValueError("Malformed browser tab data")
     return records
 
 
@@ -548,32 +550,59 @@ def cmd_check_links(args: argparse.Namespace) -> int:
 
 def resolve_cache_path(cache_file: str | None) -> Path:
     if cache_file:
-        return Path(cache_file).expanduser().resolve()
+        return Path(cache_file).expanduser().absolute()
     return DEFAULT_CACHE_PATH
 
 
-def load_sync_cache(path: Path) -> dict[str, Any]:
+def load_sync_cache(path: Path, *, warnings: list[str] | None = None) -> dict[str, Any]:
+    if path.is_symlink():
+        raise ValueError("Refusing symbolic link cache")
     if not path.is_file():
         return {"version": 1, "databases": {}}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("databases"), dict):
-            return data
-    except (OSError, ValueError):
-        pass
-    return {"version": 1, "databases": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or type(data.get("version", 1)) is not int
+            or data.get("version", 1) != 1 or not isinstance(data.get("databases"), dict)):
+        raise ValueError("Unsupported cache schema. Preserve the file and rebuild from Notion.")
+    for name, db in list(data["databases"].items()):
+        if not isinstance(db, dict) or not isinstance(db.get("cards"), dict):
+            if warnings is None:
+                raise ValueError("Invalid database cache. Preserve it and rebuild from Notion.")
+            warnings.append("Invalid database cache ignored. Rebuild from Notion before updating.")
+            del data["databases"][name]
+            continue
+        for key, card in list(db["cards"].items()):
+            if (not key.strip() or not isinstance(card, dict) or not isinstance(card.get("links"), list)
+                    or not isinstance(card.get("last_edited", ""), str)):
+                if warnings is None:
+                    raise ValueError("Invalid card cache. Preserve it and rebuild from Notion.")
+                warnings.append("Invalid card cache ignored. Read the card again before rebuilding.")
+                del db["cards"][key]
+    data["version"] = 1
+    return data
 
 
 def save_sync_cache(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if os.name != "nt":
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-    os.replace(tmp_path, path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def cache_revision(entry):
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+
+
+def page_address(row):
+    if not isinstance(row, dict):
+        raise ValueError("Invalid card row")
+    page = row.get("page_url") or row.get("url")
+    if not isinstance(page, str) or not page.strip():
+        raise ValueError("Missing card address; partial input cannot be used for pruning")
+    return page.strip()
 
 
 def normalize_cached_links(raw_links: list[str]) -> list[str]:
@@ -606,10 +635,14 @@ def cache_diff(
     unchanged_count = 0
     seen_page_urls: set[str] = set()
 
+    unique = {}
     for row in rows:
-        page_url = str(row.get("page_url") or row.get("url") or "").strip()
-        if not page_url:
-            continue
+        page_url = page_address(row)
+        if page_url in unique and unique[page_url].get("last_edited") != row.get("last_edited"):
+            unique[page_url] = dict(row, last_edited="")
+        else:
+            unique[page_url] = row
+    for page_url, row in unique.items():
         seen_page_urls.add(page_url)
         last_edited = str(row.get("last_edited") or "").strip()
         cached = cached_cards.get(page_url)
@@ -633,6 +666,7 @@ def cache_diff(
     removed_pages = [url for url in cached_cards if url not in seen_page_urls]
     return {
         "database_id": database_id,
+        "base_revision": cache_revision(db_entry),
         "total_rows": len(seen_page_urls),
         "unchanged_count": unchanged_count,
         "stale_count": len(stale_pages),
@@ -647,17 +681,23 @@ def cache_update(
     database_id: str,
     cards: list[dict[str, Any]],
     prune_pages: list[str] | None = None,
+    base_revision: str | None = None,
 ) -> dict[str, Any]:
     databases = cache_data.setdefault("databases", {})
+    current = databases.get(database_id, {})
+    if base_revision is not None and base_revision != cache_revision(current):
+        raise ValueError("Cache changed. Run cache-diff again.")
+    if prune_pages and not base_revision:
+        raise ValueError("Pruning requires base_revision from cache-diff")
+    if base_revision is None and any(page_address(c) in current.get("cards", {}) for c in cards):
+        raise ValueError("Replacing cached cards requires base_revision")
     db_entry = databases.setdefault(database_id, {"updated_at": "", "cards": {}})
     stored_cards = db_entry.setdefault("cards", {})
 
     updated = 0
     stale = []
     for card in cards:
-        page_url = str(card.get("page_url") or card.get("url") or "").strip()
-        if not page_url:
-            continue
+        page_url = page_address(card)
         try:
             links = normalize_cached_links(card.get("links"))
         except ValueError:
@@ -690,15 +730,22 @@ def cache_update(
 def cmd_cache_diff(args: argparse.Namespace) -> int:
     data = json.loads(sys.stdin.buffer.read())
     path = resolve_cache_path(args.cache_file)
-    cache_data = load_sync_cache(path)
+    warnings = []
+    cache_data = load_sync_cache(path, warnings=warnings)
     incoming = None
     if "incoming" in data and not args.full:
         incoming = data["incoming"]
         if not isinstance(incoming, list):
             raise ValueError("incoming must be an array")
-    result = cache_diff(cache_data, str(data["database_id"]), list(data.get("rows") or []), incoming)
+    if not isinstance(data.get("rows"), list):
+        raise ValueError("cache-diff requires a complete rows array")
+    result = cache_diff(cache_data, str(data["database_id"]), data["rows"], incoming)
     if incoming is not None:
         result["filtered"] = True
+    if warnings:
+        result["cache_warnings"] = sorted(set(warnings))
+        result["rebuild_required"] = True
+        result.pop("base_revision", None)
     result["cache_exists"] = path.is_file()
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -708,7 +755,9 @@ def cmd_cache_diff(args: argparse.Namespace) -> int:
 def cache_lock(path: Path):
     """Lock a stable sibling: the cache inode changes on every replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(path.name + ".lock").open("a+b") as handle:
+    lock = path.with_name(path.name + ".lock")
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+b") as handle:
         if os.name == "nt":
             import msvcrt
             handle.seek(0)
@@ -730,6 +779,7 @@ def cmd_cache_update(args: argparse.Namespace) -> int:
             str(data["database_id"]),
             list(data.get("cards") or []),
             list(data.get("prune_pages") or []),
+            data.get("base_revision"),
         )
         save_sync_cache(path, cache_data)
     print(json.dumps(summary, ensure_ascii=False))
@@ -790,6 +840,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

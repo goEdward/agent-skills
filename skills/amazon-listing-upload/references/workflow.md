@@ -28,3 +28,11 @@
 仅在指定卡片资料时使用。对来自卡片的行，给该行添加 notion 对象，包含共享 inspect 返回的 page_id（32 位无连字符）、variant、snapshot，以及 fields 对象。fields 按本次实际写入的列键映射来源，如 `{"title":"title","point1":"bullet1","keywords":"st"}`。所有从卡片采用的文案均须映射，允许 title、highlights、bullet1 到 bullet5、description、description_code 和 st，不能借用其他子体的 SKU 或复制到未授权列。无文案的纯属性更新无需此映射。
 
 每次 review 和 write 在原命令末尾追加 `--cards "最新检查.json"`，内容是以准确 SKU 为键、以本次共享 inspect 完整输出为值的对象。写入前必须从 Notion 重新读取生成，不能复用预览时的旧文件。多变体时先核实赛狐 SKU 与各自 variant 对应关系。只在用户确认采用当前非 current 的 ST 后把该状态字符串写入该行 notion.st_ack，再运行 review。用户要重新生成时暂停，由用户另行点名。临时文件存仓库外并用后清理，计划保留审核依据。未使用卡片的原流程不变。
+
+## 复核约束
+
+归档前核查 occupied 内全部工作表、隐藏区域和预览外数据。确认空白原件后在归档命令附加 --blank-ack 完整文件哈希。输出只放在私人目录，Windows 核对继承权限。先生成审计再发布草稿，中断后只有两者齐全且草稿哈希与 output_sha256 一致才可用。
+
+模板操作仅接受已知新建、更新、部分更新值。数字字段可填写 min、max、integer，商品编号必须为文本。按已核实的变体属性列键填写 variation_fields 数组。review 列出 warnings 和 unresolved，未决时不会签发确认码。核实隐藏列、筛选范围、公式重算等后，将逐项确认过的 warnings 原文放入计划 acknowledged_warnings 数组再预览。写出后另行在副本中重算、验收公式和筛选范围。
+
+每次 inspect 传入最新页面属性对象 properties 或保留页面中的 JSON 格式 properties 标签，核对返回的 seller_sku。禁止从字典键反推、手动补写或复用旧快照。取不到属性或同一变体重复绑定时先核实。标题、五点序号、关键词、描述必须对应实际机器字段，未知字段需先确认支持。
