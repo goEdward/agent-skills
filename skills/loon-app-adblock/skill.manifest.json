@@ -1,0 +1,21 @@
+{
+  "name": "loon-app-adblock",
+  "version": "1.0.0",
+  "description": "Diagnose and verify per-app ad blocking in Loon, then package standalone plugins.",
+  "agents": [
+    "antigravity",
+    "codex",
+    "claude"
+  ],
+  "platforms": [
+    "mac",
+    "win",
+    "linux"
+  ],
+  "entry": "SKILL.md",
+  "repository": "https://github.com/goEdward/agent-skills",
+  "sourcePath": "skills/loon-app-adblock",
+  "optInOnly": true,
+  "localSecretsTemplate": "templates/publish.example.json",
+  "localSecretsTarget": "~/.config/agent-secrets/loon-app-adblock/publish.json"
+}
