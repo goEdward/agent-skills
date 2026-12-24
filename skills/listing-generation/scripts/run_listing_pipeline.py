@@ -108,6 +108,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -419,6 +420,12 @@ def normalize_strategy_values(
     if not isinstance(competitors, list):
         raise ValueError(f"{field}.competitors must be a list")
 
+    for item in [target, *competitors]:
+        if isinstance(item, dict) or (isinstance(item, list) and any(
+                isinstance(part, (list, dict, tuple, set)) for part in item)):
+            raise ValueError(f"{field}: nested values are not valid for {strategy}")
+        if strategy == "min_count" and isinstance(item, list):
+            raise ValueError(f"{field}: min_count requires numeric scalars, use set_intersection for component lists")
     normalized_competitors: list[object] = list(competitors)
     if strategy == "exact":
         target = exact_value(target, f"{field}.target")
@@ -718,6 +725,23 @@ def compact_parts(data: dict[str, object]) -> tuple[
             )
         fallback = str(decision.get("use_text", raw.get("claim", field))).strip()
         use_text = first_listing_match(matches, fallback)
+        # Check the decision value itself, before a custom rendering can mask a conflict.
+        evidence = str(decision["value"])
+        evidence_pairs = {
+            (validate_final.normalize_numeric_token(m.group(1), marketplace), validate_final.canonical_unit(m.group(2)))
+            for m in validate_final.extract_measurement_matches(evidence, marketplace)
+        }
+        materials = r"\b(?:glass|glas|copolyester|steel|stahl|edelstahl|aluminum|aluminium|silicone|silikon|wood|holz|ceramic|keramik|plastic|kunststoff)\b"
+        evidence_material = set(re.findall(materials, evidence.casefold()))
+        for rendering in [fallback, *matches.values()]:
+            pairs = {
+                (validate_final.normalize_numeric_token(m.group(1), marketplace), validate_final.canonical_unit(m.group(2)))
+                for m in validate_final.extract_measurement_matches(rendering, marketplace)
+            }
+            rendered_material = set(re.findall(materials, rendering.casefold()))
+            if ((evidence_pairs and pairs and not pairs.issubset(evidence_pairs))
+                    or (evidence_material and rendered_material and evidence_material.isdisjoint(rendered_material))):
+                raise StructuredPipelineFailure("CONSENSUS_DECISION", f"{field}: wording contradicts source evidence")
         claims.append({
             "claim": str(raw.get("claim", fallback)).strip() or fallback,
             "claim_zh": str(raw.get("claim_zh", "")).strip(),
@@ -781,6 +805,8 @@ def compact_parts(data: dict[str, object]) -> tuple[
         claim["locations"] = list(matches)
         claim["location_matches"] = matches
         claim["translation_location_matches"] = translation_matches
+        if matches and claim_review.classify_claim(marketplace, claim).get("group") == "A" and not claim.get("conflict"):
+            raise StructuredPipelineFailure("RISK_MAPPING", "Ordinary facts must pass the facts evidence checks")
         claims.append(claim)
 
     exclusions = data.get("exclusions", [])
@@ -938,7 +964,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
             renderings = [renderings]
         if not isinstance(renderings, list):
             raise ValueError("pending_facts.blocked_renderings must be a list or string")
-        for rendering in renderings:
+        for rendering in [*renderings, pending["claim"], pending["claim_zh"]]:
             term = str(rendering).strip()
             if term:
                 pending_blocked.append({
@@ -1098,10 +1124,11 @@ def run(data: dict[str, object]) -> dict[str, object]:
             if item["status"] in USED_STATUSES
         ])
         target_supported = sum(item.get("source") == "target" for item in used_a)
-        confirmed_b = len(unique_publication_claims([
+        used_b = [
             item for item in claim_result["b_claims"]
             if item["status"] == "confirmed_use"
-        ]))
+        ]
+        confirmed_b = len(unique_publication_claims(used_a + used_b)) - len(used_a)
         evidence_result["publication_counts"] = {
             "target_supported": target_supported,
             "group_a": len(used_a) - target_supported,
@@ -1115,6 +1142,10 @@ def run(data: dict[str, object]) -> dict[str, object]:
         ) or units < 3
     scope = str(final.get("scope", "full_listing"))
     final["claim_audit"] = copy.deepcopy(claim_result["validator_claim_audit"])
+    for claim in claim_result["a_claims"]:
+        for term in claim.get("retired_terms", []):
+            if term:
+                final.setdefault("pending_blocked_terms", []).append({"term": term, "match": "phrase"})
     raw_blocked = final.get("blocked_terms", [])
     if not isinstance(raw_blocked, list):
         raise ValueError("draft.blocked_terms must be a list")
@@ -1130,6 +1161,17 @@ def run(data: dict[str, object]) -> dict[str, object]:
     )
     if not isinstance(final.get("keywords", []), list):
         raise ValueError("draft.keywords must be a list")
+    trusted_forms = {}
+    priorities = {tuple(kwfreq.tokens(spec["term"])) for spec in priority_specs}
+    for spec in [*keyword_specs, *priority_specs]:
+        trusted_forms.setdefault(tuple(kwfreq.tokens(spec["term"])), []).extend(spec.get("variants", []))
+    for item in final.get("keywords", []):
+        if isinstance(item, dict):
+            key = tuple(kwfreq.tokens(str(item.get("phrase", ""))))
+            if key in trusted_forms:
+                item["variants"] = list(dict.fromkeys(trusted_forms[key]))
+                if item.get("source") == "user_priority" and key not in priorities:
+                    item["source"] = "competitor"
     existing_terms = {
         tuple(kwfreq.tokens(str(item.get("phrase", ""))))
         for item in final.get("keywords", []) if isinstance(item, dict)

@@ -60,7 +60,7 @@ Input schema:
                "locations": ["Bullet 1"]}
     }
   },
-  "confirmation_text": "A全部确认\nA删除：A4\nA修改：A2 = fits Auron M5\nB已核实并启用：B1\nB暂不使用：B2"
+  "confirmation_text": "A全部确认\nA删除：A4\nA修改：A2 = fits Auron M5 || 适配 Auron M5\nB已核实并启用：B1\nB暂不使用：B2"
 }
 
 Low/medium-risk attributes, compatibility, routine use, and care become Group
@@ -319,6 +319,7 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
         "reason": "",
     }
 
+    conflict = conflict or conflicting > 0
     if conflict and core_identity:
         result.update(group="BLOCK", status="clarify_core", reason="核心产品身份存在冲突")
         return result
@@ -341,6 +342,9 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
         or proposed_high_risk
         or (original_high_risk and not adjusted)
     )
+    if conflict:
+        result.update(group="A", status="omit", reason="具体值存在冲突，请先核实")
+        return result
     if high_risk:
         result.update(
             group="B",
@@ -349,8 +353,8 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
         )
         return result
 
-    if conflict:
-        result.update(group="A", status="omit", reason="具体值存在冲突；请改用无冲突共同上位值或自动省略")
+    if "support_count" in claim and not support and not seller_confirmed:
+        result.update(group="A", status="omit", reason="没有支持该事实的来源")
         return result
 
     if claim_type == "compatibility":
@@ -446,6 +450,7 @@ def normalize_pending_fact(raw: dict[str, object], index: int) -> dict[str, obje
         "id": f"P{index}",
         "claim": claim,
         "claim_zh": str(raw.get("claim_zh", "")).strip(),
+        "blocked_renderings": raw.get("blocked_renderings", []),
         "confirmation_needed": str(
             raw.get("confirmation_needed", "请卖家确认准确值")
         ).strip() or "请卖家确认准确值",
@@ -470,7 +475,7 @@ def classify(data: dict[str, object]) -> dict[str, object]:
         support = claim_count(raw, "support_count")
         eligible = claim_count(raw, "eligible_count")
         conflicting = claim_count(raw, "conflicting_count")
-        if eligible and support + conflicting > eligible:
+        if "eligible_count" in raw and support + conflicting > eligible:
             raise ValueError("claim support_count + conflicting_count exceeds eligible_count")
         for expanded in expand_claim(raw, marketplace):
             result = classify_claim(marketplace, expanded)
@@ -617,6 +622,13 @@ def parse_confirmation_text(value: object) -> dict[str, object]:
         action, payload = sep.group(1), sep.group(2).strip()
         if action in {"A删除", "B已核实并启用", "B暂不使用"}:
             ids = split_ids(payload)
+            id_text = payload
+            if action == "A删除":
+                id_text = re.sub(r"^删除\s*", "", payload)
+            elif action == "B已核实并启用":
+                id_text = re.sub(r"\s*已核实$", "", payload)
+            if ids and not re.fullmatch(r"[AB]\d+(?:(?:\s*[,，、;；和及]\s*|\s+)[AB]\d+)*", id_text, re.I):
+                raise ValueError("Confirmation must contain only complete claim IDs")
             if payload and not ids and payload.casefold() not in EMPTY_CONFIRMATION_SENTINELS:
                 raise ValueError(f"{action} contains no valid claim IDs: {payload!r}")
             target_key = {
@@ -634,7 +646,15 @@ def parse_confirmation_text(value: object) -> dict[str, object]:
             if not match:
                 raise ValueError("A修改 must use: A修改：A2 = replacement wording")
             claim_id, wording = match.group(1).upper(), match.group(2).strip()
+            if claim_id in result["modify"]:
+                raise ValueError(f"Duplicate modification for {claim_id}")
+            wording, sep, translation = wording.partition("||")
+            wording = wording.strip()
+            if not wording or (sep and not translation.strip()):
+                raise ValueError("A修改 requires complete replacement wording")
             result["modify"][claim_id] = {"use_text": wording, "match_text": wording}
+            if sep:
+                result["modify"][claim_id]["claim_zh"] = translation.strip()
             recognized += 1
     if not recognized:
         raise ValueError("confirmation_text contains no recognized confirmation action")
@@ -677,6 +697,8 @@ def apply_confirmation(result: dict[str, object], raw: object) -> None:
     for claim_id in delete_ids:
         claim = get_claim(claim_id, "A")
         claim.update(
+            retired_terms=[*claim["location_matches"].values(), *claim["translation_location_matches"].values(),
+                           claim["claim_zh"]],
             status="omit",
             seller_confirmed=False,
             block_term=str(claim.get("match_text", "")) or str(claim.get("use_text", "")),
@@ -719,6 +741,17 @@ def apply_confirmation(result: dict[str, object], raw: object) -> None:
                 strip_non_commercial_disclaimer(candidate), UNSUPPORTED_MARKETING_PATTERNS
             ):
                 raise ValueError(f"confirmation.modify.{claim_id} retains unsupported marketing wording")
+        translated = str(change.get("claim_zh", "")).strip()
+        if claim.get("claim_zh") and not translated:
+            raise ValueError("A修改 requires revised claim_zh and translated locations or regenerated bilingual facts")
+        if translated:
+            previous = claim["claim_zh"]
+            if previous == translated and claim["use_text"] != use_text:
+                raise ValueError("A修改 requires a revised translation")
+            claim["retired_terms"] = [word for word in
+                (previous, *claim["translation_location_matches"].values()) if word not in translated]
+            claim["claim_zh"] = translated
+            claim["claim"] = use_text
         claim.update(
             use_text=use_text,
             match_text=match_text,
@@ -736,6 +769,11 @@ def apply_confirmation(result: dict[str, object], raw: object) -> None:
             claim["location_matches"] = {
                 str(location): match_text for location in dict(claim["location_matches"])
             }
+        if translated:
+            zh_map = change.get("translation_location_matches") or {loc: translated for loc in claim["location_matches"]}
+            if not isinstance(zh_map, dict) or set(zh_map) != set(claim["location_matches"]):
+                raise ValueError("A修改 requires translated locations")
+            claim["translation_location_matches"] = zh_map
 
 
 def md_escape(value: object) -> str:
@@ -843,7 +881,7 @@ def render_markdown(result: dict[str, object]) -> str:
         "B暂不使用：",
         "```",
         "",
-        "修改时每项单独一行，例如：`A修改：A2 = 修改后的完整表达`。",
+        "修改时每项单独一行，例如：`A修改：A2 = 修改后的完整表达 || 对应中文`。",
     ])
     return "\n".join(lines)
 

@@ -242,7 +242,7 @@ def _validate_verdict(payload: dict[str, Any], row: dict[str, Any], verdict: dic
         raise ReviewError(f"{candidate_id}: protected candidate cannot be approved")
     if _text(row.get("negative_decision_tier")) in {"protected_review_only", "protected"}:
         raise ReviewError(f"{candidate_id}: protected decision tier cannot be approved")
-    if any(float(row.get(key) or 0) > 0 for key in ("orders", "recent_orders", "historical_orders", "supporting_orders")):
+    if not RENDERER.confirmed_zero_orders(row):
         raise ReviewError(f"{candidate_id}: converting or historical candidate cannot be approved")
     if row.get("is_asin") or row.get("product_targeting") or _looks_like_product_target(row):
         raise ReviewError(f"{candidate_id}: ASIN/product target cannot become a keyword negative")
@@ -313,14 +313,25 @@ def _validated_engine_negatives(payload: dict[str, Any]) -> list[dict[str, Any]]
         if not gate_ready:
             raise ReviewError("conditional isolation negative is not ready")
         term = _normalized(row.get("search_term"))
+        planned = payload["sections"]["section_3"]["new_campaign_plan"]["rows"]
+        if _normalized(gate["keyword"]) != term or not any(
+            item.get("family") == "manual_exact" and _normalized(item.get("keyword")) == term
+            and _text(item.get("campaign_group_id")) == _text(gate["exact_group"])
+            for item in planned
+        ):
+            raise ReviewError("Missing matching exact coverage in the campaign plan")
         for record in (payload.get("semantic_review") or {}).get("protection_records", []) or []:
             if isinstance(record, dict) and _normalized(record.get("term")) == term:
+                if record.get("reason") == "exact_candidate":
+                    continue
                 raise ReviewError("conditional isolation negative conflicts with a protected term")
         approved.append(copy.deepcopy(row))
     return approved
 
 
 def validate_review(payload: dict[str, Any], review: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if payload.get("action_required") is not None:
+        raise ReviewError("Resolve action_required before finalizing the report")
     review = _assert_review_shape(review)
     semantic = payload.get("semantic_review")
     if not isinstance(semantic, dict):

@@ -65,4 +65,4 @@ B已核实并启用：
 B暂不使用：
 ```
 
-Enable only explicitly listed B IDs. For `A修改`, use one complete replacement per line: `A修改：A2 = replacement wording`.
+Enable only explicitly listed B IDs. Use a list of complete IDs without comments or ranges. For bilingual claims, put the source and revised Chinese wording together on one line, e.g. `A修改：A2 = Blue || 蓝色`. Update both fields in the draft. Deleted claims must also disappear from the translation.

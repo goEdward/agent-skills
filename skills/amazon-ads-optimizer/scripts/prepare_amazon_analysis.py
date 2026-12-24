@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import unicodedata
 import csv
 import importlib.util
 import json
@@ -26,6 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from input_values import (
+    load_unique_json, product_id, validate_currency,
     bounded_identifier_in_text,
     is_missing,
     normalize_positive_range,
@@ -60,7 +62,6 @@ class ActionArgumentParser(argparse.ArgumentParser):
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 USER_SECRETS_PRODUCT_DB = Path.home() / ".config" / "agent-secrets" / "amazon-ads-optimizer" / "products.json"
-LOCAL_PRODUCT_DB = SKILL_DIR / "references" / "products.json"
 DECISION_POLICY_PATH = SKILL_DIR / "references" / "decision_policy.json"
 REPORT_RENDERER = SKILL_DIR / "scripts" / "render_amazon_report.py"
 DECISION_POLICY = json.loads(DECISION_POLICY_PATH.read_text(encoding="utf-8"))
@@ -108,7 +109,7 @@ CANONICAL_COLUMN_ALIASES = {
     "日期": ["日期", "Date", "Datum"],
     "广告位": ["广告位", "Placement", "Platzierung"],
     "竞价策略": ["竞价策略", "Bidding Strategy", "Gebotsstrategie"],
-    "默认调整": ["默认调整", "Placement Adjustment", "Platzierungsanpassung"],
+    "默认调整": ["默认调整", "广告位溢价", "广告位调整", "Placement Adjustment", "Platzierungsanpassung"],
     "店铺名称": ["店铺名称", "Store", "Shop", "Shopname"],
 }
 NUMERIC_CANONICAL_COLUMNS = {
@@ -301,6 +302,8 @@ PRODUCT_IMPORTANT_COLUMNS = [
     "毛利率",
     "ROI",
     "FBA可售",
+    "累计好评数",
+    "累计中查评数",
 ]
 
 PRODUCT_ADDITIVE_COLUMNS = {
@@ -334,8 +337,6 @@ PRODUCT_ADDITIVE_COLUMNS = {
     "总收入",
     "总支出",
     "毛利润",
-    "累计好评数",
-    "累计中查评数",
     "新增好评数",
     "新增中查评数",
 }
@@ -379,9 +380,7 @@ def default_product_db() -> Path:
     override = os.environ.get("AMAZON_ADS_PRODUCT_DB")
     if override:
         return Path(override).expanduser()
-    if USER_SECRETS_PRODUCT_DB.exists() or not LOCAL_PRODUCT_DB.exists():
-        return USER_SECRETS_PRODUCT_DB
-    return LOCAL_PRODUCT_DB
+    return USER_SECRETS_PRODUCT_DB
 
 
 def json_default(value: Any) -> Any:
@@ -818,7 +817,7 @@ def select_daily_analysis_windows(
             "baseline_tables": baseline_tables,
             "recent_data": recent_data,
             "baseline_data": baseline_data,
-            "full_history_data": aggregate_ad_data(tables),
+            "full_history_data": aggregate_window(date.fromisoformat(context["coverage_start"]), coverage_end)[1],
             "evaluations": decision_evaluations,
             "signal_window": signal_window,
             "validation_window": validation_window,
@@ -843,7 +842,7 @@ def select_daily_analysis_windows(
             "baseline_tables": baseline_tables,
             "recent_data": recent_data,
             "baseline_data": baseline_data,
-            "full_history_data": aggregate_ad_data(tables),
+            "full_history_data": aggregate_window(date.fromisoformat(context["coverage_start"]), coverage_end)[1],
             "evaluations": decision_evaluations,
             "signal_window": signal_window,
             "validation_window": validation_window,
@@ -876,7 +875,7 @@ def select_daily_analysis_windows(
             "baseline_tables": baseline_tables,
             "recent_data": recent_data,
             "baseline_data": baseline_data,
-            "full_history_data": aggregate_ad_data(tables),
+            "full_history_data": aggregate_window(date.fromisoformat(context["coverage_start"]), coverage_end)[1],
             "evaluations": decision_evaluations,
             "signal_window": signal_window,
             "validation_window": validation_window,
@@ -898,7 +897,7 @@ def select_daily_analysis_windows(
         "baseline_tables": [],
         "recent_data": aggregate_ad_data(recent_tables),
         "baseline_data": None,
-        "full_history_data": aggregate_ad_data(tables),
+        "full_history_data": aggregate_window(date.fromisoformat(context["coverage_start"]), coverage_end)[1],
         "evaluations": decision_evaluations,
         "signal_window": signal_window,
         "validation_window": validation_window,
@@ -948,7 +947,9 @@ def build_daily_term_action_evidence(
             bucket["spend"] += parse_number(record.get("广告花费"))
             bucket["clicks"] += parse_number(record.get("广告点击量"))
             bucket["impressions"] += parse_number(record.get("广告曝光量"))
-            sales = parse_optional_number(record.get("广告销售额"))
+            sales = attributed_sales(record)
+            if sales is None and parse_number(record.get("广告订单量")) > 0:
+                bucket["sales_incomplete"] = True
             if sales is not None:
                 bucket["ad_sales"] += sales
                 bucket["sales_available"] = True
@@ -969,16 +970,18 @@ def build_daily_term_action_evidence(
     def aggregate_days(daily: dict[date, dict[str, Any]], start: date, end: date) -> dict[str, Any]:
         orders = spend = clicks = impressions = sales = 0.0
         sales_available = False
+        incomplete = False
         for day, row in daily.items():
             if start <= day <= end:
                 orders += metric_float(row.get("orders"))
                 spend += metric_float(row.get("spend"))
                 clicks += metric_float(row.get("clicks"))
                 impressions += metric_float(row.get("impressions"))
+                incomplete |= bool(row.get("sales_incomplete"))
                 if row.get("sales_available"):
                     sales += metric_float(row.get("ad_sales"))
                     sales_available = True
-        ad_sales = sales if sales_available else None
+        ad_sales = sales if sales_available and not incomplete else None
         return {
             "start": start.isoformat(),
             "end": end.isoformat(),
@@ -1309,9 +1312,9 @@ def parse_number_midpoint(value: Any) -> float:
     return sum(numbers[:2]) / 2
 
 
-def parse_positive_midpoint(value: Any, field_name: str) -> float | None:
+def parse_positive_midpoint(value: Any, field_name: str, marketplace=None) -> float | None:
     try:
-        numbers = normalize_positive_range(value, field_name=field_name, kind="money")
+        numbers = normalize_positive_range(value, field_name=field_name, kind="money", marketplace=marketplace)
     except ValueError:
         raise ValueError(f"Invalid {field_name} value {value!r}; use one positive number or a two-value range.")
     if numbers is None:
@@ -1323,11 +1326,11 @@ def maybe_int(value: float) -> int | float:
     return int(value) if abs(value - int(value)) < 1e-9 else round(value, 4)
 
 
-def parse_margin_range(value: Any) -> dict[str, Any] | None:
+def parse_margin_range(value: Any, marketplace=None) -> dict[str, Any] | None:
     try:
         numbers = normalize_positive_range(
             value,
-            field_name="gross_margin_range",
+            field_name="gross_margin_range", marketplace=marketplace,
             kind="rate",
             as_rate=True,
         )
@@ -1353,8 +1356,9 @@ def parse_margin_range(value: Any) -> dict[str, Any] | None:
 def profitability_context(product: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     aov_source = args.average_order_value if args.average_order_value is not None else product.get("average_order_value")
     margin_source = args.gross_margin_range if args.gross_margin_range is not None else product.get("gross_margin_range")
-    aov = parse_positive_midpoint(aov_source, "average_order_value")
-    margin = parse_margin_range(margin_source)
+    site = getattr(args, "marketplace", None) or product.get("marketplace_default") or product.get("marketplace")
+    aov = parse_positive_midpoint(aov_source, "average_order_value", site)
+    margin = parse_margin_range(margin_source, site)
     gross_profit = None
     thresholds = None
     if aov and margin and margin.get("midpoint") is not None:
@@ -1650,6 +1654,8 @@ def bid_economics_for_term(
     bid_cvr_source = "none"
     bid_cvr_confidence = "low"
     bid_cvr_note = "No usable local or baseline CVR."
+    if orders > click_count or (cvr_value is not None and not 0 <= cvr_value <= 1):
+        cvr_value = None
     if (
         cvr_value
         and orders
@@ -1824,6 +1830,9 @@ def term_action_eligibility(
     )
     daily_signal = ((term.get("daily_action_evidence") or {}).get("scale_signal") or {})
     blockers: list[str] = []
+    if (acos is None or cpc is None or not max_cpc or not profit_acos_cap
+            or any(not math.isfinite(x) or x < 0 for x in (acos, cpc, max_cpc, profit_acos_cap))):
+        blockers.append("missing_bid_economics")
 
     if profit_acos_cap is not None and acos is not None and acos > profit_acos_cap:
         blockers.append("acos_above_profit_cap")
@@ -1850,7 +1859,7 @@ def term_action_eligibility(
         } else "observe"
     elif "acos_above_profit_cap" in blockers or "cpc_above_max_cpc" in blockers:
         action_class = "profit_repair"
-    elif not local_conversion_usable:
+    elif not local_conversion_usable or "missing_bid_economics" in blockers:
         action_class = "low_confidence_validation"
     elif orders >= 3 and "longer_window_not_confirmed" not in blockers:
         action_class = "scale_ready"
@@ -1950,6 +1959,13 @@ def normalize_table_numeric_values(
         for record in table.get("records", []):
             if table_marketplace:
                 record["__marketplace"] = str(table_marketplace).upper()
+            if strict_decision_table:
+                for name, value in record.items():
+                    if name.strip().casefold() in {"currency", "currency code", "währung", "币种", "货币", "货币代码"} and not is_missing(value):
+                        try:
+                            validate_currency(value, table_marketplace)
+                        except ValueError as exc:
+                            raise ActionRequired("fix_input_file", "报表币种与站点不一致，请核对。") from exc
             for column in NUMERIC_CANONICAL_COLUMNS:
                 if column not in record:
                     continue
@@ -1973,6 +1989,8 @@ def normalize_table_numeric_values(
                     number = None
                     invalid_strict_value = True
                 if number is not None:
+                    if column == "默认调整" and "%" in str(raw_value):
+                        record["__adjustment_percent"] = True
                     if strict_decision_table and number < 0:
                         details = {
                             "file": record.get("__source_file") or table.get("source_file"),
@@ -2138,10 +2156,10 @@ def validated_ad_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # distinct stores, including an explicitly supplied comparison period.
     shops = set()
     for table in ad_tables:
-        if not any(col in table["headers"] for col in PLACEMENT_SHOP_COLUMNS):
-            continue
         for record in table.get("records", []):
-            shops.update(_shop_names(record))
+            if not clean_text(record.get("用户搜索词")):
+                continue
+            shops.update(_shop_names(record) or {""})
             if len(shops) > 1:
                 raise ActionRequired(
                     "fix_input_file", "搜索词报表或对比期包含不同店铺，请按同一店铺拆分后分析。",
@@ -2169,10 +2187,19 @@ def rows_to_tables(
     header_index = detect_header_row(materialized)
     source_headers = [normalize_header(cell) for cell in materialized[header_index]]
     canonical_headers, window = resolve_attribution(source_headers)
+    for column in NUMERIC_CANONICAL_COLUMNS:
+        if canonical_headers.count(column) > 1:
+            raise ActionRequired("fix_input_file", f"重复的指标列：{column}，请只保留一列。",
+                                 {"sheet": sheet_name, "reason": "duplicate_metric"})
     headers = list(dict.fromkeys([*source_headers, *canonical_headers]))
     records = []
     for source_row_number, row in materialized_with_rows[header_index + 1 :]:
         padded = list(row) + [None] * max(0, len(source_headers) - len(row))
+        dates = [padded[i] for i, key in enumerate(canonical_headers) if key == "日期" and not is_missing(padded[i])]
+        if len(dates) > 1:
+            parsed = [parse_date_candidates(x, marketplace) for x in dates]
+            if any(len(ds) != 1 or ds != parsed[0] for ds in parsed):
+                raise ActionRequired("fix_input_file", f"第{source_row_number}行日期列冲突，请核对报表。")
         record = {source_headers[i]: padded[i] for i in range(len(source_headers)) if source_headers[i]}
         for source_header, canonical in zip(source_headers, canonical_headers):
             if not canonical or canonical == source_header:
@@ -2229,8 +2256,8 @@ def load_product_db(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
+        data = load_unique_json(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
         raise ActionRequired(
             "fix_product_database",
             f"产品数据库无法读取为有效JSON：{path}",
@@ -2336,7 +2363,7 @@ def is_asin_token(value: Any) -> bool:
 
 
 def normalize_product_identifier(value: Any) -> str:
-    return re.sub(r"\s+", " ", clean_text(value)).strip().casefold()
+    return product_id(value)
 
 
 def product_owned_asins(product: dict[str, Any]) -> set[str]:
@@ -2526,7 +2553,7 @@ def match_products(
     }
 
     def product_key(product: dict[str, Any]) -> str:
-        return normalize_product_identifier(product.get("key") or product.get("asin"))
+        return normalize_product_identifier(product.get("key") or product.get("asin") or product.get("sku")) or min(product_owned_identifiers(product), default="")
 
     products_by_key = {product_key(product): product for product in products if product_key(product)}
 
@@ -2686,7 +2713,7 @@ def match_products(
     unique = []
     seen = set()
     for product in matches:
-        key = product.get("key") or product.get("asin")
+        key = product_key(product)
         if key not in seen:
             seen.add(key)
             unique.append(product)
@@ -3039,6 +3066,14 @@ def new_metric_bucket(search_term: str = "") -> dict[str, Any]:
     }
 
 
+def attributed_sales(record: dict[str, Any]) -> float | None:
+    sales = parse_optional_number(record.get("广告销售额"))
+    if sales is not None:
+        return sales
+    aov = parse_optional_number(record.get("广告笔单价"))
+    return aov * parse_number(record.get("广告订单量")) if aov is not None else None
+
+
 def add_record_to_bucket(bucket: dict[str, Any], record: dict[str, Any]) -> None:
     orders = parse_number(record.get("广告订单量"))
     spend = parse_number(record.get("广告花费"))
@@ -3048,15 +3083,14 @@ def add_record_to_bucket(bucket: dict[str, Any], record: dict[str, Any]) -> None
     bucket["spend"] += spend
     bucket["clicks"] += clicks
     bucket["impressions"] += impressions
-    ad_sales = parse_optional_number(record.get("广告销售额"))
+    ad_sales = attributed_sales(record)
     if ad_sales is not None:
         bucket["ad_sales"] += ad_sales
         bucket["sales_available"] = True
-    else:
-        average_order_value = parse_optional_number(record.get("广告笔单价"))
-        if average_order_value is not None:
-            bucket["ad_sales"] += average_order_value * orders
-            bucket["sales_available"] = True
+    elif orders > 0:
+        bucket["sales_incomplete"] = True
+    bucket.setdefault("source_scopes", set()).add(tuple(first_text(record, fields) for fields in
+        (CAMPAIGN_COLUMNS, AD_GROUP_COLUMNS, TARGETING_COLUMNS, MATCH_TYPE_COLUMNS)))
     for columns, key in [
         (CAMPAIGN_COLUMNS, "campaigns"),
         (MATCH_TYPE_COLUMNS, "match_types"),
@@ -3101,7 +3135,7 @@ def add_record_to_bucket(bucket: dict[str, Any], record: dict[str, Any]) -> None
 
 
 def metrics_from_bucket(bucket: dict[str, Any], extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    sales = bucket["ad_sales"] if bucket["sales_available"] else None
+    sales = bucket["ad_sales"] if bucket["sales_available"] and not bucket.get("sales_incomplete") else None
     ctr = pct(bucket["clicks"], bucket["impressions"])
     cvr = pct(bucket["orders"], bucket["clicks"])
     cpc = pct(bucket["spend"], bucket["clicks"])
@@ -3109,6 +3143,7 @@ def metrics_from_bucket(bucket: dict[str, Any], extra: dict[str, Any] | None = N
     roas = pct(sales, bucket["spend"]) if sales is not None else None
     item = {
         "search_term": bucket["search_term"],
+        "source_scopes": sorted(bucket.get("source_scopes", set())),
         "aba_rank": maybe_int(min(bucket["aba_ranks"])) if bucket["aba_ranks"] else None,
         "orders": maybe_int(bucket["orders"]),
         "spend": round(bucket["spend"], 4),
@@ -3141,6 +3176,7 @@ def metrics_from_bucket(bucket: dict[str, Any], extra: dict[str, Any] | None = N
     )
     if source_candidates:
         latest = source_candidates[0]
+        conflicting = len({x["source_bid"] for x in source_candidates if x["date_sort"] == latest["date_sort"]}) > 1
         unique_source_bids = sorted({
             round(metric_float(candidate.get("source_bid")), 4)
             for candidate in source_candidates
@@ -3148,7 +3184,8 @@ def metrics_from_bucket(bucket: dict[str, Any], extra: dict[str, Any] | None = N
         })
         item.update(
             {
-                "source_bid": latest.get("source_bid"),
+                "source_bid": None if conflicting else latest.get("source_bid"),
+                "source_bid_conflict": conflicting,
                 "source_bid_date": latest.get("date"),
                 "source_bid_count": len(source_candidates),
                 "source_bid_unique_count": len(unique_source_bids),
@@ -3186,11 +3223,18 @@ def aggregate_ad_data(tables: list[dict[str, Any]]) -> dict[str, Any]:
     targeting_columns = sorted({column for table in ad_tables for column in columns_present(table["headers"], TARGETING_COLUMNS)})
 
     total_rows = 0
+    seen_records = set()
     for table in ad_tables:
         for record in table["records"]:
             term = clean_text(record.get("用户搜索词"))
             if not term:
                 continue
+            identity = tuple(sorted((canonical_header(key), clean_text(value)) for key, value in record.items()
+                                    if not key.startswith("__") and key == canonical_header(key)))
+            if identity in seen_records:
+                raise ActionRequired("fix_input_file", "搜索词明细重复，请先核对工作表和导出范围。",
+                                     {"sheet": table.get("sheet"), "row": record.get("__source_row")})
+            seen_records.add(identity)
             total_rows += 1
             bucket = grouped[term]
             bucket["search_term"] = term
@@ -3301,6 +3345,12 @@ def derive_exclusive_baseline(
     for search_term in sorted(set(baseline_terms) | set(recent_terms)):
         baseline_term = baseline_terms.get(search_term, {})
         recent_term = recent_terms.get(search_term, {})
+        scopes = {tuple(scope) for scope in recent_term.get("source_scopes", [])}
+        prior = {tuple(scope) for scope in baseline_term.get("source_scopes", [])}
+        if scopes and prior and not scopes.issubset(prior):
+            return _period_difference_failure("fallback_inconsistent_scope",
+                "Recent campaign/target scopes are absent from the longer period.", overlap,
+                failed_term=search_term)
         derived_values: dict[str, float | None] = {}
         for metric in ["orders", "spend", "clicks", "impressions"]:
             baseline_value = metric_float(baseline_term.get(metric))
@@ -3499,7 +3549,7 @@ def aggregate_terms_by_scope(tables: list[dict[str, Any]]) -> dict[str, Any]:
             ad_group = first_text(record, AD_GROUP_COLUMNS)
             targeting = first_text(record, TARGETING_COLUMNS)
             match_type = first_text(record, MATCH_TYPE_COLUMNS)
-            match_family = source_match_family(match_type or targeting)
+            match_family = source_match_family(match_type)
             if not term:
                 continue
             missing = [
@@ -3877,8 +3927,14 @@ def summarize_product_dashboard(tables: list[dict[str, Any]]) -> dict[str, Any]:
         recent_rows = []
         date_values = []
 
+        def date_label(row):
+            return first_text(row, ["日期/合计", *DAILY_DATE_COLUMNS])
+
+        records = sorted((row for row in records if date_label(row).casefold() not in
+                          {"合计", "总计", "汇总", "total", "grand total", "gesamt"}),
+                         key=lambda row: normalized_date_sort_key(date_label(row), row.get("__marketplace")))
         for record in records:
-            label = clean_text(record.get("日期/合计"))
+            label = date_label(record)
             if label:
                 date_values.append(label)
             for column in PRODUCT_ADDITIVE_COLUMNS:
@@ -4459,6 +4515,8 @@ def normalize_placement_name(value: Any) -> str | None:
 def placement_adjustment_percent(value: Any) -> float | None:
     if value is None or clean_text(value) == "":
         return None
+    if "%" in str(value):
+        return round(parse_unit_value(value, kind="rate")[0], 2)
     number = metric_float(value)
     if abs(number) <= 1:
         number *= 100
@@ -4539,7 +4597,12 @@ def aggregate_placement_rows(
             row["spend"] += metric_float(record.get(columns.get("spend") or ""))
             row["orders"] += metric_float(record.get(columns.get("orders") or ""))
             row["sales"] += metric_float(record.get(columns.get("sales") or ""))
-            adjustment = placement_adjustment_percent(record.get(columns.get("adjustment") or ""))
+            raw_adjustment = record.get(columns.get("adjustment") or "")
+            adjustment = raw_adjustment if record.get("__adjustment_percent") else placement_adjustment_percent(raw_adjustment)
+            if row.get("settings_date", "") < row_date.isoformat():
+                row.update(settings_date=row_date.isoformat(), current_adjustments=[], strategies=[])
+            if row["settings_date"] != row_date.isoformat():
+                continue
             if adjustment is not None:
                 row["current_adjustments"].append(adjustment)
             strategy = clean_text(record.get(columns.get("strategy") or ""))
@@ -4549,6 +4612,8 @@ def aggregate_placement_rows(
     for row in grouped.values():
         clicks = row["clicks"]
         sales = row["sales"]
+        if len(set(row["current_adjustments"])) > 1 or len(set(row["strategies"])) > 1:
+            raise ActionRequired("fix_input_file", "同一日期的广告位配置不一致，请核对。")
         output.append({
             **row,
             "impressions": round(row["impressions"], 4),
@@ -4698,7 +4763,7 @@ def build_placement_analysis(
         (baseline_range or {}).get("start"),
         (baseline_range or {}).get("end"),
         marketplace,
-    )
+    ) if baseline_range and baseline_range.get("start") and baseline_range.get("end") else []
     if not recent_metrics:
         return {
             "status": "no_usable_recent_rows",
@@ -6243,7 +6308,8 @@ def account_metrics(ad_data: dict[str, Any]) -> dict[str, Any]:
     orders = sum(metric_float(term.get("orders")) for term in terms)
     impressions = sum(metric_float(term.get("impressions")) for term in terms)
     sales_terms = [term for term in terms if term.get("ad_sales") is not None]
-    ad_sales = sum(metric_float(term.get("ad_sales")) for term in sales_terms) if sales_terms else None
+    complete = all(term.get("ad_sales") is not None or metric_float(term.get("orders")) == 0 for term in terms)
+    ad_sales = sum(metric_float(term.get("ad_sales")) for term in sales_terms) if sales_terms and complete else None
     zero_order_spend = sum(metric_float(term.get("spend")) for term in terms if metric_float(term.get("orders")) == 0)
     click_only_spend = sum(
         metric_float(term.get("spend"))
@@ -6255,6 +6321,7 @@ def account_metrics(ad_data: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": "ok",
         "unique_search_terms": len(terms),
+        "sales_complete": complete,
         "spend": round(spend, 4),
         "ad_sales": round(ad_sales, 4) if ad_sales is not None else None,
         "orders": maybe_int(orders),
@@ -7028,8 +7095,8 @@ def negative_source_scope(term: dict[str, Any]) -> dict[str, Any]:
 
 
 def product_gross_profit_per_order(product: dict[str, Any]) -> float | None:
-    aov = parse_positive_midpoint(product.get("average_order_value"), "average_order_value")
-    margin = parse_margin_range(product.get("gross_margin_range"))
+    aov = parse_positive_midpoint(product.get("average_order_value"), "average_order_value", product.get("marketplace_default") or product.get("marketplace"))
+    margin = parse_margin_range(product.get("gross_margin_range"), product.get("marketplace_default") or product.get("marketplace"))
     if not aov or not margin or margin.get("midpoint") is None:
         return None
     return aov * metric_float(margin.get("midpoint"))
@@ -7037,7 +7104,7 @@ def product_gross_profit_per_order(product: dict[str, Any]) -> float | None:
 
 def product_profit_acos_cap(product: dict[str, Any]) -> float | None:
     target_acos = parse_rate(product.get("target_acos"), "target_acos")
-    margin = parse_margin_range(product.get("gross_margin_range"))
+    margin = parse_margin_range(product.get("gross_margin_range"), product.get("marketplace_default") or product.get("marketplace"))
     margin_midpoint = metric_float(margin.get("midpoint")) if margin else None
     values = [value for value in [target_acos, margin_midpoint] if value is not None and value > 0]
     return min(values) if values else None
@@ -7050,7 +7117,7 @@ DISCOVERY_STOPWORDS = {
 
 
 def _semantic_token(value: str) -> str:
-    token = re.sub(r"[^a-z0-9]", "", value.lower())
+    token = re.sub(r"[\W_]", "", unicodedata.normalize("NFC", value).lower())
     if token.startswith("weed"):
         return "weed"
     if token.startswith("garden"):
@@ -7066,7 +7133,7 @@ def _semantic_token(value: str) -> str:
 
 def semantic_tokens(value: Any) -> list[str]:
     tokens = []
-    for raw in re.findall(r"[A-Za-z0-9]+", clean_text(value).lower()):
+    for raw in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", clean_text(value)).lower()):
         token = _semantic_token(raw)
         if token and token not in DISCOVERY_STOPWORDS:
             tokens.append(token)
@@ -7138,6 +7205,7 @@ def build_zero_order_growth_candidates(
             + 5 * min(1.0, clicks / 8)
         )
         suggested_bid = max(0.20, round(min(value for value in [cpc * 0.70, max_cpc * 0.60] if value > 0), 2)) if (cpc > 0 or max_cpc > 0) else 0.30
+        suggested_bid = _cap_launch_bid(suggested_bid, max_cpc)
         exact_candidates.append(
             compact_term_evidence(
                 term,
@@ -7185,7 +7253,7 @@ def build_zero_order_growth_candidates(
             "recommended_discovery_match_type": "phrase",
             "reason": "repeated_high_relevance_zero_order_root_phrase_micro_test",
             "discovery_score": round(metric_float(best.get("discovery_score")) * 0.95, 2),
-            "suggested_bid": max(0.20, round(metric_float(best.get("suggested_bid")) * 0.85, 2)),
+            "suggested_bid": min(metric_float(best.get("suggested_bid")), max(0.20, round(metric_float(best.get("suggested_bid")) * 0.85, 2))),
         })
         phrase_candidates.append(row)
     phrase_candidates.sort(
@@ -7473,34 +7541,38 @@ def _traffic_feasibility_evidence(row: dict[str, Any]) -> dict[str, Any]:
     return evidence
 
 
+def _cap_launch_bid(value: float, cap: float) -> float:
+    return min(value, math.floor(cap * 100 + 1e-9) / 100) if cap > 0 else value
+
+
 def _launch_effective_bid(
     row: dict[str, Any],
     currency_symbol: str = "$",
 ) -> tuple[float, str, dict[str, Any]]:
     """Return the planned effective bid after action, traffic, and profit controls."""
     traffic_evidence = _traffic_feasibility_evidence(row)
+    cap = row.get("max_cpc") or row.get("baseline_max_cpc") or row.get("profit_cpc_cap")
     if metric_float(row.get("target_bid")) > 0:
         traffic_evidence["traffic_feasibility_status"] = "explicit_target_bid"
         return (
-            round(metric_float(row.get("target_bid")), 2),
+            _cap_launch_bid(round(metric_float(row.get("target_bid")), 2), metric_float(cap)),
             "采用Section 1单一目标竞价；显式修复/动作目标不受跑量下限抬高",
             traffic_evidence,
         )
     if metric_float(row.get("suggested_bid_min")) > 0:
         traffic_evidence["traffic_feasibility_status"] = "explicit_test_range"
         return (
-            round(metric_float(row.get("suggested_bid_min")), 2),
+            _cap_launch_bid(round(metric_float(row.get("suggested_bid_min")), 2), metric_float(cap)),
             "采用候选测试竞价下限",
             traffic_evidence,
         )
     if metric_float(row.get("suggested_bid")) > 0:
         traffic_evidence["traffic_feasibility_status"] = "explicit_test_bid"
         return (
-            round(metric_float(row.get("suggested_bid")), 2),
+            _cap_launch_bid(round(metric_float(row.get("suggested_bid")), 2), metric_float(cap)),
             "采用引擎计算的受控测试竞价",
             traffic_evidence,
         )
-    cap = row.get("max_cpc") or row.get("baseline_max_cpc") or row.get("profit_cpc_cap")
     current = row.get("source_bid") or row.get("cpc") or row.get("recent_cpc")
     cap_value = metric_float(cap) if cap is not None else 0.0
     current_value = metric_float(current)
@@ -7532,7 +7604,7 @@ def _launch_effective_bid(
         if traffic_floor > cap_value:
             traffic_evidence["traffic_feasibility_status"] = "profit_cap_conflict"
         value = min(value, cap_value)
-    return round(max(value, 0.20), 2), bid_reason, traffic_evidence
+    return _cap_launch_bid(round(max(value, 0.20), 2), cap_value), bid_reason, traffic_evidence
 
 
 def calculate_campaign_daily_budget(
@@ -8429,7 +8501,10 @@ def build_rebuild_campaign_plan(
         elif orders >= 10 or clicks >= 40:
             purpose = "核心单词"
             max_group_keywords = 1
-        elif orders >= 2 and (acos is None or profit_acos_cap is None or acos <= profit_acos_cap):
+        elif orders >= 2 and (acos is None or profit_acos_cap is None):
+            purpose = "盈利待核"
+            max_group_keywords = 5
+        elif orders >= 2 and acos <= profit_acos_cap:
             purpose = "盈利中尾"
             max_group_keywords = 8
         elif orders >= 2:
@@ -8806,7 +8881,7 @@ def negative_performance_evidence(
     semantic_weakness = metric_float(semantic.get("score")) < 0.5
     raw_query_tokens = {
         _semantic_token(token)
-        for token in re.findall(r"[a-z0-9]+", clean_text(term.get("search_term")).casefold())
+        for token in re.findall(r"[^\W_]+", clean_text(term.get("search_term")).lower())
         if _semantic_token(token)
     }
     semantic_modifier_tokens = sorted(raw_query_tokens & NEGATIVE_REVIEW_MODIFIERS)
@@ -8956,14 +9031,14 @@ NEGATIVE_REVIEW_MODIFIERS = {
 
 def negative_root_phrases(search_term: Any, product: dict[str, Any]) -> list[str]:
     """Generate compact roots; single-token roots must be non-core discriminators."""
-    normalized = clean_text(search_term).casefold()
+    normalized = unicodedata.normalize("NFC", clean_text(search_term)).lower()
 
     def mixed_fraction(match: re.Match[str]) -> str:
         whole, numerator, denominator = map(float, match.groups())
         return str(round(whole + numerator / denominator, 4)) if denominator else match.group(0)
 
     normalized = re.sub(r"(\d+)\s*-\s*(\d+)\s*/\s*(\d+)", mixed_fraction, normalized)
-    tokens = re.findall(r"[a-z]+|\d+(?:\.\d+)?", normalized)
+    tokens = re.findall(r"[^\W\d_]+|\d+(?:\.\d+)?", normalized)
     if not tokens:
         return []
     product_values = [
@@ -9007,7 +9082,6 @@ def _scope_source_family(row: dict[str, Any]) -> str:
     values = [
         row.get("source_match_type"),
         *(row.get("match_types") or []),
-        *(row.get("targeting_expressions") or []),
     ]
     for value in values:
         family = source_match_family(value)
@@ -9205,7 +9279,7 @@ def build_scoped_negative_plan(
         distinct_terms = len(by_term)
         root_semantic_tokens = [
             _semantic_token(token)
-            for token in re.findall(r"[a-z0-9]+", root.casefold())
+            for token in re.findall(r"[^\W_]+", root.lower())
             if token not in NEGATIVE_ROOT_STOPWORDS and _semantic_token(token)
         ]
         root_has_number = any(re.search(r"\d", token) for token in root.split())
@@ -9386,6 +9460,11 @@ def build_campaign_action_candidates(
             aggregate_acos = aggregate_term.get("acos")
             profit_cap = scale_signal.get("profit_acos_cap")
             longer_consistent = bool(scale_signal.get("longer_window_consistent"))
+            local_cap = profit_cap or target_acos
+            if acos_value is None or not local_cap:
+                return ("hold/diagnose", "保持", "scope_profit_unverified", "low")
+            if acos_value > local_cap:
+                return ("diagnose/controlled_bid_down", "-5%", "scope_acos_above_profit_cap", "medium")
             if (
                 aggregate_acos is not None
                 and profit_cap is not None
@@ -9551,6 +9630,8 @@ def build_campaign_action_candidates(
         if action is None:
             continue
         recommended_action, suggested_bid_change, reason, confidence = action
+        if item.get("source_bid_conflict"):
+            recommended_action, suggested_bid_change, reason, confidence = "hold/diagnose", "保持", "conflicting_bid", "low"
         scope_detail = f"广告组：{ad_group}"
         bid_economics = aggregate_term.get("bid_economics") or {}
         daily_action_evidence = aggregate_term.get("daily_action_evidence") or {}
@@ -9559,6 +9640,8 @@ def build_campaign_action_candidates(
             or daily_action_evidence.get("zero_order_signal")
             or {}
         )
+        if item.get("source_bid_conflict") or reason in {"scope_profit_unverified", "scope_acos_above_profit_cap"}:
+            active_daily_signal = {}
         comparison_row = comparison_lookup.get(search_term)
         target_cpc_candidates = [
             metric_float(value)
@@ -9587,6 +9670,8 @@ def build_campaign_action_candidates(
             daily_longer_window_consistent=active_daily_signal.get("longer_window_consistent"),
         )
         original_suggested_bid_change = suggested_bid_change
+        if item.get("source_bid_conflict"):
+            pause_reason = None
         if pause_reason:
             recommended_action = "pause/review"
             suggested_bid_change = "暂停"
@@ -9687,7 +9772,9 @@ def prioritize_campaign_action_candidates(
         clicks = metric_float(row.get("clicks"))
         acos = metric_float(row.get("acos")) if row.get("acos") is not None else None
         action = str(row.get("recommended_action") or "")
-        if target_acos and orders > 0 and acos is not None and acos > target_acos * 1.2:
+        if row.get("reason") == "conflicting_bid":
+            priority = "watch"
+        elif target_acos and orders > 0 and acos is not None and acos > target_acos * 1.2:
             priority = "high"
         elif row.get("daily_signal") == "persistent_zero_order" and row.get("confidence") == "high":
             priority = "high"
@@ -10444,6 +10531,8 @@ def _run_analysis() -> int:
 
     matched_product_raw = product_match.get("matched_product") or {}
     matched_product = apply_product_overrides(matched_product_raw, args)
+    if matched_product:
+        matched_product["marketplace_default"] = marketplace_for_dates
     matched_identity = product_identity(matched_product) if matched_product else None
     product_match["matched_product"] = matched_product if product_match.get("status") == "matched" else None
     product_match["matched_identity"] = matched_identity

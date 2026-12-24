@@ -40,6 +40,10 @@ EXACT_MATERIAL_GRADE_PATTERNS = (
 
 
 HIGH_RISK_PATTERNS = EXACT_MATERIAL_GRADE_PATTERNS + (
+    r"\b(?:free\s+(?:of|from)|contains?\s+no|frei\s+von|ohne|enthält\s+kein\w*)\s+"
+    r"(?:bpa|bisphenol[\s-]*a|lead|blei|phthalates?|phthalate[n]?|pfas|pfoa|latex)\b",
+    r"\bbisphenol[\s-]*a[\s-]?(?:free|frei\w*)\b",
+    r"\b(?:water[\s-]?repellent|repels?\s+water|weist\s+wasser\s+ab)\b",
     # English
     r"\bbpa[\s-]?free\b", r"\bfood[\s-]?grade\b", r"\bfood[\s-]?contact\b",
     r"\bnon[\s-]?toxic\b", r"\bchild[\s-]?safe\b", r"\bsafe\s+for\s+children\b",
@@ -135,12 +139,17 @@ def strip_non_commercial_disclaimer(text: str) -> str:
 
 def strip_negative_risk_disclaimers(text: str) -> str:
     """Remove explicit negative capability caveats before high-risk claim scans."""
-    return NEGATIVE_RISK_DISCLAIMER_RE.sub("", text or "")
+    normalized = re.sub(r"[\u2010-\u2015\u2212\ufe63\uff0d]", "-", text or "")
+    # Preserve a capability claim where a second negation reverses a disclaimer.
+    def remove(match):
+        return match.group() if re.search(r"\b(?:not|nicht|non)[\s-]+$", normalized[:match.start()], re.I) else ""
+    return NEGATIVE_RISK_DISCLAIMER_RE.sub(remove, normalized)
 
 
 def strip_zh_negative_risk_disclaimers(text: str) -> str:
     """Remove explicit Chinese negative capability caveats before translation risk scans."""
-    return ZH_NEGATIVE_RISK_DISCLAIMER_RE.sub("", text or "")
+    return ZH_NEGATIVE_RISK_DISCLAIMER_RE.sub(
+        lambda m: m.group() if re.search(r"(?:并非|不是|并不|非|不)$", text[:m.start()]) else "", text or "")
 
 # These claims remain prohibited even when a seller asks to enable them.
 NONRECOVERABLE_PATTERNS = {
@@ -168,6 +177,11 @@ NONRECOVERABLE_TRANSLATION_PATTERNS = (
 # Chinese certification wording must pair with the corresponding source claim.
 # Keep marks and approval/clearance distinct; a confirmed unrelated B is not enough.
 CERTIFICATION_TRANSLATION_RULES = (
+    ("CE符合", r"\bCE[\s-]+(?:compliant|conform\w*|konform\w*)\b|\bcomplies\s+with\s+CE\b",
+     r"(?:符合\s*CE|CE\s*(?:符合|合规))"),
+    ("FDA登记", r"\bFDA[\s-]+(?:registered|registration|registriert\w*)\b|\bregistered\s+with\s+(?:the\s+)?FDA\b",
+     r"FDA\s*(?:登记|注册)"),
+    ("UL批准", r"\bUL[\s-]+(?:approved|approval|zugelassen)\b", r"UL\s*(?:批准|审核|核准)"),
     ("CE认证", r"\bCE[\s-]+(?:certified|certification|zertifizier\w*)\b",
      r"(?<![A-Za-z0-9])CE\s*认证"),
     ("CE标志", r"\bCE[\s-]+(?:marked|marking|mark|gekennzeichnet|Kennzeichnung)\b",
@@ -207,12 +221,12 @@ HIGH_RISK_TRANSLATION_PATTERNS = (
         r"不锈钢\s*(?:(?:等级|牌号|型号|类型)\s*)?(?:304L?|316L?|18/8|18/10)(?![A-Za-z0-9])|"
         r"(?<![A-Za-z0-9])(?:AISI|SUS|SS)[\s-]?(?:304L?|316L?)(?![A-Za-z0-9])",
     ),
-    ("BPA声明", r"(?:不含|无)\s*BPA"),
+    ("成分排除声明", r"(?:不含有?|无|未添加)\s*(?:BPA|双酚\s*A|铅|邻苯二甲酸酯|PFAS|PFOA|乳胶)"),
     ("食品接触声明", r"(?:食品级|食品接触|可接触食品)"),
     ("无毒声明", r"无毒"),
     ("儿童或宠物安全声明", r"(?:儿童安全|宠物安全|对儿童安全|对宠物安全)"),
     ("抗菌声明", r"(?:抗菌|抑菌)"),
-    ("防水或防漏声明", r"(?:防水|防漏|不漏水)"),
+    ("防水或防漏声明", r"(?:防水|防漏|不漏水|拒水|防泼水)"),
     ("防火声明", r"(?:阻燃|防火)"),
     (
         "环保声明",
@@ -259,7 +273,7 @@ TEST_DEPENDENT_PATTERNS = (
         r"\b(?:supports?\s+up\s+to|load\s+capacity|rated\s+for|"
         r"trägt\s+bis|belastbar\s+bis|tragfähigkeit)\b[^.;\n]{0,50}\d|"
         r"\b(?:holds?|supports?|trägt)\s+(?:up\s+to\s+|bis\s+zu\s+)?"
-        r"\d+(?:[.,]\d+)?\s*(?:kg|lbs?)\b",
+        r"(?:\d+(?:[.,]\d+)?|[a-zäöüß]+(?:[\s-][a-zäöüß]+){0,2})\s*(?:kg|lbs?|pounds?|kilograms?|kilogramm|pfund)\b",
     ),
     (
         "temperature rating",
@@ -273,7 +287,9 @@ TEST_DEPENDENT_PATTERNS = (
     (
         "tested lifespan",
         r"\b(?:lasts?\s+(?:up\s+to\s+)?\d|rated\s+for\s+\d|"
-        r"lebensdauer\s+(?:von|bis)\s+\d|hält\s+bis\s+zu\s+\d)\b",
+        r"lebensdauer\s+(?:von|bis)\s+\d+|hält\s+bis\s+zu\s+\d+)\b|"
+        r"\b(?:operates?|runs?|lasts?|funktioniert|hält)\s+(?:for\s+|bis\s+zu\s+)?"
+        r"(?:\d+|[a-zäöüß]+)\s+(?:years?|jahre[n]?|hours?|stunden)\b",
     ),
 )
 

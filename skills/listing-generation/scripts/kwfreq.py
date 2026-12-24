@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import unicodedata
 import math
 import re
 import statistics
@@ -79,7 +80,7 @@ MIN_LEN = 3
 
 
 def tokens(text: str) -> list[str]:
-    normalized = JOINED_UNIT_RE.sub(" ", text or "")
+    normalized = JOINED_UNIT_RE.sub(" ", unicodedata.normalize("NFC", text or ""))
     return [token.lower() for token in TOKEN_RE.findall(normalized)]
 
 
@@ -91,6 +92,10 @@ def is_content_token(token: str) -> bool:
 
 
 def discovery_phrases(text: str) -> set[str]:
+    return set().union(*(_line_phrases(line) for line in text.splitlines()))
+
+
+def _line_phrases(text: str) -> set[str]:
     raw_tokens = tokens(text)
     kept = [token for token in raw_tokens if is_content_token(token)]
     result = set(kept)
@@ -320,6 +325,16 @@ def main() -> None:
             raise SystemExit("Choose coverage or bullet mode.")
 
     data = read_json_input(file_path)
+    if not isinstance(data, dict):
+        raise SystemExit("Expected an object")
+    for key in ("keywords", "competitors"):
+        entries = data.get(key, [])
+        if not isinstance(entries, list) or not all(
+            isinstance(x, str) or (key == "competitors" and isinstance(x, list)
+                                   and all(isinstance(part, str) for part in x))
+            for x in entries
+        ):
+            raise SystemExit(f"Invalid {key} array")
     mode = data.get("mode", "coverage")
     competitors = [
         flatten_competitor(value)

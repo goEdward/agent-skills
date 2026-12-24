@@ -738,6 +738,17 @@ def _protection_reason_for_candidate(payload: dict[str, Any], row: dict[str, Any
     return None
 
 
+def confirmed_zero_orders(row: dict[str, Any]) -> bool:
+    fields = ("orders", "recent_orders", "historical_orders", "supporting_orders")
+    if "orders" not in row and "recent_orders" not in row:
+        return False
+    try:
+        return all(not isinstance(row[key], bool) and float(row[key]) == 0
+                   for key in fields if key in row)
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def is_actionable_semantic_candidate(payload: dict[str, Any], row: dict[str, Any]) -> bool:
     """Return True iff a semantic candidate can deterministically be approved as a negative."""
     semantic_family = str(row.get("semantic_family") or "").strip()
@@ -763,7 +774,7 @@ def is_actionable_semantic_candidate(payload: dict[str, Any], row: dict[str, Any
         return False
     if tier in {"protected_review_only", "protected"}:
         return False
-    if any(_num(row.get(key)) > 0 for key in ("orders", "recent_orders", "historical_orders", "supporting_orders")):
+    if not confirmed_zero_orders(row):
         return False
     if row.get("is_asin") or row.get("product_targeting") or _looks_like_product_target(row):
         return False

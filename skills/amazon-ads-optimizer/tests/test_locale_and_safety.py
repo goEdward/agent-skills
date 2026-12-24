@@ -32,11 +32,13 @@ RENDERER = load_module("render_amazon_report_locale", "scripts/render_amazon_rep
 
 class LocaleInputTests(unittest.TestCase):
     def test_windows_across_sheets_and_baselines(self):
-        def sheet(days):
+        def sheet(days, term="sample"):
             headers = ["用户搜索词", "广告花费", "广告点击量",
                        f"{days} Day Total Orders", f"{days} Day Total Sales"]
-            return PREPARE.rows_to_tables(str(days), [headers, ["sample", 2, 4, 1, 20]], "US")
-        self.assertEqual(PREPARE.aggregate_ad_data(sheet(7) + sheet(7))["source_rows"], 2)
+            return PREPARE.rows_to_tables(str(days), [headers, [term, 2, 4, 1, 20]], "US")
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_ad_data(sheet(7) + sheet(7))
+        self.assertEqual(PREPARE.aggregate_ad_data(sheet(7) + sheet(7, "other"))["source_rows"], 2)
         with self.assertRaises(PREPARE.ActionRequired):
             PREPARE.aggregate_ad_data(sheet(7) + sheet(14))
         with self.assertRaises(PREPARE.ActionRequired):
@@ -45,6 +47,74 @@ class LocaleInputTests(unittest.TestCase):
             PREPARE.aggregate_terms_by_scope(sheet(7) + sheet(14))
         with self.assertRaises(PREPARE.ActionRequired):
             PREPARE.aggregate_terms_by_dimension(sheet(14) + sheet(7), [], "test")
+
+    def test_ambiguous_report_inputs_are_rejected(self):
+        base = ["Search Term", "Spend", "Clicks", "Orders", "Sales"]
+        row = ["jar", 5, 10, 1, 50]
+        for columns, values in [(["Spend"], [9]), (["Ad Spend"], [5]),
+                                (["Date", "Datum"], ["2026-12-01", "2026-12-02"]),
+                                (["Currency"], ["EUR"]), (["Currency"], ["CNY"])]:
+            with self.subTest(columns=columns), self.assertRaises(PREPARE.ActionRequired):
+                PREPARE.rows_to_tables("ads", [base + columns, row + values], "US")
+        for site, amount in [("US", "¥5"), ("DE", "$5"), ("US", "€5")]:
+            with self.subTest(site=site, amount=amount), self.assertRaises(PREPARE.ActionRequired):
+                PREPARE.rows_to_tables("ads", [base, ["jar", amount, 10, 1, 50]], site)
+        with self.assertRaises(PREPARE.ActionRequired):
+            PREPARE.aggregate_ad_data(PREPARE.rows_to_tables("ads", [base + ["Store"], row + ["A"], row + [""]], "US"))
+
+    def test_sales_require_complete_coverage_and_matching_scope(self):
+        base = ["Search Term", "Spend", "Clicks", "Orders", "Sales", "Average Order Value", "Campaign"]
+        def aggregate(*rows):
+            return PREPARE.aggregate_ad_data(PREPARE.rows_to_tables("ads", [base, *rows], "US"))
+        first = ["jar", 10, 40, 5, 100, "", "A"]
+        second = ["jar", 5, 10, 1, "", "", "B"]
+        term = aggregate(first, second)["all_terms"][0]
+        self.assertIsNone(term["acos"])
+        self.assertIsNone(term["ad_sales"])
+        self.assertEqual(aggregate(first, second[:5] + [20, "B"])["all_terms"][0]["ad_sales"], 120)
+        totals = PREPARE.account_metrics(aggregate(first, ["lid", *second[1:]]))
+        self.assertFalse(totals["sales_complete"])
+        self.assertIsNone(totals["ad_sales"])
+        diff = PREPARE.derive_exclusive_baseline(aggregate(first), aggregate(second),
+            {"start": "2026-12-01", "end": "2026-12-14"}, {"start": "2026-12-08", "end": "2026-12-14"})
+        self.assertEqual(diff["status"], "fallback_inconsistent_scope")
+
+    def test_bid_safety_and_german_money(self):
+        self.assertEqual(PREPARE.parse_positive_midpoint("€1.234", "aov", "DE"), 1234)
+        self.assertEqual(PREPARE.parse_positive_midpoint("€12,345", "aov", "DE"), 12.345)
+        term = dict(orders=3, clicks=30, acos=.15, cpc=.15, bid_economics={"max_cpc": .2})
+        for key in ("acos", "cpc", "bid_economics"):
+            self.assertIn("missing_bid_economics",
+                PREPARE.term_action_eligibility({**term, key: None}, .3)["scale_blockers"])
+        self.assertLessEqual(PREPARE._launch_effective_bid(dict(max_cpc=.10, cpc=.2))[0], .10)
+        eco = PREPARE.bid_economics_for_term(dict(orders=12, clicks=10, cvr=1.2), .20, 10,
+                                               dict(value=.10, confidence="high"))
+        self.assertLessEqual(eco["max_cpc"], .20)
+
+    def test_latest_settings_dashboard_and_unicode(self):
+        tables = PREPARE.rows_to_tables("placement", [
+            ["Date", "Campaign", "Placement", "Placement Adjustment", "Bidding Strategy"],
+            ["2026-12-22", "demo", "Top of Search", "0.5%", "Z"],
+            ["2026-12-21", "demo", "Top of Search", "100%", "A"]], "US")
+        tables[0]["placement_columns"] = PREPARE.placement_columns(tables[0]["headers"])
+        result = PREPARE.aggregate_placement_rows(tables, {"demo"})[0]
+        self.assertEqual((result["current_adjustment"], result["strategy"]), (.5, "Z"))
+        self.assertEqual(PREPARE.placement_adjustment_percent("1%"), 1)
+        self.assertEqual(PREPARE.placement_adjustment_percent(.01), 1)
+        records = [{"日期/合计": d, "销售额": s, "累计好评数": n} for d,s,n in
+                   [("2026-12-22", 200, 105), ("2026-12-21", 100, 100), ("合计", 300, 105)]]
+        row = PREPARE.summarize_product_dashboard(
+            [{"records": records, "sheet": "dash", "headers": list(records[0])}])["sheets"][0]
+        self.assertEqual(row["period_totals_for_additive_columns"], {"销售额": 300})
+        self.assertEqual(row["latest_observed_row"]["累计好评数"], 105)
+        self.assertEqual(PREPARE.semantic_tokens("grüne küche größe"), ["grüne", "küche", "größe"])
+        self.assertNotIn("gr", PREPARE.negative_root_phrases("grüne küche", {}))
+
+    def test_sku_or_alias_only_records_stay_distinct(self):
+        for field in ("sku", "aliases"):
+            products = [{field: [v] if field == "aliases" else v} for v in ("DEMO-A", "DEMO-B")]
+            match = PREPARE.match_products(products, [], table_identifier_text="DEMO-A DEMO-B")
+            self.assertTrue(match["confirmation_required"])
 
     def test_mixed_attribution_is_never_order_dependent(self):
         for fields in [("7 Day Total Orders", "14 Day Total Sales"),
@@ -427,6 +497,34 @@ class LocaleInputTests(unittest.TestCase):
         self.assertEqual(PREPARE.normalize_placement_name("Übrige Suchergebnisse"), "rest_of_search")
         self.assertEqual(PREPARE.normalize_placement_name("Produktseiten"), "product_pages")
 
+    def test_completed_days_and_aov_drive_daily_evidence(self):
+        rows = [["Date", "Search Term", "Orders", "Spend", "Clicks", "Average Order Value", "Impressions"]]
+        rows.extend([(date.today() - timedelta(days=i)).isoformat(), "term", 2, 4, 20, 25, 100] for i in range(1, 15))
+        rows.append([date.today().isoformat(), "term", 0, 1000, 1000, 25, 2000])
+        tables = PREPARE.rows_to_tables("ads", rows, "US")
+        context = PREPARE.daily_report_context(Path("daily.csv"), tables, "US")
+        full = PREPARE.select_daily_analysis_windows(tables, context)["full_history_data"]
+        self.assertEqual(full["all_terms"][0]["clicks"], 280)
+        evidence = PREPARE.build_daily_term_action_evidence(tables, context, {}, {}, .3)
+        self.assertAlmostEqual(evidence["term"]["scale_signal"]["acos"], .08)
+
+    def test_conflicting_bids_missing_match_and_unprofitable_scope(self):
+        headers = ["Date", "Search Term", "Orders", "Spend", "Clicks", "Sales", "Campaign",
+                   "Ad Group", "Targeting", "Match Type", "Bid"]
+        row = ["2026-06-02", "term", 3, 60, 30, 30, "C", "G", "Broadway", ""]
+        lookup = {"term": {"acos": .1, "daily_action_evidence": {
+            "scale_signal": {"profit_acos_cap": .3, "signal": "profitable_scale"}}}}
+        for bids in ((.5, 2), (2, .5), (.5,)):
+            tables = PREPARE.rows_to_tables("ads", [headers, *[row + [bid] for bid in bids]], "US")
+            scope = PREPARE.aggregate_terms_by_scope(tables)
+            self.assertEqual(scope["all_pairs"][0]["source_match_family"], "unknown")
+            actions = PREPARE.build_campaign_action_candidates(scope, lookup, {}, .3)
+            self.assertIsNone(actions[0]["daily_signal"])
+            self.assertNotEqual(actions[0]["recommended_action"], "increase_test")
+            if len(bids) == 2:
+                self.assertIsNone(actions[0]["target_bid"])
+                self.assertFalse(PREPARE.prioritize_campaign_action_candidates(actions, .3)[0])
+
     def test_source_bid_dates_use_parsed_dates(self) -> None:
         tables = PREPARE.rows_to_tables(
             "Report",
@@ -465,6 +563,7 @@ class LocaleInputTests(unittest.TestCase):
         self.assertTrue(result["enabled"])
         self.assertFalse(result["placement_actions"][0]["recent_profitable"])
         self.assertEqual(result["recent_metrics"][0]["orders"], 1)
+        self.assertFalse(analyze(placement(7, "A", 8))["placement_actions"][0]["baseline_profitable"])
         self.assertFalse(analyze(placement(7, "B", 4))["enabled"])
 
     def test_search_and_baseline_cannot_pool_different_shops(self):

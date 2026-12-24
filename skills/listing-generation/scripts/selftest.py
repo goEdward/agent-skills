@@ -2162,6 +2162,106 @@ class PipelineTests(unittest.TestCase):
             }],
         }
 
+    def test_translation_units_polarity_targets_and_contacts(self):
+        for source, translated, issue in [
+            ("Side handle", "侧面把手，包含2件", "TRANSLATION_NUMBER"),
+            ("Side handle", "侧面把手，保养2年", "TRANSLATION_NUMBER"),
+            ("Suitable for hand washing", "不适合手洗", "TRANSLATION_POLARITY"),
+            ("Do not use in oven or microwave", "不可用于烤箱、可用于微波炉", "TRANSLATION_POLARITY"),
+            ("Compatible with Auron Q", "适配 Auron Q 和 Bexar R", "TRANSLATION_TARGET"),
+        ]:
+            results = []
+            validate_final.translation_consistency(results, "Bullet 2", source, translated, ["Auron Q", "Bexar R"])
+            self.assertIn(issue, {r.code for r in results}, translated)
+        data = valid_us_data()
+        data["translations"]["bullets"][1] += " seller" + "@" + "example.invalid https://example.invalid"
+        data["translation_terms"] = [{"source": "side handle", "target": "杯盖"}]
+        self.assertTrue({"URL", "EMAIL", "TRANSLATION_TERM"} <= failure_codes(data))
+
+    def test_present_package_and_unrelated_compatibility_prefix(self):
+        data = valid_us_data()
+        data["bullets"][3] = "SET CONTENTS: Pitcher included; lid not included"
+        self.assertIn("PACKAGE_PRESENCE", failure_codes(data))
+        self.assertFalse(validate_final.compatible_target_ok("US", "For Everyday Kitchens, Kavora", "Kavora"))
+        self.assertTrue(validate_final.compatible_target_ok("US", "Compatible with Kavora", "Kavora"))
+
+    def test_exemptions_unicode_and_phrase_boundaries(self):
+        exempt = "one two three four five six seven eight nine ten"
+        copied = "glass body jar with large lid for drinks"
+        length, phrase = validate_final.longest_common_run(exempt + " xx " + copied, exempt + " yy " + copied, [exempt])
+        self.assertEqual((length, phrase), (8, copied))
+        for mode in ("phrase", "substring"):
+            self.assertTrue(validate_final.phrase_found("cafe\u0301", "café", mode))
+        self.assertNotIn("metal handle", kwfreq.discovery_phrases("solid metal\nhandle design"))
+        proc = subprocess.run([sys.executable, str(HERE / "kwfreq.py")], text=True, capture_output=True,
+                              input=json.dumps({"mode": "bullet", "keywords": "coffee", "competitors": "coffee"}))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Invalid keywords array", proc.stderr)
+
+    def test_consensus_cannot_invent_evidence_or_accept_nested_types(self):
+        for index, value in ((2, "32 oz"), (4, "Glass")):
+            data = self.compact_input()
+            data["facts"][index]["target"] = value
+            self.assertFalse(pipeline.run(data)["hard_pass"])
+        for strategy, target in (("hierarchy", [{}]), ("exact", [{}]), ("min_count", {})):
+            with self.assertRaises(ValueError):
+                pipeline.normalize_strategy_values("test", strategy, target, [])
+        for target, competitors in (([], [["A"]]), (None, [[], ["A"]])):
+            result = consensus.resolve({"mode": "target_anchored", "attributes": [
+                {"field": "model", "strategy": "set_intersection", "target": target, "competitors": competitors}
+            ]})
+            self.assertEqual(result["content_units"], 0)
+
+    def test_pending_facts_and_keyword_variants_must_come_from_evidence(self):
+        data = self.compact_input()
+        data["pending_facts"] = [{"claim": "Side handle", "claim_zh": "侧面把手", "confirmation_needed": "有无把手"}]
+        self.assertIn("PENDING_LEAK", {r["code"] for r in pipeline.run(data)["validation"]})
+        data = self.compact_input()
+        data["priority_keywords"] = [{"term": "steel rack", "required_locations": ["Bullet 2"]}]
+        data["draft"]["keywords"] = [{"phrase": "steel rack", "variants": ["side handle"]}]
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        data["priority_keywords"][0]["variants"] = ["side handle"]
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+
+    def test_confirmation_is_bilingual_and_requires_complete_ids(self):
+        for payload in ("B1 尚未核实", "B1、B-2", "B1-B3"):
+            with self.assertRaises(ValueError):
+                claim_review.parse_confirmation_text("B已核实并启用：" + payload)
+        data = self.title_highlights_input()
+        data["draft"]["highlights"] = data["draft"]["highlights"].replace("Pink", "Blue")
+        data["confirmation_text"] = "A删除：A4"
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        data["confirmation_text"] = "A修改：A4 = Blue || 蓝色"
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        data["draft"]["translations"]["highlights"] = "蓝色雪尼尔棒，花朵制作套装"
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+
+    def test_cross_group_duplicates_zero_support_and_conflict(self):
+        data = self.certification_lamp_input(ordinary_count=2)
+        data["risk_candidates"] = [{**data["facts"][1], "high_risk": True, "seller_confirmed": True}]
+        result = pipeline.run(data)
+        self.assertEqual(result["evidence"]["content_units"], 2)
+        self.assertTrue(result["clarification_required"])
+        data["risk_candidates"] = [{**self.certification_lamp_input()["facts"][2],
+                                    "support_count": 0, "eligible_count": 3}]
+        data["draft"] = self.certification_lamp_input()["draft"]
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        self.assertEqual(claim_review.classify_claim("US", {
+            "claim": "UL listed", "seller_confirmed": True, "conflict": True,
+        })["status"], "omit")
+
+    def test_risk_synonyms_and_disclaimers(self):
+        for wording in ("Water‑proof", "Not non-waterproof", "Free of BPA", "Contains no bisphenol A",
+                        "Free from lead", "Frei von BPA", "Ohne Bisphenol A", "CE compliant", "CE-konform",
+                        "UL approved", "FDA registered", "FDA-registriert", "Supports 50 pounds", "Holds fifty pounds",
+                        "Trägt 50 Pfund", "Operates for 5 years", "Funktioniert 5 Jahre", "Water repellent",
+                        "Repels water", "Weist Wasser ab"):
+            self.assertEqual(claim_review.classify_claim("US", {"claim": wording})["group"], "B", wording)
+        self.assertEqual(claim_review.classify_claim("US", {"claim": "Not waterproof"})["group"], "A")
+        data = valid_us_data()
+        data["translations"]["bullets"][1] += "，并非不防水"
+        self.assertIn("TRANSLATION_RISK_CLAIM_CONFIRMATION", failure_codes(data))
+
     def test_number_parser_does_not_split_joined_decimal_unit(self):
         self.assertEqual(validate_final.normalized_numbers("8.66in animated Santa"), ["8.66"])
         self.assertEqual(validate_final.normalized_numbers("8.66 in animated Santa"), ["8.66"])
@@ -3667,6 +3767,7 @@ class PipelineTests(unittest.TestCase):
             {"term": "side handles", "variants": ["side handle"],
              "eligible_locations": ["Bullet 2"]},
         ]
+        data["priority_keywords"] = ["64 oz"]
         data["draft"]["keywords"] = [{"phrase": "64 OZ", "source": "user_priority"}]
         result = pipeline.run(data)
         self.assertFalse(result["hard_pass"])
@@ -3690,7 +3791,7 @@ class PipelineTests(unittest.TestCase):
             {"term": "side handles", "variants": ["side handle"],
              "eligible_locations": ["Bullet 2"]},
         ]
-        data["priority_keywords"] = ["Copolyester body"]
+        data["priority_keywords"] = ["64 oz", "Copolyester body"]
         result = pipeline.run(data)
         self.assertTrue(result["hard_pass"])
         self.assertTrue(all("target" not in item for item in result["final_payload"]["keywords"]))

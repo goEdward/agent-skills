@@ -381,6 +381,20 @@ class FinalizationTests(unittest.TestCase):
             FINALIZER._write_synchronized(files)
             self.assertEqual(set(root.iterdir()), set(files))
 
+    def test_incomplete_order_evidence_or_action_required_blocks_approval(self):
+        for orders in (None, float("nan"), -1, True, float("inf")):
+            row = candidate(orders=orders)
+            payload = payload_with([row])
+            self.assertFalse(RENDERER.is_actionable_semantic_candidate(payload, row))
+            with self.assertRaises(FINALIZER.ReviewError):
+                FINALIZER.validate_review(payload, review_for(payload, approve={row["candidate_id"]}))
+        row = candidate()
+        payload = payload_with([row])
+        payload["action_required"] = {"code": "identifier_conflict"}
+        payload["semantic_review"]["payload_fingerprint"] = RENDERER.compute_payload_fingerprint(payload)
+        with self.assertRaisesRegex(FINALIZER.ReviewError, "action_required"):
+            FINALIZER.validate_review(payload, review_for(payload, approve={row["candidate_id"]}))
+
     def test_incomplete_conditional_isolation_gate_never_autoapproves(self) -> None:
         payload = payload_with([])
         payload["sections"]["section_5"]["engine_approved_negatives"] = [{
@@ -411,6 +425,13 @@ class FinalizationTests(unittest.TestCase):
                 "ready": True,
             },
         }]
+        payload["semantic_review"]["payload_fingerprint"] = RENDERER.compute_payload_fingerprint(payload)
+        with self.assertRaises(FINALIZER.ReviewError):
+            FINALIZER.validate_review(payload, review_for(payload))
+        payload["sections"]["section_3"]["new_campaign_plan"]["rows"].append({
+            "family": "manual_exact", "campaign_group_id": "Exact Group", "keyword": "isolation term",
+        })
+        payload["semantic_review"]["protection_records"] = [{"term": "isolation term", "reason": "exact_candidate"}]
         payload["semantic_review"]["payload_fingerprint"] = RENDERER.compute_payload_fingerprint(payload)
         finalized, approved = FINALIZER.validate_review(payload, review_for(payload))
         self.assertEqual(len(approved), 1)

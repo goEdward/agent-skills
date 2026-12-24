@@ -14,6 +14,10 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 双语校验与确认
+
+关键词变体应在输入的关键词候选或优先词中指定。原始证据、包装清单、待确认项和中英文各字段会一起检查。删除事实要同步删除译文，双语修改可写成 `A修改：A2 = Blue || 蓝色`。B 组启用仅填写已核实的完整编号。
+
 ## 依赖与校验
 
 - 全部内置脚本（`scripts/*.py`）仅依赖 Python 3 标准库（零第三方包），支持 macOS/Linux（`python3`）和 Windows（`py -3 -X utf8`）。

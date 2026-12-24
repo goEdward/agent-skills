@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import tempfile
 import json
 import os
 import re
@@ -16,6 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from input_values import (
+    load_unique_json, product_id,
     bounded_identifier_in_text,
     normalize_positive_range,
     normalize_rate,
@@ -24,9 +27,7 @@ from input_values import (
 )
 
 
-SKILL_DIR = Path(__file__).resolve().parents[1]
 USER_SECRETS_DB = Path.home() / ".config" / "agent-secrets" / "amazon-ads-optimizer" / "products.json"
-LOCAL_DB = SKILL_DIR / "references" / "products.json"
 
 
 def configure_utf8_output() -> None:
@@ -44,9 +45,7 @@ def default_db() -> Path:
     override = os.environ.get("AMAZON_ADS_PRODUCT_DB")
     if override:
         return Path(override).expanduser()
-    if USER_SECRETS_DB.exists() or not LOCAL_DB.exists():
-        return USER_SECRETS_DB
-    return LOCAL_DB
+    return USER_SECRETS_DB
 
 
 def validate_db_path(path: Path) -> None:
@@ -61,8 +60,8 @@ def load_db(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {"products": []}
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
+        data = load_unique_json(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
         raise SystemExit(f"Invalid product database {path}: expected valid JSON.") from exc
     validate_product_database(data, path)
     return data
@@ -72,22 +71,38 @@ def save_db(path: Path, data: dict[str, Any]) -> None:
     validate_db_path(path)
     validate_product_database(data, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path = None
     try:
-        tmp_path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        validate_product_database(
-            json.loads(tmp_path.read_text(encoding="utf-8")),
-            tmp_path,
-        )
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            json.dump(data, tmp, ensure_ascii=False, indent=2, allow_nan=False)
+            tmp.write("\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        validate_product_database(load_unique_json(tmp_path.read_text(encoding="utf-8")), tmp_path)
         tmp_path.replace(path)
     finally:
-        try:
+        if tmp_path:
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+
+
+@contextlib.contextmanager
+def update_lock(path: Path):
+    """Serialize the entire transaction. OS locks are released even on process exit."""
+    validate_db_path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = path.with_suffix(".json.lock")
+    if path.is_symlink() or lock.is_symlink():
+        raise SystemExit("Product database and lock must not be symbolic links.")
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def split_csv(value: str | None) -> list[str]:
@@ -130,7 +145,7 @@ def validate_rate_argument(value: str | None, field_name: str) -> None:
         raise SystemExit(f"Invalid {field_name} {value!r}: rate must be greater than 0 and at most 100%.")
 
 
-def validate_range_argument(value: str | None, field_name: str, *, as_rate: bool = False) -> None:
+def validate_range_argument(value: str | None, field_name: str, *, as_rate: bool = False, marketplace=None) -> None:
     if value is None:
         return
     try:
@@ -138,7 +153,7 @@ def validate_range_argument(value: str | None, field_name: str, *, as_rate: bool
             value,
             field_name=field_name,
             kind="rate" if as_rate else "money",
-            as_rate=as_rate,
+            as_rate=as_rate, marketplace=marketplace,
         )
     except ValueError as exc:
         raise SystemExit(f"Invalid {field_name} {value!r}: expected positive values in the correct units.") from exc
@@ -154,7 +169,7 @@ def product_identifiers(product: dict[str, Any]) -> list[str]:
         *product.get("aliases", []),
     ]
     return [
-        str(value).strip().casefold()
+        product_id(value)
         for value in values
         if value is not None and str(value).strip()
     ]
@@ -251,10 +266,13 @@ def cmd_match(args: argparse.Namespace) -> int:
 
 
 def cmd_upsert(args: argparse.Namespace) -> int:
+    with update_lock(args.db):
+        return _upsert_locked(args)
+
+
+def _upsert_locked(args: argparse.Namespace) -> int:
     validate_rate_argument(args.target_acos, "target_acos")
     validate_rate_argument(args.baseline_cvr, "baseline_cvr")
-    validate_range_argument(args.average_order_value, "average_order_value")
-    validate_range_argument(args.gross_margin_range, "gross_margin_range", as_rate=True)
 
     data = load_db(args.db)
     products = data.setdefault("products", [])
@@ -265,12 +283,12 @@ def cmd_upsert(args: argparse.Namespace) -> int:
     normalized_marketplace = args.marketplace.strip().upper() if args.marketplace else None
     if normalized_marketplace and normalized_marketplace not in {"US", "DE"}:
         raise SystemExit(f"Invalid marketplace {args.marketplace!r}: expected US or DE.")
-    key = args.key.strip().casefold() if args.key else (normalized_asin.casefold() if normalized_asin else None)
+    key = product_id(args.key) if args.key else (normalized_asin.casefold() if normalized_asin else None)
     if not key:
         raise SystemExit("--key or --asin is required for upsert")
 
     incoming_identifiers = {
-        value.casefold()
+        product_id(value)
         for value in [key, normalized_asin, normalized_sku]
         if value
     }
@@ -283,6 +301,14 @@ def cmd_upsert(args: argparse.Namespace) -> int:
             f"Identifiers match multiple existing products: {[product.get('key') for product in matches]}"
         )
     existing = matches[0] if matches else None
+    if existing:
+        for field, incoming in (("asin", normalized_asin), ("marketplace_default", normalized_marketplace),
+                                ("key", args.key), ("sku", normalized_sku)):
+            if incoming and existing.get(field) and product_id(existing[field]) != product_id(incoming):
+                raise SystemExit(f"Product identity conflict: {field}. No update was made.")
+    site = normalized_marketplace or (existing or {}).get("marketplace_default")
+    validate_range_argument(args.average_order_value, "average_order_value", marketplace=site)
+    validate_range_argument(args.gross_margin_range, "gross_margin_range", as_rate=True, marketplace=site)
     if existing is None:
         existing = {"key": key}
         products.append(existing)
@@ -309,9 +335,9 @@ def cmd_upsert(args: argparse.Namespace) -> int:
             existing[field] = value
     if args.alias:
         aliases = existing.setdefault("aliases", [])
-        normalized_aliases = {str(alias).strip().casefold() for alias in aliases}
+        normalized_aliases = {product_id(alias) for alias in aliases}
         for alias in args.alias:
-            normalized_alias = alias.strip().casefold()
+            normalized_alias = product_id(alias)
             if normalized_alias and normalized_alias not in normalized_aliases:
                 aliases.append(alias.strip())
                 normalized_aliases.add(normalized_alias)

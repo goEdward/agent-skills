@@ -101,6 +101,8 @@ def exact_common(values: list[object]) -> str | None:
 def set_intersection(values: list[object]) -> list[str]:
     sets: list[dict[str, str]] = []
     for value in values:
+        if value == []:
+            return []
         if not present(value):
             continue
         items = as_chain(value)
@@ -192,9 +194,17 @@ def resolve(data: dict[str, object]) -> dict[str, object]:
         competitors = raw.get("competitors", [])
         if not isinstance(competitors, list):
             raise ValueError(f"{field}.competitors must be a list")
-        explicit_competitors = [value for value in competitors if present(value)]
+        strategy = str(raw.get("strategy", "exact")).strip().lower()
+        for candidate in [target, *competitors]:
+            if isinstance(candidate, dict) or (isinstance(candidate, list) and
+                    (strategy in {"exact", "min_count"} or any(not isinstance(x, str) for x in candidate))):
+                raise ValueError(f"{field}: invalid {strategy} value")
 
-        from_target = mode == "target_anchored" and present(target)
+        def supplied(value):
+            return present(value) or (strategy == "set_intersection" and value == [])
+
+        explicit_competitors = [value for value in competitors if supplied(value)]
+        from_target = mode == "target_anchored" and supplied(target)
         value = choose_target(raw, target) if from_target else choose_consensus(raw, explicit_competitors)
         if not present(value):
             item = {

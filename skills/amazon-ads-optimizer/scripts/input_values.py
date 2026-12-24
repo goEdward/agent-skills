@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any
@@ -23,7 +24,11 @@ def parse_localized_token(value: Any, marketplace: Any = None) -> float:
         if not math.isfinite(number):
             raise ValueError
         return number
-    token = str(value).strip().replace("\u00a0", "").replace(" ", "").replace("'", "")
+    token = str(value).strip().replace("\u00a0", " ").replace("\u202f", " ")
+    if " " in token or "'" in token:
+        if not re.fullmatch(r"[+-]?\d{1,3}([ '])\d{3}(?:\1\d{3})*(?:[.,]\d+)?", token):
+            raise ValueError
+        token = token.replace(" ", "").replace("'", "")
     if not re.fullmatch(r"[+-]?\d[\d.,]*", token):
         raise ValueError
     negative = token.startswith("-")
@@ -56,6 +61,33 @@ def parse_localized_token(value: Any, marketplace: Any = None) -> float:
     return -number if negative else number
 
 
+def validate_currency(currency: Any, marketplace: Any) -> None:
+    unit = str(currency).strip().upper()
+    if unit in {"$", "US$", "USD"}:
+        expected = "US"
+    elif unit in {"€", "EUR"}:
+        expected = "DE"
+    else:
+        raise ValueError("Unknown currency")
+    if marketplace and str(marketplace).upper().split("-")[-1] != expected:
+        raise ValueError("Currency conflicts with marketplace")
+
+
+def load_unique_json(text: str) -> Any:
+    def checked(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("Duplicate field in product database")
+            obj[key] = value
+        return obj
+    return json.loads(text, object_pairs_hook=checked)
+
+
+def product_id(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
 def parse_unit_value(value: Any, *, kind: str, marketplace: Any = None) -> tuple[float, bool]:
     """Return numeric value and whether an explicit percent unit was supplied."""
     if is_missing(value):
@@ -73,6 +105,8 @@ def parse_unit_value(value: Any, *, kind: str, marketplace: Any = None) -> tuple
     if kind in {"rate", "count"} and has_currency:
         raise ValueError
     if has_currency:
+        if marketplace:
+            validate_currency(currency_matches[0], marketplace)
         text = re.sub(rf"^\s*{CURRENCY_RE}\s*|\s*{CURRENCY_RE}\s*$", "", text, flags=re.I)
         if re.search(CURRENCY_RE, text, flags=re.I):
             raise ValueError
@@ -133,8 +167,8 @@ def normalize_positive_range(value: Any, *, field_name: str, kind: str, as_rate:
 
 
 def bounded_identifier_in_text(identifier: Any, text: str) -> bool:
-    value = str(identifier or "").strip().casefold()
-    haystack = str(text or "").casefold()
+    value = product_id(identifier)
+    haystack = product_id(text)
     if not value:
         return False
     escaped = re.escape(value)

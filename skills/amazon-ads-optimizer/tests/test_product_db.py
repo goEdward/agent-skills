@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import io
 import json
@@ -46,6 +48,36 @@ def upsert_args(db: Path, **overrides):
 
 
 class ProductDatabaseTests(unittest.TestCase):
+    def test_serialized_private_database_and_identity_conflicts(self):
+        with tempfile.TemporaryDirectory() as root, redirect_stdout(io.StringIO()):
+            path = Path(root) / "products.json"
+            old_tmp = Path(root) / "products.json.tmp"
+            old_tmp.write_text("unrelated", encoding="utf-8")
+            args = [upsert_args(path, key=f"record  {n}", marketplace="US", asin=f"B{n:09d}") for n in range(6)]
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                self.assertEqual(list(pool.map(PRODUCT_DB.cmd_upsert, args)), [0] * len(args))
+            self.assertEqual(len(PRODUCT_DB.load_db(path)["products"]), len(args))
+            self.assertEqual(old_tmp.read_text(encoding="utf-8"), "unrelated")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+            before = path.read_bytes()
+            for override in (dict(marketplace="DE"), dict(asin="B999999999")):
+                with self.assertRaises(SystemExit):
+                    PRODUCT_DB.cmd_upsert(upsert_args(path, key="record 0", **override))
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_malformed_database_and_money(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "products.json"
+            for raw in (b'{"products": [], "products": []}', b'\xff\xfe'):
+                path.write_bytes(raw)
+                with self.assertRaises(SystemExit):
+                    PRODUCT_DB.load_db(path)
+        for amount in ("20 30", "2'0"):
+            with self.assertRaises(SystemExit):
+                PRODUCT_DB.validate_range_argument(amount, "average_order_value")
+        PRODUCT_DB.validate_range_argument("1 234.56", "average_order_value")
+
     def test_match_cli_reads_file_contents(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

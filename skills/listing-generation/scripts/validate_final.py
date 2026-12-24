@@ -454,6 +454,7 @@ def chinese_phrase_found(text: str, phrase: str) -> bool:
 
 
 def phrase_found(text: str, phrase: str, match_mode: str) -> bool:
+    text, phrase = (unicodedata.normalize("NFC", x) for x in (text, phrase))
     # CJK phrases must retain their characters.  The generic keyword tokenizer
     # intentionally extracts Latin/digit tokens, so using it for a Chinese
     # pending-term guard can reduce ``2个滤篮`` to just ``2`` and match an
@@ -474,6 +475,7 @@ def phrase_found(text: str, phrase: str, match_mode: str) -> bool:
 
 def strict_phrase_found(text: str, phrase: str) -> bool:
     """Match a required visible phrase without crossing punctuation."""
+    text, phrase = (unicodedata.normalize("NFC", x) for x in (text, phrase))
     if not phrase.strip():
         return False
     if re.search(r"[\u3400-\u9fff]", phrase):
@@ -834,6 +836,11 @@ def validate_package_components(
                     if not package_absence_covered(texts[location], matches.get(location, ""), terms, language):
                         add(results, "FAIL", "PACKAGE_PRESENCE", f"{component}: component mention is not a complete mapped absence clause", location=location)
             continue
+        for texts, terms, language in ((fields, source_terms, marketplace), (translated_fields, translated_terms, "ZH")):
+            for loc, text in texts.items():
+                for clause in re.split(r"[;:\n()（）\[\]【】。；：，!?！？]|(?<!\d)[.,]|[.,](?!\d)", text):
+                    if package_absence_covered(clause, clause, terms, language):
+                        add(results, "FAIL", "PACKAGE_PRESENCE", f"{component}: contradicts confirmed presence", location=loc)
         if not normalized_source_map or not normalized_translation_map:
             add(
                 results, "FAIL", "PACKAGE_LOCATION",
@@ -918,7 +925,7 @@ def compatible_target_ok(marketplace: str, text: str, target: str) -> bool:
             value.rfind(":", 0, match.start()), value.rfind("\n", 0, match.start()),
         ) + 1
         prefix = value[clause_start:match.end()]
-        if not re.search(rf"\b{relation}\s+[^.;:\n]{{0,80}}{target_pat}", prefix):
+        if not re.search(rf"\b{relation}\s+(?:(?:the|die|das|den)\s+)?{target_pat}", prefix):
             return False
     return True
 
@@ -1226,9 +1233,15 @@ def translation_consistency(
             location=field,
         )
     source, translated = raw_source, raw_translation
+    source_counts = set(source_numbers)
+    source_counts.update(str(COUNT_WORDS[token]) for token in tokens(source) if token in COUNT_WORDS)
+    for count, unit in re.findall(r"(\d+(?:[.,]\d+)?|[二两三四五六七八九十])\s*(个月|个|件|套|组|只|年|小时|天|次|包|片)",
+                                  unicodedata.normalize("NFKC", translated)):
+        if (str(ZH_COUNT_WORDS[count]) if count in ZH_COUNT_WORDS else normalize_numeric_token(count)) not in source_counts:
+            add(results, "FAIL", "TRANSLATION_NUMBER", f"{label} translation introduces {count}{unit}", location=field)
     for target in compatibility_targets:
-        if target.casefold() in source.casefold() and target.casefold() not in translated.casefold():
-            add(results, "FAIL", "TRANSLATION_TARGET", f"{label} translation is missing compatibility target {target!r}", location=field)
+        if (target.casefold() in source.casefold()) != (target.casefold() in translated.casefold()):
+            add(results, "FAIL", "TRANSLATION_TARGET", f"{label} translation differs for compatibility target {target!r}", location=field)
     # "No." inside a numeric model/size label means "number", not negation.
     raw_polarity_source = _strip_description_tips_source(source) if field == "Description" else source
     polarity_source = SIZE_OR_ITEM_NO_RE.sub("", NUMERIC_MODEL_RE.sub("", raw_polarity_source))
@@ -1237,6 +1250,15 @@ def translation_consistency(
     # a dropped negation in the product description body.
     raw_polarity_translated = _strip_description_tips_zh(translated) if field == "Description" else translated
     polarity_translated = raw_polarity_translated.replace("不锈钢", "")
+    if (not NEGATIVE_SOURCE_RE.search(polarity_source)
+            and re.search(r"不(?:适用|适合|可用于|可使用|允许|能用于)|禁止使用", polarity_translated)
+            and not re.search(r"\b(?:only|avoid|unsuitable|incompatible|nur|vermeiden|ungeeignet)\b", polarity_source, re.I)):
+        add(results, "FAIL", "TRANSLATION_POLARITY", f"{label} translation introduces a restriction", location=field)
+    for feature, zh_name in ((r"microwave|mikrowelle", "微波炉"), (r"oven|backofen", "烤箱"),
+                             (r"dishwasher|spülmaschine", "洗碗机"), (r"freezer|gefrierschrank", "冷冻室")):
+        if NEGATIVE_ZH_RE.search(polarity_translated) and re.search(rf"\b(?:not|no|never|nicht|kein\w*)\b[^,.;]{{0,65}}\b(?:{feature})\b", polarity_source, re.I):
+            if re.search(rf"(?:^|[，,。；、])\s*(?:可|适用|能)[^，,。；、]{{0,8}}{zh_name}", polarity_translated):
+                add(results, "FAIL", "TRANSLATION_POLARITY", f"{label} reverses {zh_name} restriction", location=field)
     if NEGATIVE_SOURCE_RE.search(polarity_source) and not NEGATIVE_ZH_RE.search(polarity_translated):
         residual = polarity_source
         for source_pattern, zh_pattern in IDIOMATIC_NEGATION_PAIRS:
@@ -1291,7 +1313,7 @@ def parse_target(value: object) -> tuple[int, int]:
     return lower, upper
 
 
-def longest_common_run(left: str, right: str) -> tuple[int, str]:
+def longest_common_run(left: str, right: str, exemptions=()) -> tuple[int, str]:
     a, b = tokens(left), tokens(right)
     if not a or not b:
         return 0, ""
@@ -1303,7 +1325,12 @@ def longest_common_run(left: str, right: str) -> tuple[int, str]:
         for index_b, token_b in enumerate(b, start=1):
             if token_a == token_b:
                 current[index_b] = previous[index_b - 1] + 1
-                if current[index_b] > best_length:
+                span = current[index_b]
+                if (span and (index_a == len(a) or index_b == len(b) or a[index_a] != b[index_b])
+                        and span > best_length and not any(
+                            f" {' '.join(a[index_a-span:index_a])} " in f" {' '.join(tokens(value))} "
+                            for value in exemptions
+                        )):
                     best_length = current[index_b]
                     best_end = index_a
         previous = current
@@ -1562,13 +1589,13 @@ def validate(data: dict[str, object]) -> list[Result]:
             "Item Highlights substantially repeats Title wording; use Item Highlights for distinct buyer facts and search terms",
             location="Product Highlights",
         )
-    if EMOJI_RE.search(listing_text):
+    if EMOJI_RE.search(deliverable_text):
         add(results, "FAIL", "EMOJI", "listing fields contain an emoji or symbol from an emoji range")
-    if ASIN_RE.search(listing_text):
+    if ASIN_RE.search(deliverable_text):
         add(results, "FAIL", "ASIN", "listing fields contain an ASIN-like token")
-    if URL_RE.search(listing_text):
+    if URL_RE.search(deliverable_text):
         add(results, "FAIL", "URL", "listing fields contain a URL")
-    if EMAIL_RE.search(listing_text):
+    if EMAIL_RE.search(deliverable_text):
         add(results, "FAIL", "EMAIL", "listing fields contain an email address")
     for pattern in PROMISE_PATTERNS.get(marketplace, ()):
         if re.search(pattern, listing_text, re.IGNORECASE):
@@ -2020,10 +2047,16 @@ def validate(data: dict[str, object]) -> list[Result]:
     nonrecoverable_pattern_set = {
         pattern for _label, pattern in NONRECOVERABLE_PATTERNS.get(marketplace, ())
     }
-    for field_name, field_text in fields.items():
-        field_label = display_field(field_name)
-        for match in PHONE_RE.finditer(field_text):
+    for field_name, field_text, translation in [
+        *((name, text, False) for name, text in fields.items()),
+        *((name, text, True) for name, text in translated_fields_for_claims.items()),
+    ]:
+        scan_text = re.sub(r"[\u3400-\u9fff]", ",", field_text) if translation else field_text
+        for match in PHONE_RE.finditer(scan_text):
             matched_phone = match.group(0)
+            if translation and "".join(matched_phone.split()) in "".join(fields.get(field_name, "").split()):
+                # The source check already handles the same numeric model, dimension or contact.
+                continue
             is_date = bool(ISO_DATE_RE.fullmatch(matched_phone))
             is_unit_spec = _is_unit_spec_not_phone(field_text, match)
             if (
@@ -2039,6 +2072,8 @@ def validate(data: dict[str, object]) -> list[Result]:
                     f"listing fields contain a phone-like number: {matched_phone!r}",
                     location=field_name,
                 )
+    for field_name, field_text in fields.items():
+        field_label = display_field(field_name)
         for label, pattern in NONRECOVERABLE_PATTERNS.get(marketplace, ()):
             if re.search(pattern, field_text, re.IGNORECASE):
                 add(
@@ -2292,16 +2327,17 @@ def validate(data: dict[str, object]) -> list[Result]:
             target_term = str(item.get("target", "")).strip()
             if not source_term or not target_term:
                 add(results, "FAIL", "TRANSLATION_SCHEMA", "translation_terms require source and target")
-            elif phrase_count(listing_text, source_term) and target_term not in translated_listing:
-                add(results, "FAIL", "TRANSLATION_TERM", f"translation is missing mapped term {source_term!r} -> {target_term!r}")
+            else:
+                for location, text in fields.items():
+                    if phrase_count(text, source_term) and target_term not in translated_fields_for_claims.get(location, ""):
+                        add(results, "FAIL", "TRANSLATION_TERM", f"translation is missing mapped term {source_term!r} -> {target_term!r}", location=location)
 
     raw_exemptions = data.get("copy_exemptions", [])
     exemptions = [str(value) for value in raw_exemptions] if isinstance(raw_exemptions, list) else []
     for competitor_index, competitor in enumerate(competitors, start=1):
         for field_name, field in fields.items():
-            length, sequence = longest_common_run(field, competitor)
-            exempt = any(sequence and sequence in " ".join(tokens(value)) for value in exemptions)
-            if length >= 8 and not exempt:
+            length, sequence = longest_common_run(field, competitor, exemptions)
+            if length >= 8:
                 add(
                     results,
                     "FAIL",
