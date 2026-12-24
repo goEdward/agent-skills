@@ -3,6 +3,7 @@
 // with per-source rate limiting, deduplication, and unified character budgeting.
 
 import fs from 'node:fs';
+import { timed } from './lib/timing.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -399,8 +400,8 @@ async function main() {
 }
 
 if (isDirectRun(import.meta.url)) {
-  main().catch((err) => {
+  timed('research-batch.total', main).catch((err) => {
     process.stderr.write(`research-batch error: ${err instanceof SyntaxError ? 'Invalid JSON input' : err.message}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

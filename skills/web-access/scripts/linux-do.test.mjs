@@ -155,3 +155,24 @@ test('readable cleaning retains paragraphs, lists, quotes, code and image marker
   assert.match(output,/\x60quota_disable_threshold\x60\nafter/);
   assert.match(output,/\[图片未读取 diagram\]/);
 });
+
+test('search favors a main-post hit across queries, preserving reply and unknown floors', async () => {
+  const f = fixture(path => {
+    if (path.startsWith('/session')) return session;
+    const main = path.endsWith('second');
+    return {
+      topics: [{id:7}, {id:8}, {id:9}],
+      posts: [
+        {topic_id:7, post_number:3, blurb:'aside'},
+        {topic_id:8, post_number:5, blurb:'reply'},
+        {topic_id:9, blurb:'unknown'},
+        ...(main ? [{topic_id:7, post_number:1, blurb:'main'}] : []),
+      ],
+    };
+  });
+  const result = await f.run('search', 'first', 'second');
+  assert.deepEqual(result.candidates.map(c => [c.hit,c.hitFloor]),
+    [['main',1],['reply',5],['unknown',undefined]]);
+  assert.deepEqual(result.candidates[0].ranks, [[1,1],[2,1]]);
+  assert.equal(f.calls.length, 3);
+});

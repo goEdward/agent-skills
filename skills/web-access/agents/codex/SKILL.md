@@ -24,11 +24,11 @@ metadata:
 
 ## 先选来源，再检索
 
-- 结合上下文辨认对象，仅关键歧义才问。稳定知识用模型回答，查最新、求证、要来源或实测时联网，混合题只核验易变部分。
-- 仅给产品或模型名默认按官方原文简述身份、用途和关键数据，不查口碑。体验、选型查各方实测与社区原帖。方向明确直搜，开放题可宽搜读样本提炼用词与争点，有缺口再结合原词补查，够答即停。
-- 优先原始来源，转载去重，争议或高风险须独立核验并找反例。
-- 简单事实且权威出处明确时直查原文。来源选择不明确、涉及体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。截图先提主张。亚马逊卖家实操/申诉/讨论读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
-- 普通公开查询优先 Codex 原生搜索，长页/受限用 `fetch-clean.mjs`；跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。简单题通常一查，复杂题可用 2–3 条互补查询。时效加 `--no-cache`；Jina 前读[隐私](references/access-details.md#jina)。
+- 按上下文辨认对象，仅关键歧义才问。稳定知识用模型回答，最新、求证、来源或实测须联网，混合题只核验易变部分。
+- 只给产品或模型名，按官方原文简介用途和关键数据。问实现途径按需查扩展，选型逐项查实测和用户反馈。
+- 方向明确直搜。开放题可宽搜读样本提炼争点，按缺口结合原词补查，够答即停。优先原文，转载去重，争议或高风险须独立核验并找反例。
+- 简单事实且权威出处明确时直查原文；取不到正文优先换同等权威来源。来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。截图先提主张。亚马逊卖家实操/申诉/讨论读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
+- 普通公开查询优先 Codex 原生搜索，长页用 `fetch-clean.mjs`；跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。简单题通常一查，多角度用 2–3 组短词。时效加 `--no-cache`；Jina 前读[隐私](references/access-details.md#jina)。
 - 登录评论用浏览器，回复数与预览不算精读。
 - 交互/登录读[浏览器操作](references/access-details.md)。指定与个人规则优先，其余默认用 Codex 内置浏览器；未登录或不可用改本地 CDP（读[CDP](references/cdp-api.md)），有 Browser skill 先加载。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
 

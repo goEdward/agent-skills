@@ -107,12 +107,19 @@ async function run(mode, args, clean, chunk) {
     const counts = results.map((d, i) => {
       if (!d.topics && !Array.isArray(d.posts)) throw Error('unknown search response');
       const topics = d.topics ?? [];
+      const snippets = new Map();
+      for (const p of d.posts ?? []) {
+        if (p.blurb && (!snippets.has(p.topic_id) || p.post_number === 1)) snippets.set(p.topic_id, p);
+      }
       topics.forEach((t, j) => {
         if (!found.has(t.id)) found.set(t.id, { id:t.id, title:t.title, date:t.created_at?.slice(0,10), count:t.posts_count, ranks:[] });
         const item = found.get(t.id);
         item.ranks.push([i+1, j+1]);
-        const post = d.posts?.find(p => p.topic_id === t.id);
-        if (!item.hit && post?.blurb) item.hit = clean(post.blurb).slice(0, 110);
+        const post = snippets.get(t.id);
+        if (post && (!item.hit || (post.post_number === 1 && item.hitFloor !== 1))) {
+          item.hit = clean(post.blurb).slice(0, 110);
+          if (Number.isSafeInteger(post.post_number) && post.post_number > 0) item.hitFloor = post.post_number;
+        }
       });
       return topics.length;
     });

@@ -1,3 +1,4 @@
+import { timed } from '../lib/timing.mjs';
 import { safeFetch } from '../lib/http-client.mjs';
 import { extractDocument } from '../lib/extract.mjs';
 import { redactUrl } from '../url-safety.mjs';
@@ -105,7 +106,7 @@ export async function searchHackerNews(query, options = {}) {
   if (!queries.length) throw Error('Missing query for hn');
   const endpoint = sort === 'date' ? '/api/v1/search_by_date?' : '/api/v1/search?';
   const sinceTs = sinceTimestamp(since);
-  const { batches, queryErrors, stopped } = await runQueries(queries, Math.min(4, concurrency), async (q) => {
+  const { batches, queryErrors, stopped } = await timed('hn.search', runQueries, queries, Math.min(4, concurrency), async (q) => {
     const params = new URLSearchParams({ query: q, hitsPerPage: String(limit), tags: 'story' });
     if (Number.isFinite(sinceTs)) params.set('numericFilters', `created_at_i>=${sinceTs}`);
     const res = await safeFetch(hnBase + endpoint + params, requestOptions(options));
@@ -116,7 +117,7 @@ export async function searchHackerNews(query, options = {}) {
   });
   const { items: hits } = interleaveUnique(batches, (h) => h?.objectID, limit);
   const readDetail = discussionCache(options);
-  const { results } = await runBounded(
+  const { results } = await timed('hn.read', runBounded,
     stopped ? [] : hits,
     Math.min(6, Math.max(1, concurrency)),
     async (hit) => fetchHnItem(hit.objectID, { ...options, readDetail }, hit),

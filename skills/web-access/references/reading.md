@@ -18,6 +18,8 @@
 | HN 讨论 | `node scripts/fetch-clean.mjs hn "q1" --q "q2" --since YYYY-MM-DD --sort relevance|date --limit 5 --comments 8 --preview-chars 400 --mode spread --concurrency 4 --max-chars 7500`，多词去重并按树深度优先展开，保留父级 ID |
 | 补读指定回复 | `v2ex-topic 123 --reply-id 456` 或 `hn-item 123 --reply-id 456`，填接口 ID。用 `--full` 展开所有选中项。按需分次读取 |
 
+测速时可为本次命令设置 `WEB_ACCESS_TIMING=1`，按[计时说明](../README.md#查询与性能验证)记录阶段耗时与失败回退。默认关闭。
+
 ## 抽样与覆盖
 
 - 默认 first 取前 N 条。last 取接口顺序末段，spread 均匀取样，author 筛楼主，keyword 配 `--keyword "失效"` 匹配全文。all 仍受 N 限制，先看 retrieved 再按预算调高 `--replies` 或 `--comments`。搜索 V2EX 默认不取回复。HN 的顺序不代表时间。样本不能推断全帖比例。

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { timed } from './lib/timing.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -200,7 +201,7 @@ function isDirectRun() {
   }
 }
 if (isDirectRun())
-  main().catch((e) => {
+  timed('collect-pages.total', main).catch((e) => {
     console.error(e instanceof SyntaxError ? 'Invalid JSON input' : e.message);
     process.exitCode = 1;
   });
