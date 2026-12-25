@@ -89,7 +89,7 @@
 
 | 客户端 | 普通安装选中 web-access | 维护者模式追加行为 |
 | --- | --- | --- |
-| [Codex](https://developers.openai.com/codex/skills/) | 在 CODEX_HOME（默认 `~/.codex`）下的 AGENTS.md 受管区写入简短联网指引。保留其他指令。只检查 config.toml | 加入技能管理规范。显式传 `--maintainer` 时将现有或新增的 `[features]` 下 `omit_skill_descriptions` 设为 false，已有 true 也会调整。重启 Codex |
+| [Codex](https://developers.openai.com/codex/skills/) | 在 CODEX_HOME（默认 `~/.codex`）下的 AGENTS.md 受管区写入简短联网指引。保留其他指令。只读检查 config.toml 中 `web_search` 和自定义 provider 的 `supports_standalone_web_search`，输出状态与建议，不修改配置 | 加入技能管理规范。显式传 `--maintainer` 时将现有或新增的 `[features]` 下 `omit_skill_descriptions` 设为 false，已有 true 也会调整。重启 Codex |
 | [Google Antigravity](https://antigravity.google/docs/skills/) | 在 `~/.gemini/config/rules/web-access-routing.md` 安装 always_on 规则，使用本端的浏览器流程 | 另装 skills-management.md，不写 Codex 配置 |
 | [Gemini CLI](https://geminicli.com/docs/cli/skills/) | 不作为独立安装目标，不改 GEMINI.md。可能从共享的 `~/.agents/skills` 发现技能，用 `/skills list all` 检查实际来源 | 不套用 Antigravity 或 Codex 全局规则 |
 | Claude Code | 挂载所选技能，不写其他客户端的全局规则 | 仅增加选定维护技能 |
@@ -97,6 +97,7 @@
 - 规则只要求先加载联网技能，完整浏览器流程在各端 Skill 内。纯离线任务跳过。对小红书只用公开搜索摘要并标注“仅搜索摘要”，不访问原站。
 - 不希望写入全局规则和描述设置时加 `--no-rules`，已安装的规则保持原状。只处理规则时加 `--rules-only`。显式选中 sync-skills 也会加入维护规则，但单独指定该技能不会自动修改描述开关。
 - Codex CLI 0.176.0 起默认初始列表省略描述。普通用户可自行选择开启描述显示，安装 AI 不自动更改。自动维护 TOML 需要 Python 3.11+，无法安全合并时保留原文件并提示。只显示名称或打开描述都不保证命中。
+- 选中 web-access 时，Codex 安装验收会报告原生搜索配置状态。自定义 Responses provider 需显式声明 `supports_standalone_web_search = true` 才能暴露兼容的独立搜索端点；需要实时搜索时将顶层 `web_search = "live"` 设为 live。安装器只读检查、不改动 config.toml，也不能替代真实搜索调用。Responses Lite 不会因这项检查自动关闭，传输与上游端点还需实际验收。
 - 修改前在对应文件同级的 `.agent-skills-backups/` 存放本机快照。含私有数据，禁止提交或共享。规则同名冲突、备份校验失败、配置无法解析时检查报告，禁止强制覆盖。维护者仅在自有仓库中使用 `--maintainer`。
 - 按客户端卸载前先用 `python3 setup.py --agent codex --uninstall --dry-run` 预览，确认后去掉 `--dry-run`。Windows 用 `py -3`。卸载范围为该端全部受管挂载和规则，不能和 `--only` 合用。仅移除规则可追加 `--rules-only`。Codex 会移除受管区，若安装器改过 config.toml 且之后无变动，恢复原文件或移除安装器新建的文件。出现 `changed-since-install` 时保留现状，对照备份手动合并。用户密钥、备份和个人文件均保留。
 
