@@ -47,6 +47,7 @@ function project(data, id) {
     content: extractDocument(data.text || '', 'text/html', 'https://news.ycombinator.com/').lines.join('\n'),
     externalUrl: external(data.url),
     points: data.points,
+    createdAt: utcTime(data.created_at) ?? utcTime(data.created_at_i),
     created: (utcTime(data.created_at) ?? utcTime(data.created_at_i))?.slice(0, 10),
   };
 }
@@ -56,6 +57,7 @@ function baseHnItem(id, hit = {}) {
     title: hit.title || hit.story_title || '(untitled)',
     points: hit.points ?? 0,
     numComments: hit.num_comments ?? null,
+    createdAt: utcTime(hit.created_at) ?? utcTime(hit.created_at_i),
     created: (utcTime(hit.created_at) ?? utcTime(hit.created_at_i))?.slice(0, 10) || '',
     url: 'https://news.ycombinator.com/item?id=' + id,
     externalUrl: external(hit.url),
@@ -93,6 +95,7 @@ export async function fetchHnItem(id, options = {}, hit = {}) {
     externalUrl: detail.externalUrl || item.externalUrl,
     points: detail.points ?? item.points,
     created: detail.created || item.created,
+    createdAt: detail.createdAt || item.createdAt,
     author: detail.author || hit.author,
   };
 }
@@ -131,7 +134,8 @@ export async function searchHackerNews(query, options = {}) {
   );
   const items = hits.map((hit, idx) => results[idx] || { ...baseHnItem(hit.objectID, hit), status: 'index_only' });
   items.forEach((item, i) => { item.queryIndices = hits[i].queryIndices; });
-  Object.defineProperty(items, 'queryStats', { value: queryStats });
-  if (queryErrors.length) items.queryErrors = queryErrors;
-  return items;
+  const kept = items.filter(item => inWindow(item.createdAt, options));
+  Object.defineProperty(kept, 'queryStats', { value: queryStats });
+  if (queryErrors.length) kept.queryErrors = queryErrors;
+  return kept;
 }

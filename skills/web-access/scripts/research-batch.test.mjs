@@ -227,3 +227,27 @@ test('complete channel failure keeps blocked and undispatched queries distinct',
   assert.equal(result.coverage.hnAttempted, 1);
   assert.deepEqual(result.queryStats.hn.map(q => q.status), ['restricted', 'skipped']);
 });
+
+test('local calendar windows are applied before sampling and validated before dispatch', async t => {
+  const seen=[];
+  const dates=['2026-12-15T18:42:00Z','2026-12-16T01:13:00Z','2026-12-16T17:00:00Z',null];
+  t.mock.method(globalThis,'fetch',async href=>{
+    if(href.includes('/search?')){
+      seen.push(new URL(href).searchParams.get('numericFilters'));
+      return Response.json({hits:[{objectID:'3',created_at:dates[0]}]});
+    }
+    return Response.json({id:3,type:'story',created_at:dates[0],
+      children:dates.map((created_at,i)=>({id:i+1,created_at,text:'example'}))});
+  });
+  const search=(timezone,date)=>runResearchBatch({hn:['example']},{timezone,since:date,until:date,useCache:false});
+  await assert.rejects(search('invalid/zone','2026-12-16'),/timezone/);
+  assert.equal(seen.length,0);
+  const data=await search('Asia/Shanghai','2026-12-16');
+  assert.equal(data.coverage.timezone,'Asia/Shanghai');
+  assert.deepEqual(data.hn[0].comments.map(c=>c.id),[1,2]);
+  assert.equal(data.coverage.repliesUnknownDate,1);
+  assert.equal(data.coverage.repliesOutsideWindow,1);
+  await search('America/New_York','2026-03-08');
+  await search('America/New_York','2026-11-01');
+  assert.deepEqual(seen.map(f=>{const [a,b]=f.match(/\d+/g).map(Number);return (b-a)/3600;}),[24,23,25]);
+});

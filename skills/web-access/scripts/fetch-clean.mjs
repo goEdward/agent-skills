@@ -119,7 +119,7 @@ function parseCliArgs(argv) {
     'json',
     'help',
   ]);
-  const valued = new Set('q cache-dir mode keyword reply-id preview-chars max-bytes retries timeout limit since until min-replies replies sort concurrency comments max-chars section offset match context base'.split(' '));
+  const valued = new Set('q cache-dir mode keyword reply-id preview-chars max-bytes retries timeout limit since until timezone min-replies replies sort concurrency comments max-chars section offset match context base'.split(' '));
   const setFlag = (key, val) => {
     if (!booleanFlags.has(key) && !valued.has(key)) throw Error('Unknown --' + key);
     if (booleanFlags.has(key) ? val !== true : typeof val !== 'string' || !val.trim()) throw Error('Invalid --' + key);
@@ -175,7 +175,7 @@ function appendReply(lines, line, row, spans) {
   lines.push(line);
 }
 export function formatV2exTopicText(t, spans) {
-  const lines = [`=== [${t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`, `URL: ${t.url}`];
+  const lines = [`=== [${t.createdAt || t.created || 'unknown'}] (${t.replies}r) ${t.title} ===`, `URL: ${t.url}`];
   if (t.content) lines.push(`OP(${t.member}): ${t.content}${marker(t)}`);
   for (const r of t.replyList || []) {
     appendReply(lines, `  #${r.floor} ${r.member} id=${r.id ?? '-'} ${r.createdAt || 'undated'}: ${r.content}${marker(r)}`, r, spans);
@@ -185,7 +185,7 @@ export function formatV2exTopicText(t, spans) {
 }
 export function formatHnItemText(it, spans) {
   const lines = [
-    `=== [${it.created}] (${it.points}pt / ${it.numComments ?? '?'}c) ${it.title} ===`,
+    `=== [${it.createdAt || it.created || 'unknown'}] (${it.points}pt / ${it.numComments ?? '?'}c) ${it.title} ===`,
     `URL: ${it.url}${it.externalUrl ? ` | Link: ${redactUrl(it.externalUrl)}` : ''}`,
   ];
   if (it.content) lines.push('OP: ' + it.content + marker(it));
@@ -255,9 +255,9 @@ function printUsage() {
     [
       'Usage:',
       '  node fetch-clean.mjs <url> [--max-chars 8000] [--match REGEX] [--context 1] [--cache-dir DIR] [--no-cache]',
-      '  node fetch-clean.mjs v2ex <query> [--q <query2> ...] [--limit 8] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--min-replies 10] [--replies 15] [--concurrency 2] [--max-chars N] [--sort sumup|created]',
+      '  node fetch-clean.mjs v2ex <query> [--q <query2> ...] [--limit 8] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--min-replies 10] [--replies 15] [--concurrency 2] [--max-chars N] [--sort sumup|created]',
       '  node fetch-clean.mjs v2ex-topic <id> [--replies 20]',
-      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--sort relevance|date] [--comments 6] [--concurrency 4] [--max-chars N]',
+      '  node fetch-clean.mjs hn <query> [--q <query2> ...] [--limit 5] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--sort relevance|date] [--comments 6] [--concurrency 4] [--max-chars N]',
       '  node fetch-clean.mjs hn-item <id> [--comments 6]',
       '  node fetch-clean.mjs file <local.html> [--base URL] (offline)',
       '  Page: --outline | [--section N] [--tables] [--match REGEX] [--context 1] [--whole] [--offset N]',
@@ -285,6 +285,7 @@ async function main() {
     keyword: flags.keyword,
     since: flags.since,
     until: flags.until,
+    timezone: flags.timezone,
     replyId: flags['reply-id'],
     previewChars: flags['preview-chars'] ? Number(flags['preview-chars']) : undefined,
     maxBytes: Number(flags['max-bytes'] || 8388608),
@@ -329,7 +330,7 @@ async function main() {
       } else {
         const label = queries.map((q) => `"${q}"`).join(' + ');
         const dedupedNote = result.deduped ? `, deduped=${result.deduped}` : '';
-        process.stdout.write(`V2EX ${label} (hits=${result.topics.length}, total=${result.total}${dedupedNote})\n\n`);
+        process.stdout.write(`V2EX ${label} (hits=${result.topics.length}, total=${result.total}, checked=${result.checked}, rejectedDate=${result.rejectedDate}, rejectedReplies=${result.rejectedReplies}${dedupedNote})\n\n`);
         process.stdout.write(
           formatBudgetedBlocks(
             result.topics,

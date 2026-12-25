@@ -60,12 +60,36 @@ export function sinceTimestamp(since = '', name = 'since') {
   return date.getTime() / 1000;
 }
 
-// Inclusive UTC calendar days. Missing timestamps never default to today.
-export function discussionWindow({ since = '', until = '' } = {}) {
-  const start = sinceTimestamp(since);
-  const end = sinceTimestamp(until, 'until') + 86400;
-  if (end <= start) throw Error('Invalid --until: earlier than --since');
-  return { start, end };
+// Explicit dates remain UTC by default. Resolve both local midnights independently
+// so a daylight-saving transition can produce a 23- or 25-hour day.
+let lastWindow;
+export function discussionWindow({ since = '', until = '', timezone = 'UTC' } = {}) {
+  if (lastWindow && lastWindow.since === since && lastWindow.until === until && lastWindow.timezone === timezone)
+    return lastWindow.bounds;
+  const first = sinceTimestamp(since);
+  const after = sinceTimestamp(until, 'until') + 86400;
+  if (after <= first) throw Error('Invalid --until: earlier than --since');
+  let calendar;
+  try {
+    if (typeof timezone !== 'string' || !timezone) throw Error();
+    calendar = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone === 'local' ? undefined : timezone,
+      year: 'numeric', month: '2-digit', day: '2-digit' });
+  } catch { throw Error('Invalid --timezone (expected IANA zone or local)'); }
+  const zone = calendar.resolvedOptions().timeZone;
+  function midnight(seconds) {
+    if (!Number.isFinite(seconds) || zone === 'UTC') return seconds;
+    const date = new Date(seconds * 1000).toISOString().slice(0, 10);
+    let lo = seconds - 86400, hi = seconds + 86400;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (calendar.format(mid * 1000) < date) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  const bounds = Object.freeze({ start: midnight(first), end: midnight(after), timezone: zone });
+  lastWindow = { since, until, timezone, bounds };
+  return bounds;
 }
 
 export function utcTime(value) {
@@ -81,11 +105,13 @@ export function utcTime(value) {
   return new Date(stamp).toISOString();
 }
 
-export function inWindow(iso, { since, until }) {
-  if (!since && !until) return true;
+export function inWindow(iso, options) {
+  if (!options.since && !options.until) return true;
   if (!iso) return false;
-  const day = iso.slice(0, 10);
-  return (!since || day >= since) && (!until || day <= until);
+  const { start, end } = discussionWindow(options);
+  const seconds = Date.parse(iso) / 1000;
+  return Number.isFinite(seconds) && (!Number.isFinite(start) || seconds >= start) &&
+    (!Number.isFinite(end) || seconds < end);
 }
 
 export async function runQueries(queries, concurrency, search) {

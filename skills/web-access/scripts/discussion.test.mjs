@@ -302,3 +302,69 @@ test('V2EX timestamp projection and cross-query attribution survive detail loadi
   assert.equal(data.topics[0].unknownDates, 1);
   assert.equal(data.queryStats[0].unknownDates, 1);
 });
+
+test('V2EX fills rejected slots with a bounded number of verified candidates', async t => {
+  let checked = [], qualified = 3;
+  t.mock.method(globalThis,'fetch',async href=>{
+    const url = new URL(href);
+    if (url.pathname === '/api/search') return Response.json({hits:[1,2,3,4,5].map(id=>({_source:{id,replies:0}}))});
+    const id = Number(url.searchParams.get('id') || url.searchParams.get('topic_id'));
+    const replies = id === qualified ? 6 : 1;
+    if (href.includes('/topics/')) {
+      checked.push(id);
+      return Response.json([{id,title:'test',replies}]);
+    }
+    return Response.json(Array.from({length:replies},(_,i)=>({id:i+1,content:'ok'})));
+  });
+  const search=()=>searchV2ex('test',{useCache:false,verifyCounts:true,repliesPerTopic:2,minReplies:3,limit:2});
+  const result=await search();
+  assert.deepEqual(result.topics.map(t=>t.id),[3]);
+  assert.equal(result.rejectedReplies,3);
+  assert.equal(result.checked,4);
+  assert.equal(checked.length,4);
+  qualified=5;
+  checked=[];
+  assert.equal((await search()).topics.length,0);
+  assert.equal(checked.includes(5),false);
+});
+
+test('V2EX detail timestamp decides when the zone-less index straddles midnight', async t => {
+  t.mock.method(globalThis,'fetch',async href=>{
+    if (href.includes('/api/search')) return Response.json({hits:[1,2].map(id=>({_source:{id,created:'2026-12-16T02:42:00'}}))});
+    if (href.includes('/replies/')) return Response.json([]);
+    const id = Number(new URL(href).searchParams.get('id'));
+    const created=Date.parse(id===1?'2026-12-15T18:42:00Z':'2026-12-16T17:00:00Z')/1000;
+    return Response.json([{id,title:'test',created,replies:0}]);
+  });
+  const search=timezone=>searchV2ex('test',{useCache:false,limit:1,repliesPerTopic:2,
+    since:'2026-12-16',until:'2026-12-16',timezone});
+  assert.deepEqual((await search('UTC')).topics.map(t=>t.id),[2]);
+  assert.deepEqual((await search('Asia/Shanghai')).topics.map(t=>t.id),[1]);
+});
+
+test('V2EX restriction on replies wins over a simultaneous topic error and stops refill', async t => {
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async href=>{
+    calls.push(href);
+    if (href.includes('/api/search')) return Response.json({hits:[1,2,3].map(id=>({_source:{id}}))});
+    return new Response('',{status:href.includes('/replies/') ? 429 : 504});
+  });
+  const r=await searchV2ex('example',{useCache:false,concurrency:1,limit:2,
+    minReplies:2,verifyCounts:true,repliesPerTopic:2,retries:0});
+  assert.equal(calls.length,3);
+  assert.match(r.topics[0].error,/429/);
+  assert.equal(r.topics[1].status,'index_only');
+});
+
+test('V2EX excludes confirmed out-of-window topics even if the reply endpoint fails', async t => {
+  t.mock.method(globalThis,'fetch',async href=>{
+    if (href.includes('/api/search')) return Response.json({hits:[{_source:{id:1,created:'2026-12-16'}}]});
+    if (href.includes('/replies/')) return new Response('',{status:504});
+    return Response.json([{id:1,title:'test',created:Date.parse('2026-12-16T17:00:00Z')/1000}]);
+  });
+  const result=await searchV2ex('test',{useCache:false,until:'2026-12-16',timezone:'Asia/Shanghai',
+    repliesPerTopic:2,retries:0});
+  assert.equal(result.rejectedDate,1);
+  assert.equal(result.topics.length,0);
+  assert.match(result.queryErrors[0].error,/504/);
+});

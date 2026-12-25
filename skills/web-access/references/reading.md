@@ -13,7 +13,7 @@
 | 多网页 | `node scripts/collect-pages.mjs https://a.example/ https://b.example/ --concurrency 4 --format jsonl --dedupe`（也支持 `--input urls.json` 或 `--stdin` 传 JSON 数组/逐行 URL，最多 100 个公开 URL）。默认同主机串行，遇拒绝或限流跳过该组余项 |
 | 只解包重定向链 | `node scripts/collect-pages.mjs "https://vertexaisearch.cloud.google.com/grounding-api-redirect/..." --resolve-only`（只读 `Location` 并发还原脱敏真实 URL，不下载正文、不写缓存；`HEAD` 遇 `405/501` 自动回退 `GET` 并立刻取消响应体，403 不回退） |
 | 跨源一键并抓 | `node scripts/research-batch.mjs --v2ex "词1" --hn "query" --url "https://a.example/" --since YYYY-MM-DD --sort date --replies 10 --preview-chars 400 --mode spread --max-chars 8000`（也支持 `--stdin` JSON），多源真正并发、自动去重并按通道实际内容量弹性分配预算；知无不言只按本地浏览器流程独立处理 |
-| 新帖计数滞后/多词去重 | `node scripts/fetch-clean.mjs v2ex "词1" --q "词2" --since YYYY-MM-DD --limit 6 --min-replies 3 --replies 12 --preview-chars 400 --verify-counts --mode spread --concurrency 2 --max-chars 7500 --no-cache`，多关键词并发查、自动降权纯邀请码水帖并按主题 ID 交错去重；超预算时以单行索引保留剩余线索 |
+| 新帖计数滞后/多词去重 | `node scripts/fetch-clean.mjs v2ex "词1" --q "词2" --since YYYY-MM-DD --limit 6 --replies 12 --preview-chars 400 --verify-counts --mode spread --concurrency 2 --max-chars 7500 --no-cache`，多关键词并发查、自动降权纯邀请码水帖并按主题 ID 交错去重；超预算时以单行索引保留剩余线索 |
 | V2EX 已知帖 | `node scripts/fetch-clean.mjs v2ex-topic 123 --replies 20 --preview-chars 500 --mode spread --json`，也接受完整主题链接（单帖内主帖与回复并发读取） |
 | HN 讨论 | `node scripts/fetch-clean.mjs hn "q1" --q "q2" --since YYYY-MM-DD --sort relevance|date --limit 5 --comments 8 --preview-chars 400 --mode spread --concurrency 4 --max-chars 7500`，多词去重并按树深度优先展开，保留父级 ID |
 | 补读指定回复 | `v2ex-topic 123 --reply-id 456` 或 `hn-item 123 --reply-id 456`，填接口 ID。用 `--full` 展开所有选中项。按需分次读取 |
@@ -22,8 +22,8 @@
 
 ## 时间窗与查询回执
 
-- V2EX/HN 可加 `--since YYYY-MM-DD --until YYYY-MM-DD`，单边可省略，UTC 首尾日均包含。搜索筛主帖索引，再筛回复，已知帖 `v2ex-topic` / `hn-item` 只筛回复，主帖保留作背景。查旧帖近期变化时先找到原帖 ID 再带窗补读。普通 URL 不受日期参数过滤。
-- 窗内抽样在 first/spread/author/keyword 之前执行，未知日期排除并计数。无时区的 V2EX 索引时间只取标示日期；临界样本需看详情。上游候选有限，仍可能漏掉旧帖。回溯不还原编辑历史，不能据此证明当日看到的内容。
+- V2EX/HN 可加 `--since YYYY-MM-DD --until YYYY-MM-DD`，单边可省略，首尾日均包含。用户说“今天、最近一周”时，按用户所在时区确定日期并显式传 `--timezone local`（执行环境与用户同区时）或 IANA 名称（如 `--timezone Asia/Shanghai`）。用户指定时区优先。未传参数的旧命令沿用 UTC。输出时间戳中的 Z 代表 UTC，按查询时区解释。搜索筛主帖索引，再筛回复，已知帖 `v2ex-topic` / `hn-item` 只筛回复，主帖保留作背景。查旧帖近期变化时先找到原帖 ID 再带窗补读。普通 URL 不受日期参数过滤。
+- 窗内抽样在 first/spread/author/keyword 之前执行，未知日期排除并计数。V2EX 无时区的索引日期仅作线索。指定非 UTC 时区并请求回复时，索引两侧各放宽一天，再以详情时间复核。跨日样本不要只看索引。上游候选有限，仍可能漏掉旧帖。回溯不还原编辑历史，不能据此证明当日看到的内容。
 - `research-batch.mjs --json` 的 `queryStats` 按渠道及去重后的查询顺序列出状态；`raw` 是本次收到的索引条数，`kept` 是该查询过滤后、跨词合并和截取前的数量。命中项 `queryIndices` 从 1 起，便于对照双语检索。实际查询按 `*Attempted` 计，`*Queries` 是计划数，`skipped` 不算已查。整渠道不可用时查看 `errors`。
 - 批量文本底栏 `displayedReplies` 在字符裁剪后按来源列出完整可见回复 full、部分可见 fragments，忽略只显示标题或回复标头的项。JSON 返回抽样数据，不推定展示或精读。实际精读由回答者按可见内容及回读记录去重确认，工具外层截断时只报可证下限。
 

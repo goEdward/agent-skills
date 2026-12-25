@@ -118,7 +118,12 @@ test('batch only missing IDs, reject duplicates and unexpected IDs, retry gaps o
 test('stop dispatch on 403, 429 and unexpected content', async () => {
   for(const code of [403,429,200]){
     const f=fixture(path=>path.startsWith('/session')?session:path==='/t/7.json'?topic(201):code);
-    await assert.rejects(f.run('read','7'),/HTTP|JSON/);
+    const data = await f.run('read','7');
+    assert.equal(data.stopped,true);
+    assert.match(data.errors[0].error,/HTTP|JSON/);
+    assert.equal(data.summary[0].missing,200);
+    assert.equal(data.summary[0].complete,false);
+    assert.match(data.first,/7#1 /);
     assert.equal(f.calls.length,5);
   }
 });
@@ -175,4 +180,64 @@ test('search favors a main-post hit across queries, preserving reply and unknown
     [['main',1],['reply',5],['unknown',undefined]]);
   assert.deepEqual(result.candidates[0].ranks, [[1,1],[2,1]]);
   assert.equal(f.calls.length, 3);
+});
+
+test('partial search, topic and reply failures retain successful rows without retrying failed calls', async () => {
+  const f = fixture(path => {
+    if (path.startsWith('/session')) return session;
+    if (path.endsWith('good')) return {topics:[{id:7,title:'example'}]};
+    if (path.endsWith('none')) return {topics:[]};
+    if (path === '/t/7.json') return topic(23);
+    if (path.includes('post_ids[]=22')) return {posts:[post(22),post(23)]};
+    return 504;
+  });
+  const search = await f.run('search','bad','good','none');
+  assert.deepEqual(search.counts,[null,1,0]);
+  assert.deepEqual(search.candidates[0].ranks,[[2,1]]);
+  assert.deepEqual(search.errors,[{queryIndex:1,error:'HTTP 504'}]);
+  const read = await f.run('read','7','8');
+  assert.equal(read.stopped,false);
+  assert.deepEqual(read.errors.map(e=>e.topic),[8,7]);
+  assert.equal(read.calls,5);
+  assert.equal(read.summary[0].missing,20);
+  assert.match(read.first,/7#23 /);
+});
+
+test('access restriction preserves other responses in flight but cancels new topics and gap fills', async () => {
+  const f = fixture(path=>path.startsWith('/session') ? session : path==='/t/7.json' ? topic(44) : 403);
+  const r = await f.run('read','7','8','9','10');
+  assert.equal(r.stopped,true);
+  assert.equal(f.calls.length,4);
+  assert.deepEqual(r.errors.at(-1),{error:'skipped',count:1});
+  assert.equal(r.summary[0].missing,43);
+});
+
+test('spread sample fetches only requested stream positions and never claims full coverage', async () => {
+  const f = fixture(path => {
+    if (path.startsWith('/session')) return session;
+    if (path==='/t/7.json') return topic(101);
+    const ids = new URL(path,'https://linux.do').searchParams.getAll('post_ids[]').map(Number);
+    return {posts:ids.map(post)};
+  });
+  const r = await f.run('read','--sample','3','7');
+  assert.equal(r.calls,3);
+  assert.deepEqual(r.first.match(/7#\d+/g),['7#1','7#2','7#52','7#101']);
+  const s = r.summary[0];
+  assert.deepEqual([s.complete,s.selected,s.total,s.missing,s.returnedReplies],[false,4,101,0,3]);
+  assert.throws(()=>command('42','read','--sample','0','7'));
+  assert.throws(()=>command('42','read','--sample','2','--since','2026-01-01','7'),/cannot combine/);
+});
+
+test('local calendar filters replies while retaining the original topic', async () => {
+  const f=fixture(path=>{
+    if (path.startsWith('/session')) return session;
+    const d = topic(4);
+    d.post_stream.posts.push({...post(2),created_at:'2026-12-15T18:42:00Z'},
+      {...post(3),created_at:'2026-12-16T17:00:00Z'},{...post(4),created_at:null});
+    return d;
+  });
+  const r = await f.run('read','--timezone','Asia/Shanghai','--since','2026-12-16','--until','2026-12-16','7');
+  assert.deepEqual(r.first.match(/7#\d+/g),['7#1','7#2']);
+  const s = r.summary[0];
+  assert.deepEqual([s.complete,s.returnedReplies,s.outsideWindow,s.unknownDates],[false,1,1,1]);
 });
