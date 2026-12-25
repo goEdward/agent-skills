@@ -15,8 +15,8 @@
 
 变更记录：2026-12-15 首次记录 CLI 描述展示的版本差异。回归时同时检查名称和描述两种可见条件。
 
-## 原生 Web 搜索配置
+## 上下文窗口
 
-- 2026-12-25 核对 Codex CLI 0.180.0 配置参考与官方 JSON Schema。顶层 `web_search` 接受 `disabled`、`cached`、`indexed`、`live`；实时搜索要求 `live`。
-- 自定义 provider 的 `supports_standalone_web_search` 默认是 `false`，`supports_websockets` 默认也是 `false`，两项能力彼此独立。若兼容 provider 支持 Codex standalone search，需在 `[model_providers.<id>]` 显式声明前者。该声明只影响能力暴露，不证明代理、凭证或上游端点能成功执行。
-- 安装 web-access 时只读检查配置并报告建议，不擅自关闭 Responses Lite 或改写 `config.toml`。最终验收需观察一次真实工具调用及服务端结果。
+- 2026-12-25 核对 Codex CLI 0.180.0 配置参考与官方 JSON Schema。顶层 `model_context_window` 是模型上下文窗口大小，单位为 token。256 Ki tokens 对应 `262144`。
+- 此值限制 Codex 按配置管理的上下文窗口，不保证自定义 provider 上游模型实际拥有相同窗口。设定后仍需核实目标模型和服务端支持范围。
+- 安装 web-access 时只读检查该值是否为 262144，不改写用户的 `config.toml`。若用户明确要求设置，则备份本机文件、修改后解析 TOML 并核对生效值。

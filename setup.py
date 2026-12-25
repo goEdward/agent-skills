@@ -1651,32 +1651,33 @@ def probe_browser_mcp(config: dict[str, Any]) -> dict[str, str]:
     return {"startup": startup, "status": status}
 
 
-def inspect_codex_web_search_config(path: Path) -> dict[str, Any]:
-    """Read Codex search settings without exposing the configured provider URL or credentials."""
+EXPECTED_CODEX_CONTEXT_WINDOW = 262144
+
+
+def inspect_codex_context_window(path: Path) -> dict[str, Any]:
+    """Read the Codex context-window limit without exposing other config values."""
     toml = _config["tomllib"]
     if toml is None:
-        return {"status": "config_unchecked", "action": "Install-time TOML parsing is unavailable. Review Codex config.toml manually."}
+        return {"status": "config_unchecked", "expectedTokens": EXPECTED_CODEX_CONTEXT_WINDOW,
+                "action": "Install-time TOML parsing is unavailable. Review model_context_window manually."}
     if not path.is_file():
-        return {"status": "config_missing", "action": "Codex config.toml is absent. Search capability was not checked."}
+        return {"status": "config_missing", "expectedTokens": EXPECTED_CODEX_CONTEXT_WINDOW,
+                "action": "Codex config.toml is absent. Context-window limit was not checked."}
     try:
         cfg = toml.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, ValueError):
-        return {"status": "config_invalid", "action": "Codex config.toml could not be parsed. Review it manually."}
-    provider_id = cfg.get("model_provider")
-    provider = (cfg.get("model_providers") or {}).get(provider_id, {}) if provider_id else {}
-    if not provider_id or provider_id == "openai":
-        return {"status": "built_in_provider", "webSearch": cfg.get("web_search", "default"),
-                "action": "Built-in provider selected. Confirm web_search is not disabled if live search is needed."}
-    web_search = cfg.get("web_search", "default")
-    standalone = provider.get("supports_standalone_web_search") is True
-    if not standalone:
-        return {"status": "standalone_search_not_declared", "webSearch": web_search,
-                "action": f"For native standalone search through custom provider '{provider_id}', set supports_standalone_web_search = true in its [model_providers.{provider_id}] table. Set top-level web_search = 'live' when live results are required. This check does not test upstream support."}
-    if web_search != "live":
-        return {"status": "live_search_not_enabled", "webSearch": web_search, "standaloneSearch": True,
-                "action": "Standalone search is declared. Set top-level web_search = 'live' if live results are required."}
-    return {"status": "declared_unverified", "webSearch": web_search, "standaloneSearch": True,
-            "action": "Codex search settings are declared. A real search call is still required to verify the proxy and upstream."}
+        return {"status": "config_invalid", "expectedTokens": EXPECTED_CODEX_CONTEXT_WINDOW,
+                "action": "Codex config.toml could not be parsed. Review model_context_window manually."}
+    actual = cfg.get("model_context_window")
+    if isinstance(actual, int) and not isinstance(actual, bool) and actual == EXPECTED_CODEX_CONTEXT_WINDOW:
+        return {"status": "matches_256k", "expectedTokens": EXPECTED_CODEX_CONTEXT_WINDOW,
+                "configuredTokens": actual, "action": "Codex context-window limit is set to 256 Ki tokens (262,144)."}
+    if isinstance(actual, int) and not isinstance(actual, bool):
+        return {"status": "mismatch", "expectedTokens": EXPECTED_CODEX_CONTEXT_WINDOW,
+                "configuredTokens": actual,
+                "action": f"Set top-level model_context_window = {EXPECTED_CODEX_CONTEXT_WINDOW} for a 256 Ki-token limit."}
+    return {"status": "missing", "expectedTokens": EXPECTED_CODEX_CONTEXT_WINDOW,
+            "action": f"Set top-level model_context_window = {EXPECTED_CODEX_CONTEXT_WINDOW} for a 256 Ki-token limit."}
 
 
 def inspect_browser_mcp(client: str, probe: bool = False) -> dict[str, Any]:
@@ -1992,17 +1993,17 @@ def run_verify(
         checks.append(item)
 
     if any(skill["name"] == "web-access" for skill in selected_skills) and agent in ("all", "codex"):
-        search_check = inspect_codex_web_search_config(CODEX_DIR / "config.toml")
-        warnings.append(f"[codex] web-access search configuration: {search_check['status']}")
+        context_check = inspect_codex_context_window(CODEX_DIR / "config.toml")
+        warnings.append(f"[codex] context-window configuration: {context_check['status']}")
         onboarding_actions.append({
             "skill": "web-access",
             "client": "codex",
-            "kind": "codex_web_search_config",
+            "kind": "codex_context_window_config",
             "optional": True,
-            "status": search_check["status"],
-            "webSearch": search_check.get("webSearch"),
-            "standaloneSearch": search_check.get("standaloneSearch"),
-            "action": search_check["action"],
+            "status": context_check["status"],
+            "expectedTokens": context_check["expectedTokens"],
+            "configuredTokens": context_check.get("configuredTokens"),
+            "action": context_check["action"],
         })
 
     return {
@@ -2482,11 +2483,11 @@ def main() -> int:
     if web and not args.uninstall and not args.rules_only:
         add_browser_mcp_report(summary, (c for c in CLIENTS if args.agent in ("all", c)))
         if args.agent in ("all", "codex"):
-            search_check = inspect_codex_web_search_config(CODEX_DIR / "config.toml")
-            summary["codexWebSearch"] = search_check
+            context_check = inspect_codex_context_window(CODEX_DIR / "config.toml")
+            summary["codexContextWindow"] = context_check
             if not quiet:
-                print(f"  Codex native search configuration: {search_check['status']}")
-                print(f"    {search_check['action']}")
+                print(f"  Codex context-window configuration: {context_check['status']}")
+                print(f"    {context_check['action']}")
     summary["ok"] = not any(
         isinstance(v, dict) and (v.get("skippedConflicts") or v.get("conflicts"))
         for v in summary.values()

@@ -343,33 +343,32 @@ class InstallModes(unittest.TestCase):
         self.assertEqual(self.agents.read_bytes(), b"personal\r\n")
         self.assertFalse(self.agy.exists())
 
-    def test_web_access_reports_codex_search_settings_without_changing_config(self):
-        original = (
-            'model_provider = "custom"\nweb_search = "live"\n'
-            '[model_providers.custom]\nwire_api = "responses"\n'
-            'supports_standalone_web_search = true\n'
-        ).encode()
+    def test_web_access_reports_codex_context_window_without_changing_config(self):
+        original = b'model_provider = "custom"\nmodel_context_window = 262144\n'
         self.config.write_bytes(original)
         installed = self.install("--agent", "codex", "--only", "web-access")
-        self.assertEqual(installed["codexWebSearch"]["status"], "declared_unverified")
+        self.assertEqual(installed["codexContextWindow"]["status"], "matches_256k")
         self.assertEqual(self.config.read_bytes(), original)
         report = self.install("--agent", "codex", "--only", "web-access", "--verify")
-        actions = [a for a in report["onboardingActions"] if a["kind"] == "codex_web_search_config"]
+        actions = [a for a in report["onboardingActions"] if a["kind"] == "codex_context_window_config"]
         self.assertEqual(len(actions), 1)
-        self.assertEqual(actions[0]["status"], "declared_unverified")
-        self.assertTrue(actions[0]["standaloneSearch"])
-        self.assertEqual(actions[0]["webSearch"], "live")
+        self.assertEqual(actions[0]["status"], "matches_256k")
+        self.assertEqual(actions[0]["configuredTokens"], 262144)
         self.assertEqual(self.config.read_bytes(), original)
 
         self.config.write_text(
-            'model_provider = "custom"\n[model_providers.custom]\nwire_api = "responses"\n',
+            'model_provider = "custom"\nmodel_context_window = 269474\n',
             encoding="utf-8",
         )
         installed = self.install("--agent", "codex", "--only", "web-access")
-        self.assertEqual(installed["codexWebSearch"]["status"], "standalone_search_not_declared")
+        self.assertEqual(installed["codexContextWindow"]["status"], "mismatch")
         report = self.install("--agent", "codex", "--only", "web-access", "--verify")
-        actions = [a for a in report["onboardingActions"] if a["kind"] == "codex_web_search_config"]
-        self.assertEqual(actions[0]["status"], "standalone_search_not_declared")
+        actions = [a for a in report["onboardingActions"] if a["kind"] == "codex_context_window_config"]
+        self.assertEqual(actions[0]["status"], "mismatch")
+
+        self.config.write_text('model_provider = "custom"\n', encoding="utf-8")
+        installed = self.install("--agent", "codex", "--only", "web-access")
+        self.assertEqual(installed["codexContextWindow"]["status"], "missing")
 
     @unittest.skipUnless(sys.version_info >= (3, 11), "tomllib required")
     def test_maintainer_config_round_trip(self):
