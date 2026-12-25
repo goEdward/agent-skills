@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "3.2.4"
+  version: "3.2.5"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -31,7 +31,7 @@ metadata:
 - 权威出处明确时直查原文；指定/优先来源先查链接、站内搜索、官方 API 或 RSS，无果才按范围用 AI 搜索找候选并核原文。未指定来源的广泛发现也可用 Exa/Tavily 浅搜。价格/政策/费用/额度优先发布者原文。复杂或高风险问题读[来源指南](references/search-source-routing.md)。
 - 普通公开查询先看原生搜索是否可用；缺失或本轮失败时按[来源指南](references/search-source-routing.md)回退。已知来源直接读取，跨源核验才并发。
 - 登录评论用浏览器，预览不算精读。抽样与统计见[提取速查](references/reading.md)。
-- 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。禁为绕反爬启浏览器；每次建页立刻记录实例和 ID，回复前逐页关闭并核对回执；仅等登录、验证或接管时保留并说明。CDP 可能留下不归任务管理的空白基础页，单独说明，不误算作任务残留或完全无空白页。
+- 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。禁为绕反爬启浏览器；每次建页立刻记录实例和 ID，回复前逐页关闭并核对回执。关闭成功按页面 ID 标记，不重复操作；标签组外观不代表任务页仍开着，也不操作标签组。CDP 可能留下不归任务管理的空白基础页，单独说明，不误算作任务残留或完全无空白页。
 
 ## 减少重复与验证
 

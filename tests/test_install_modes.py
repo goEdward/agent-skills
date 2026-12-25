@@ -239,6 +239,7 @@ class InstallModes(unittest.TestCase):
                     self.assertIn("全程在本地浏览器", site)
                 details = (root / "references/access-details.md").read_text(encoding="utf-8")
                 for term in ("15 秒", "tab select", "tab close", "close-owned", "targets --owner", "retained=0",
+                             "标签组标题、颜色块不等于页面 ID", "不枚举或关闭其他标签",
                              "classifyUrlForJina", "手动登录", "不复用"):
                     self.assertIn(term, details)
 
