@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.2.1）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.2.2）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -27,6 +27,10 @@
 流程为站点检查 → 有界下载与解码 → HTML 树解析 → 结构化缓存 → 选区和输出。Node.js 22+ 可直接运行，无需 npm 安装。随包提供 [parse5 和 entities 许可](scripts/lib/vendor/LICENSE.txt)。在空的临时目录用 npm 安装 parse5@7.3.0、entities@6.0.1、esbuild@0.25.12，创建 parser.mjs，内容为 `export {parse} from 'parse5'; export {decodeHTML} from 'entities';`。运行 `node_modules/.bin/esbuild parser.mjs --bundle --minify --format=esm --platform=node --outfile=html.mjs`，产物对应 scripts/lib/vendor/html.mjs。更新时复查依赖和许可。离线基准运行 `node scripts/benchmark-reading.mjs`。
 
 触发回归用“帮我查一下这篇官方文档中的费率表”验证联网选源，用“把下面这段文字改得简短些”验证离线跳过，用“只整理给定 HTML，不要联网”验证离线处理。
+
+## 3.2.2 多问题与跨社区检索
+
+“搜论坛看看大家用它干嘛、卡在等候怎么办”按用途和故障分别选词，默认尝试两个独立社区，核实原帖及后续反馈。“只查指定论坛”遵守来源范围，“只查官方支持地区”直读官方，“只整理给定文字”离线处理。原生搜索缺失时按[来源指南](references/search-source-routing.md#失败与缺口)选择站内检索或浏览器搜索。
 
 ## 3.2.1 论坛检索
 
