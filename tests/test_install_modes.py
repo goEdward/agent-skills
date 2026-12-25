@@ -250,6 +250,8 @@ class InstallModes(unittest.TestCase):
         self.assertIn("Amazon Seller Forums 与相关 Reddit 作为辅助来源", guide)
         self.assertIn("仍要对后两处做窄范围查询", guide)
         self.assertIn("每处至少做一次针对性查找", guide)
+        self.assertIn("检查候选 URL 的实际主机名", guide)
+        self.assertIn("出现越域结果时不能算该站已查", guide)
         self.assertIn("用户明确限定来源时只查指定范围", guide)
         for client in ("codex", "antigravity"):
             route = (base / f"agents/{client}/rules/web-access-routing.md").read_text(encoding="utf-8")
