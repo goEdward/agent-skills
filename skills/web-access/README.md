@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.2.6）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.2.7）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -40,9 +40,9 @@ Exa 默认首选，Tavily 为错误/无结果回退；两家只在确需交叉�
 
 按任务页 ID 记录关闭结果。标签组标题或颜色块不是页面，任务页关闭后不操作也不声称删除标签组。详见[浏览器操作](references/access-details.md)。
 
-## 3.2.6 多对话共享浏览器
+## 3.2.7 按 agent 隔离标签组
 
-多个对话可能共用同一 Browser MCP 实例和标签组。按本任务页面 ID 操作；同一 MCP 调用内先选页、核对 URL，再执行动作。发现并发争用或页面归属异常时暂停页面操作。并发隔离未由单会话测试保证。
+Codex 与 Antigravity 使用各自标签组和 Browser MCP 连接，同一 agent 的多个对话可能共享状态。工具没有显式选择标签组参数；连接或页面归属不明时停止，不挪动标签组。跨 agent 隔离没有在单一客户端会话中实测。
 
 ## 3.2.2 多问题与跨社区检索
 

@@ -240,7 +240,7 @@ class InstallModes(unittest.TestCase):
                 details = (root / "references/access-details.md").read_text(encoding="utf-8")
                 for term in ("15 秒", "tab select", "tab close", "close-owned", "targets --owner", "retained=0",
                              "标签组标题、颜色块不等于页面 ID", "不枚举或关闭其他标签",
-                             "多个对话可能共用同一浏览器实例和标签组", "说明共享状态冲突",
+                             "同一 agent 的多个对话可能共用浏览器实例和标签组", "Browser MCP 命令没有显式选择标签组的参数",
                              "classifyUrlForJina", "手动登录", "不复用"):
                     self.assertIn(term, details)
 
@@ -269,6 +269,7 @@ class InstallModes(unittest.TestCase):
             self.assertIn("同一 MCP 调用", route)
             self.assertIn("暂停导航、点击和关闭", route)
             self.assertIn("标签组", route)
+            self.assertIn("不同 agent 各自使用独立的 agent 标签组", route)
 
     def test_domain_guidance_is_consistent_across_clients(self):
         report = self.install("--only", "web-access")
