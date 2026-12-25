@@ -91,9 +91,8 @@ Bullet 3. For every perceived gap choose one action:
 - Add a missed fact with its original evidence and update all mappings.
 - Omit or hold an unsupported suggestion. Never borrow it to match a competitor.
 
-Read the first fields together. Cut repeated answers that add no buying value.
-Check each new verb, adjective, comparison, number and suggested use against
-the evidence again, including the Chinese translation. Do this before running
-the pipeline. A mechanical PASS does not verify source authenticity, semantic
-entailment, advertising performance or conversion. Review BUYER_VALUE warnings
-using the same questions and respect the existing repair budget.
+Cut repeated answers that add no buying value. Before validation, check each
+factual clause in both languages. Could the source be true while
+the claim is false? If so, remove or hold it. A finish does not imply a
+manufacturing method or lasting performance. A PASS checks syntax and selected
+claims only. Review BUYER_VALUE warnings within the existing repair budget.

@@ -80,13 +80,14 @@ def check_drop(raw, facts, market):
     if not base or base.get("basis") != "target" or base.get("target_conflict"):
         return False
     source = quantities(str(base.get("target", "")), market)
-    lengths = [n * MM[u] for n, u, axis in source if axis == "l" and u in MM]
-    if len(lengths) != 1:
+    lengths = [q for q in source if q[2] == "l" and q[1] in MM]
+    if not lengths or not all(equivalent(lengths[0], q) for q in lengths[1:]):
         return False
+    value, unit, _ = lengths[0]  # Calculate from the original, never its rounded conversion.
     for text in raw["listing_matches"].values():
         if not re.search(r"\b(?:about|approximately|approx|ca|etwa|rund)\b", text, re.I):
             return False
-        if not centered_drop(lengths[0], text, market):
+        if not centered_drop(value * MM[unit], text, market):
             return False
     return True
 
@@ -100,6 +101,7 @@ CLAIMS = [
     r"\b(?:fade[- ]?resistant|fadeproof|colorfast|farbecht\w*)\b|不褪色|抗褪色",
     r"\b(?:machine washable|machine wash|maschinenwaschbar\w*)\b|机洗",
     r"\b(?:hand wash|handwäsche)\b|手洗",
+    r"\b(?:(?:stitched|hemmed|sewn) edges?|(?:genäht|gesäumt)\w* Kanten?)\b|缝制包边|缝边|锁边",
     r"\b(?:reusable|wiederverwendbar\w*)\b|可重复使用",
     r"\b(?:nylon\w*)\b|锦纶|尼龙",
     r"\b(?:polyester\w*)\b|(?<!共)聚酯|涤纶",

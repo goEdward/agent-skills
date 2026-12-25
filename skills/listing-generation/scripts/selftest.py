@@ -2909,13 +2909,30 @@ class PipelineTests(unittest.TestCase):
             del bad["facts"][0][key]
             self.assertIn("EVIDENCE_SOURCE", pipeline.render_listing_markdown(pipeline.run(bad)))
         for addition, chinese in [("Machine washable", "可机洗"), ("", "手工测量"),
-                                  ("Wrinkle-free", ""), ("30 cm", "30 厘米")]:
+                                  ("Wrinkle-free", ""), ("30 cm", "30 厘米"), ("Stitched edges", "缝制包边")]:
             bad = copy.deepcopy(data)
             bad["draft"]["highlights"] += " " + addition
             bad["draft"]["translations"]["highlights"] += chinese
             result = pipeline.run(bad)
             self.assertIn("EVIDENCE_SCOPE", {r["code"] for r in result["validation"]})
             self.assertNotIn("## Final Listing", pipeline.render_listing_markdown(result))
+
+    def test_aftercare_claims_and_supported_finish(self):
+        for text in ("Keeps its shape after washing", "Retain their color after washing",
+                     "Stays in place through repeated use", "Behält nach dem Waschen die Form"):
+            self.assertEqual(claim_review.classify_claim("DE" if "Waschen" in text else "US",
+                                                        {"claim": text})["group"], "B")
+        self.assertEqual(claim_review.classify_claim("US", {"claim": "Dry flat after washing"})["group"], "A")
+        data = self.traced_input()
+        data["draft"]["highlights"] += ", stitched edges"
+        data["draft"]["translations"]["highlights"] += "，缝制包边"
+        data["facts"].append({"field": "finish", "basis": "target", "target": "Stitched edges",
+                              "claim": "Stitched edges", "claim_zh": "缝制包边",
+                              "listing_matches": {"Item Highlights": "stitched edges"},
+                              "translation_matches": {"Item Highlights": "缝制包边"}})
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+        data["draft"]["translations"]["highlights"] += "，水洗后保持原形"
+        self.assertIn("TRANSLATION_RISK_CLAIM_CONFIRMATION", pipeline.render_listing_markdown(pipeline.run(data)))
 
     def test_traceable_cli_cannot_fall_back_to_implicit_evidence(self):
         for data, code in [(self.traced_input(), 0), (self.compact_input(), 1)]:
@@ -3032,6 +3049,10 @@ class PipelineTests(unittest.TestCase):
         facts["size"]["target"] = "40 cm breit und 90 cm lang"
         raw["listing_matches"]["Bullet 1"] = "bei 75 cm etwa 7,5 cm"
         self.assertTrue(review.check_drop(raw, facts, "DE"))
+        facts["size"]["target"] += " (35,4 Zoll lang)"
+        self.assertTrue(review.check_drop(raw, facts, "DE"))
+        facts["size"]["target"] += " (36 Zoll lang)"
+        self.assertFalse(review.check_drop(raw, facts, "DE"))
 
     def test_listing_markdown_renders_final_copy_and_translations(self):
         markdown = pipeline.render_listing_markdown(pipeline.run(self.compact_input()))

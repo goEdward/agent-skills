@@ -215,6 +215,7 @@ HIGH_RISK_PATTERNS += tuple(
 )
 
 HIGH_RISK_TRANSLATION_PATTERNS = (
+    ("洗后或反复使用后的性能", r"(?:洗涤?后|反复使用后|多次使用后)[^。；\n]{0,12}(?:保持原|不变形|不褪色|牢牢附着|不脱落)"),
     (
         "精确材质等级",
         r"(?<!\d)(?:304L?|316L?|18/8|18/10)\s*(?:(?:级|号|型)\s*)?不锈钢|"
@@ -256,6 +257,13 @@ HIGH_RISK_TRANSLATION_PATTERNS = (
 
 # Extra test-dependent forms that are often expressed without a named claim type.
 TEST_DEPENDENT_PATTERNS = (
+    (
+        "retention after washing or repeated use",
+        r"\b(?:(?:keeps?|retains?|holds?) (?:its |their )?(?:shape|colou?r)|stays? in place)"
+        r" (?:even )?(?:after|through) (?:washing|repeated (?:use|washes))\b|"
+        r"\b(?:behält|behalten|bleibt|bleiben) (?:auch )?(?:nach dem Waschen|bei wiederholtem Gebrauch)"
+        r" (?:die |ihre? |seine? )?(?:Form|Farbe|haften)\b",
+    ),
     (
         "filtration efficiency",
         r"\b(?:filter\w*|filtr\w*|capture\w*|remove\w*|retain\w*)\b"
