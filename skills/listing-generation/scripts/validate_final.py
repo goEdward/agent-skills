@@ -1368,7 +1368,7 @@ def validated_text(
     return value.strip()
 
 
-def validate(data: dict[str, object], *, copy_sources=None) -> list[Result]:
+def validate(data: dict[str, object], *, copy_sources=None, brand_leads=()) -> list[Result]:
     results: list[Result] = []
     marketplace = str(data.get("marketplace", "")).upper().strip()
     scope = str(data.get("scope", "full_listing")).lower().strip() or "full_listing"
@@ -1827,6 +1827,7 @@ def validate(data: dict[str, object], *, copy_sources=None) -> list[Result]:
             count_scope = "Title/Highlights" if not full_listing else "final-Bullet"
             add(results, "PASS", "KEYWORD_ACTUAL", f"{phrase!r}: actual {count_scope} count {actual}")
 
+    competitor_brands = data.get("competitor_brands", [])
     blocked_terms = data.get("blocked_terms", [])
     if isinstance(blocked_terms, list):
         for item in blocked_terms:
@@ -1847,8 +1848,11 @@ def validate(data: dict[str, object], *, copy_sources=None) -> list[Result]:
                 add(results, "FAIL", "BLOCKED_SCHEMA", f"unsupported blocked-term match mode: {match_mode}")
                 continue
             if found:
-                suffix = f"; {reason}" if reason else ""
-                add(results, "FAIL", "BLOCKED_TERM", f"blocked term {term!r} appears in deliverable copy{suffix}")
+                if isinstance(competitor_brands, list) and term in competitor_brands:
+                    add(results, "FAIL", "BLOCKED_TERM", "[竞争品牌词已排除]")
+                else:
+                    suffix = f"; {reason}" if reason else ""
+                    add(results, "FAIL", "BLOCKED_TERM", f"blocked term {term!r} appears in deliverable copy{suffix}")
     else:
         add(results, "FAIL", "BLOCKED_SCHEMA", "blocked_terms must be a list")
 
@@ -1870,7 +1874,6 @@ def validate(data: dict[str, object], *, copy_sources=None) -> list[Result]:
             if found:
                 add(results, "FAIL", "PENDING_LEAK", f"pending wording {term!r} appears in deliverable copy")
 
-    competitor_brands = data.get("competitor_brands", [])
     if not isinstance(competitor_brands, list):
         add(results, "FAIL", "BRAND_SCHEMA", "competitor_brands must be a list")
         competitor_brands = []
@@ -1891,9 +1894,17 @@ def validate(data: dict[str, object], *, copy_sources=None) -> list[Result]:
             add(results, "WARN", "BRAND_EMPTY", f"competitor data has no seller brands: {reason}")
         else:
             add(results, "FAIL", "BRAND_EMPTY", "competitor data requires competitor_brands or competitor_brand_audit_reason")
-    for value in normalized_competitor_brands:
-        if value and phrase_found(deliverable_text, value, "phrase"):
-            add(results, "FAIL", "COMPETITOR_BRAND", f"competitor seller brand {value!r} appears in deliverable copy")
+    brand_re = kwfreq.brand_pattern(normalized_competitor_brands)
+    if ((brand_re and brand_re.search(deliverable_text))
+            or any(phrase_found(deliverable_text, name, "phrase") for name in normalized_competitor_brands)):
+        add(results, "FAIL", "COMPETITOR_BRAND", "Remove the competitor seller brand from deliverable copy")
+    if brand_re and isinstance(keywords, list) and any(
+            brand_re.search(f) for k in keywords if isinstance(k, dict) for f in keyword_phrases(k)):
+        add(results, "FAIL", "BRAND_KEYWORD", "Remove competitor names from keywords and variants")
+    for index, lead in brand_leads:
+        if kwfreq.brand_pattern([lead]).search(deliverable_text):
+            add(results, "FAIL", "BRAND_REVIEW",
+                f"Review competitor {index} title opening. Record the full seller name in brand or an empty string for verified generic wording.")
 
     compatibility_targets_raw = data.get("compatibility_targets", [])
     if not isinstance(compatibility_targets_raw, list):

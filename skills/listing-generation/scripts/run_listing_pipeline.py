@@ -50,7 +50,7 @@ omit fields whose defaults are shown below:
       "description": "中文描述"
     }
   },
-  "competitor_profiles": [{"tier": "A", "title": "...", "highlights": "..."}],
+  "competitor_profiles": [{"tier": "A", "brand": "", "title": "...", "highlights": "..."}],
   "competitor_bullets": [["competitor 1 bullet 1", "competitor 1 bullet 2"]],
   "keyword_candidates": [
     "51 mm",
@@ -287,13 +287,13 @@ def normalize_competitor_bullets(value: object, field: str) -> list[list[str]]:
     return result
 
 
-def benchmark(keywords: object, competitors: list[list[str]], variants=None) -> list[dict[str, object]]:
+def benchmark(keywords: object, competitors: list[list[str]], variants=None, brand_re=None) -> list[dict[str, object]]:
     if keywords is None:
         return []
     if not isinstance(keywords, list):
         raise ValueError("keyword candidates must be a list")
     flattened = [kwfreq.flatten_competitor(value) for value in competitors]
-    return kwfreq.bullet_metrics([str(value) for value in keywords], flattened, variants)
+    return kwfreq.bullet_metrics([str(value) for value in keywords], flattened, variants, brand_re)
 
 
 def first_listing_match(matches: dict[str, str], fallback: str) -> str:
@@ -879,6 +879,12 @@ def compact_parts(data: dict[str, object]) -> tuple[
                 if term and term not in derived_competitor_brands:
                     derived_competitor_brands.append(term)
 
+    for profile in profiles or []:
+        name = profile.get("brand", "").strip()
+        if name and name.casefold() not in {v.casefold() for v in derived_competitor_brands}:
+            derived_competitor_brands.append(name)
+            automatic_exclusions.append(dict(display="[竞争品牌词已排除]", term=name,
+                kind="competitor_brand", match="phrase", reason="竞品品牌或疑似专名"))
     pending_facts = data.get("pending_facts", [])
     if not isinstance(pending_facts, list):
         raise ValueError("pending_facts must be a list")
@@ -963,6 +969,10 @@ def compact_parts(data: dict[str, object]) -> tuple[
         data.get("priority_keywords", draft.get("priority_keywords", [])),
         "priority_keywords",
     )
+    if brands:
+        pattern = kwfreq.brand_pattern(brands)
+        if any(kwfreq.branded_keyword(s, pattern) for s in keyword_candidates + priority_keywords):
+            raise StructuredPipelineFailure("BRAND_KEYWORD", "Remove competitor names from keywords and variants")
     if scope == "title_highlights":
         if keyword_candidates:
             raise ValueError(
@@ -1199,11 +1209,12 @@ def run(data: dict[str, object]) -> dict[str, object]:
     final["blocked_terms"] = dedupe_blocked(blocked)
     final["field_claim_ids"] = derive_field_claim_ids(final["claim_audit"], scope)
 
+    brand_re = kwfreq.brand_pattern(final["competitor_brands"]) if compact else None
     keyword_metrics = (
         []
         if scope == "title_highlights"
         else benchmark([str(item["term"]) for item in keyword_specs], competitor_bullets,
-                       {spec["term"]: spec.get("variants", []) for spec in keyword_specs})
+                       {spec["term"]: spec.get("variants", []) for spec in keyword_specs}, brand_re)
     )
     if not isinstance(final.get("keywords", []), list):
         raise ValueError("draft.keywords must be a list")
@@ -1351,19 +1362,24 @@ def run(data: dict[str, object]) -> dict[str, object]:
         final["competitors"] = [kwfreq.flatten_competitor(value) for value in final["competitors"]]
 
     copy_sources = None
+    leads = ()
     if compact and data.get("competitor_profiles"):
         # Check all supplied copy, including adjacent products, without inflating Bullet counts.
         profiles = data["competitor_profiles"]
         originals = data.get("competitor_bullets") or [[] for _ in profiles]
         copy_sources = [[p.get("title", ""), p.get("highlights", ""), *b]
                         for p, b in zip(profiles, originals)]
-    results = validate_final.validate(final, copy_sources=copy_sources)
+        target_words = {w for fact in data["facts"] if fact.get("basis") == "target"
+                        for w in kwfreq.tokens(str(fact.get("target", "")))}
+        target_words.update(kwfreq.tokens(str(final.get("own_brand", ""))))
+        leads = kwfreq.brand_leads(profiles, target_words)
+    results = validate_final.validate(final, copy_sources=copy_sources, brand_leads=leads)
     result_dicts = [result.__dict__ for result in results]
     discovery = []
     if compact and scope == "full_listing" and data.get("competitor_profiles"):
         specs = normalize_keyword_specs(keyword_specs + priority_specs, "discovery")
         discovery = kwfreq.discover(data["competitor_profiles"], data.get("competitor_bullets", []),
-                                    specs, limit=0)
+                                    specs, limit=0, brand_re=brand_re)
         for row, spec in zip(discovery, specs):
             row["draft_counts"] = {
                 "title": keyword_count(final.get("title", ""), spec),

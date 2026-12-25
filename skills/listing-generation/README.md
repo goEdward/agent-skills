@@ -14,6 +14,10 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.2.1 变更
+
+逐条复核竞品品牌和疑似专名，再选关键词。按完整名称排除常见拼写变体，保留组合词中可独立使用的普通词。罕见词需结合商品语义判断，筛查结果不能证明商标注册状态。
+
 ## 1.2.0 变更
 
 - 竞品共识逐条核对原文，拦截重复样本。标题、亮点与各条五点分别检查连续照搬。

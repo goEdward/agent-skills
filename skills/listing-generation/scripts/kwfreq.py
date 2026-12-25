@@ -234,8 +234,8 @@ def eligible_profiles(profiles, bullets):
     for index, profile in enumerate(profiles):
         if not isinstance(profile, dict) or profile.get("tier") not in ("A", "B", "C"):
             raise ValueError("each competitor profile requires tier A, B or C")
-        if not all(isinstance(profile.get(key, ""), str) for key in ("title", "highlights")):
-            raise ValueError("competitor title and highlights must be strings")
+        if not all(isinstance(profile.get(key, ""), str) for key in ("title", "highlights", "brand")):
+            raise ValueError("competitor title, highlights and brand must be strings")
         if profile["tier"] != "C":
             signature = tuple(tokens(" ".join([profile.get("title", ""), profile.get("highlights", ""),
                                                 flatten_competitor(bullets[index])])))
@@ -246,7 +246,38 @@ def eligible_profiles(profiles, bullets):
     return indexes
 
 
-def discover(profiles, bullets, specs, limit=50):
+def brand_leads(profiles, target_words=()):
+    """Find unreviewed openings before shared product wording, not proof of a brand."""
+    titles = [tokens(p.get("title", "")) for p in profiles]
+    for i, (profile, words) in enumerate(zip(profiles, titles), 1):
+        if "brand" in profile or len(words) < 2 or not is_content_token(words[0]):
+            continue
+        others = {w for row in titles if row and row[0] != words[0] for w in row}
+        lead = []
+        for word in words[:4]:
+            if word in others or word in target_words or not word.isalpha() or word in STOP:
+                break
+            lead.append(word)
+        if lead:
+            yield i, " ".join(lead)
+
+
+def brand_pattern(brands):
+    """Match whole Latin names, including spaced, hyphenated and joined forms."""
+    names = []
+    for brand in brands:
+        parts = tokens(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", brand))
+        if parts and not re.search(r"[\u3400-\u9fff]", brand):
+            names.append(r"[ \t'’&.‐‑–-]*".join(map(re.escape, parts)))
+    if names:
+        return re.compile(rf"(?<![{TOKEN_CLASS}])(?:{'|'.join(sorted(names, key=len, reverse=True))})(?![{TOKEN_CLASS}])", re.I)
+
+
+def branded_keyword(spec, pattern):
+    return pattern and any(pattern.search(v) for v in [spec["term"], *spec["variants"]])
+
+
+def discover(profiles, bullets, specs, limit=50, brand_re=None):
     """Field coverage for editorial review. No discovery hit is a placement rule."""
     eligible = eligible_profiles(profiles, bullets)
     fields = ("title", "highlights", "bullets")
@@ -254,6 +285,8 @@ def discover(profiles, bullets, specs, limit=50):
                for p, b in zip(profiles, bullets)]
     available = {key: sum(bool(records[i][pos].strip()) for i in eligible)
                  for pos, key in enumerate(fields)}
+    if brand_re:
+        records = [tuple(brand_re.sub("\n", field) for field in row) for row in records]
     phrases = {}
     for i in eligible if limit else []:
         for field in records[i]:
@@ -284,8 +317,10 @@ def discover(profiles, bullets, specs, limit=50):
     return rows
 
 
-def bullet_metrics(keywords: list[str], competitors: list[str], variants=None) -> list[dict[str, object]]:
+def bullet_metrics(keywords: list[str], competitors: list[str], variants=None, brand_re=None) -> list[dict[str, object]]:
     competitors = [text for text in competitors if text.strip()]
+    if brand_re:
+        competitors = [brand_re.sub("\n", text) for text in competitors]
     rows: list[dict[str, object]] = []
     for keyword in unique_in_order(keywords):
         forms = [keyword, *(variants or {}).get(keyword, [])]
@@ -396,11 +431,14 @@ def main() -> None:
             profiles = data.get("competitor_profiles", [])
             specs = normalize_keyword_specs(data.get("keyword_candidates", []), "keyword_candidates")
             selected = eligible_profiles(profiles, bullets)
+            pattern = brand_pattern(p.get("brand", "") for p in profiles)
+            specs = [s for s in specs if not branded_keyword(s, pattern)]
             print(json.dumps({
-                "discovery": discover(profiles, bullets, specs),
+                "brand_review": dict(brand_leads(profiles)),
+                "discovery": discover(profiles, bullets, specs, brand_re=pattern),
                 "benchmark": bullet_metrics([s["term"] for s in specs],
                     [flatten_competitor(bullets[i]) for i in selected],
-                    {s["term"]: s["variants"] for s in specs})
+                    {s["term"]: s["variants"] for s in specs}, pattern)
             }, ensure_ascii=False))
         except ValueError as error:
             raise SystemExit(str(error)) from error

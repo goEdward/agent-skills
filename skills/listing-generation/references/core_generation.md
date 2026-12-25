@@ -33,6 +33,18 @@ ordinary candidates. Distinguish task requirements (for example, a
 user-required keyword location) from product evidence and competitor wording;
 requirements constrain placement but never create facts.
 
+Before splitting or ranking terms, check every competitor (including C) for
+Brand/Marke and storefront labels, title openings and names repeated in other
+fields. Flag coined words, odd casing and unrelated word groups removable
+without changing product identity. Rarity alone proves nothing. Several
+listings may share one brand. Retain genuine attributes, names and occasions.
+
+Set each profile's `brand` to the full confirmed or likely competitor brand,
+or `""` after checking and finding none. Resolve `brand_review` in context.
+Exclude whole names from keywords, variants, copy and translations. Preserve
+independent ordinary uses of their parts. Add other spellings as
+`competitor_brand` exclusions. Separate own-brand and verified OEM references.
+
 For each keyword, track its source, evidence, priority, exactness or allowed
 variants, field, position and grammar constraints outside the payload. After
 drafting, verify the visible span and report counts by their actual scope.
@@ -193,7 +205,7 @@ field-aligned mapping, prohibited/high-risk scans, blocked-term checks,
 package-count validation, rendering, and scope-aware final validation once.
 
 For competitor seller brands, display `[竞争品牌词已排除]` while preserving the
-real token only in blocking metadata. Compatibility/OEM brands require an
+real name only in internal input and blocking metadata. Compatibility/OEM brands require an
 explicit relationship: US `compatible with`, `for`, or `fits`; DE `kompatibel
 mit`, `passend für`, or an unmistakable concise `für`. Never call a compatible
 part an alternative, equivalent, original replacement, or better OEM part.

@@ -2904,6 +2904,55 @@ class PipelineTests(unittest.TestCase):
             fact["basis"] = "target"
         return data
 
+    def test_unreviewed_lead_needs_context_before_reuse(self):
+        for name in ("Zevulqo", "Flint Moon Wren", "FlintMoonWren", "Wide Mouth"):
+            d = self.traced_input()
+            a, b = d["competitor_profiles"]
+            a["title"], b["title"] = name + " Blender Pitcher", "Clear Blender Pitcher"
+            d["draft"]["title"] = name + " " + d["draft"]["title"]
+            result = pipeline.run(d)
+            self.assertIn("BRAND_REVIEW", {r["code"] for r in result["validation"]})
+            self.assertNotIn("## Final Listing", pipeline.render_listing_markdown(result))
+            a["brand"] = "" if name == "Wide Mouth" else name
+            self.assertEqual(pipeline.run(d)["hard_pass"], name == "Wide Mouth")
+
+    def test_seller_name_is_a_unit_across_fields_and_languages(self):
+        d = self.traced_input()
+        d["competitor_profiles"][1].update(tier="C", brand="Flint Moon Wren")
+        d["draft"]["highlights"] += ". Moon pattern"
+        result = pipeline.run(d)
+        self.assertTrue(result["hard_pass"])
+        self.assertNotIn("Flint Moon Wren", pipeline.render_listing_markdown(result))
+        for name in ("FLINT MOON WREN", "Flint-Moon-Wren", "FlintMoonWren"):
+            for key in ("title", "highlights", "bullets", "description"):
+                for translated in (True, False):
+                    case = copy.deepcopy(d)
+                    fields = case["draft"]["translations"] if translated else case["draft"]
+                    if key == "bullets":
+                        fields[key][2] += " " + name
+                    else:
+                        fields[key] += " " + name
+                    result = pipeline.run(case)
+                    self.assertIn("COMPETITOR_BRAND", {r["code"] for r in result["validation"]})
+                    self.assertNotIn("flint", pipeline.render_listing_markdown(result).lower())
+        d["keyword_candidates"].append(dict(term="pitcher", variants=["FlintMoonWren"]))
+        self.assertIn("BRAND_KEYWORD", pipeline.render_listing_markdown(pipeline.run(d)))
+
+    def test_repeated_brand_does_not_create_keywords_or_inflate_counts(self):
+        d = self.traced_input()
+        for p in d["competitor_profiles"]:
+            p.update(brand="FlintMoonWren", title="Flint Moon Wren Pitcher")
+        d["competitor_bullets"] = [["Flint-Moon-Wren pitcher"], ["FlintMoonWren moon pattern"]]
+        d["keyword_candidates"] = ["moon", "pitcher"]
+        plan = dict(d, mode="plan", keyword_candidates=["moon", "pitcher", "Flint Moon Wren"])
+        p = subprocess.run([sys.executable, "-B", str(HERE / "kwfreq.py")], input=json.dumps(plan),
+                           text=True, encoding="utf-8", capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report = json.loads(p.stdout)
+        self.assertNotIn("flint", json.dumps(report).lower())
+        self.assertEqual(report["benchmark"][0]["counts"], [0, 1])
+        self.assertEqual(report["benchmark"], pipeline.run(d)["keyword_benchmark"])
+
     def test_confirmation_cannot_expand_bilingual_scope(self):
         for approved, approved_zh, used, zh in (
             ("Waterproof", "防水", "Waterproof", "防水"),
