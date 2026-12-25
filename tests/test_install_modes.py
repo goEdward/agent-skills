@@ -241,7 +241,8 @@ class InstallModes(unittest.TestCase):
                 for term in ("15 秒", "tab select", "tab close", "close-owned", "targets --owner", "retained=0",
                              "标签组标题、颜色块不等于页面 ID", "不枚举或关闭其他标签",
                              "同一 agent 的多个对话可能共用浏览器实例和标签组", "Browser MCP 命令没有显式选择标签组的参数",
-                             "绝不关闭仍可能被其他对话使用的标签组", "如果出现组级确认且无法确认该组只包含本任务页面",
+                             "绝不关闭仍可能被其他对话使用的标签组", "组内还留一个页面时关闭本任务的一页后组仍在",
+                             "如果出现组级确认且无法确认该组只包含本任务页面",
                              "classifyUrlForJina", "手动登录", "不复用"):
                     self.assertIn(term, details)
 
@@ -271,7 +272,7 @@ class InstallModes(unittest.TestCase):
             self.assertIn("暂停导航、点击和关闭", route)
             self.assertIn("标签组", route)
             self.assertIn("不同 agent 各自使用独立的 agent 标签组", route)
-            self.assertIn("令空组自动消失", route)
+            self.assertIn("最后一个页面后空组消失", route)
             self.assertIn("无法确认组内只有本任务页面", route)
 
     def test_domain_guidance_is_consistent_across_clients(self):
