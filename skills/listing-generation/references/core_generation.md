@@ -233,19 +233,22 @@ Rank eligible phrases by reliable SKU orders and conversion evidence when
 available, then user priorities, then exact product fit and coverage among
 comparable listings. Competitor frequency cannot establish search weight.
 
-Identify the item first. Lead with the seller's own brand if supplied and the
-strongest natural product phrase. Keep one category noun with its modifiers.
-Include a use case only when it defines the item. Follow with essential fit
-and the most useful variant or distinguishing feature in natural reading order.
+Judge Title fit separately. Lead with the seller's own brand if supplied and
+the strongest intact product phrase. Protect critical fit and variant details.
+Try a high-value secondary term here first if it identifies the product.
+Merge overlapping phrases naturally. A second common product name may share
+the Title only as a locked term in a phrase that adds a verified distinction
+such as form or fit. Avoid repeating the product name just for coverage.
 
 - Maximum 75 characters
 - No `! $ ? _ { } ^ ¬ ¦`
 - No promotional adjectives, alias stacks, or content-bearing word repeated more than twice
 - Use standard capitalization and Arabic numerals; use commas as primary separators
 
-Move general benefits, care, and overflow keywords to later fields. Keep a
-precise use-case phrase in the Title when it is needed for product identity or
-a user-required Title placement.
+Keep occasions and uses in Title only when they define the item or meet a
+permitted user requirement. Try valuable secondary uses and displaced terms
+early in Item Highlights, then in a relevant Bullet if in scope. Move general
+benefits and care to later fields.
 
 ## Item Highlights
 

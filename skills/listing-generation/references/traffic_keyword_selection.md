@@ -28,9 +28,9 @@ component, occasion, and product-form meaning against the exact target SKU.
 ## Alias resolution
 
 Group expressions that serve the same buyer search concept before drafting.
-Select one winning visible term per concept for each field, based on evidence,
-relevance, native phrasing, and fit with the planned fact. Do not place a list of
-aliases in Item Highlights merely to increase coverage.
+Select a primary term by evidence, relevance and native phrasing. Apply the
+core Title rule for a second product name. Keep one visible term per concept
+in Item Highlights.
 
 Use `variants` only for safe singular/plural, spacing, hyphenation, and ordinary
 inflection forms of the selected term. Do not put semantically distinct aliases
@@ -39,15 +39,9 @@ the pipeline counts them as interchangeable. A term such as `Christmas
 ornament`, `tree topper`, or `climbing Santa` is eligible only when that exact
 product identity is supported.
 
-Distribute a second alias to another visible field only when it expresses a
-distinct truthful buyer intent and reads naturally there. Put remaining safe
-search variants in backend fields only when the user requests backend guidance.
-
-For example, `Climbs up and down a Christmas tree` is a useful Item Highlights
-fact when the target product demonstrably performs that action and is intended
-for tree use. It earns `Christmas tree` through a concrete buyer scene; do not
-append `Xmas tree`, `holiday tree`, or other aliases to the same field unless a
-separate supported buyer intent genuinely requires one.
+Use an alias in another field only where it naturally explains a distinct,
+supported buying reason. Suggest remaining safe search variants for backend
+fields only when the user requests backend guidance.
 
 ## Selection and placement
 

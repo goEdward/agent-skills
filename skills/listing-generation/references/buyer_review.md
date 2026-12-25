@@ -51,6 +51,12 @@ form and buyer intent before mining terms. Record one reason per tier choice.
 - C: adjacent form or weak match. Use only for questions and language discovery.
   Never count it toward facts, benchmark frequency or popularity.
 
+Before locking terms, compare A listings first, then B. For each key phrase
+compare coverage across distinct listings by field, Title position (start,
+middle, end), common pairings and word order. Treat missing fields as unknown.
+Use consistent patterns to guide field choice and order, especially without
+SKU performance data. Reject keyword stacks, outdated formats and mismatches.
+
 A tier never resolves a contradiction by voting. Evaluate relevance separately
 for each property. Do not hide contrary evidence by marking it missing or
 downgrading a listing. If a supplier label and another seller disagree about
