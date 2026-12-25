@@ -225,11 +225,64 @@ def run_coverage(target: str, competitors: list[str], limit: int) -> None:
         )
 
 
-def bullet_metrics(keywords: list[str], competitors: list[str]) -> list[dict[str, object]]:
+def eligible_profiles(profiles, bullets):
+    """Keep source positions stable. Adjacent examples are discovery-only."""
+    if not isinstance(profiles, list) or len(profiles) != len(bullets):
+        raise ValueError("competitor_profiles must align with competitor_bullets")
+    indexes = []
+    for index, profile in enumerate(profiles):
+        if not isinstance(profile, dict) or profile.get("tier") not in ("A", "B", "C"):
+            raise ValueError("each competitor profile requires tier A, B or C")
+        if not all(isinstance(profile.get(key, ""), str) for key in ("title", "highlights")):
+            raise ValueError("competitor title and highlights must be strings")
+        if profile["tier"] != "C":
+            indexes.append(index)
+    return indexes
+
+
+def discover(profiles, bullets, specs, limit=50):
+    """Field coverage for editorial review. No discovery hit is a placement rule."""
+    eligible = eligible_profiles(profiles, bullets)
+    fields = ("title", "highlights", "bullets")
+    records = [(p.get("title", ""), p.get("highlights", ""), flatten_competitor(b))
+               for p, b in zip(profiles, bullets)]
+    phrases = {}
+    for i in eligible if limit else []:
+        for field in records[i]:
+            for line in field.splitlines():
+                terms = tokens(line)
+                for width in range(1, 6):
+                    for j in range(len(terms) - width + 1):
+                        span = terms[j:j + width]
+                        if is_content_token(span[0]) and is_content_token(span[-1]):
+                            phrases.setdefault(" ".join(span), set()).add(i)
+    common = sorted((p for p, hits in phrases.items() if len(hits) >= 2),
+                    key=lambda p: (-len(phrases[p]), -len(p.split()), p))
+    candidates = {spec["term"]: spec.get("variants", []) for spec in specs}
+    for phrase in common[:limit]:
+        candidates.setdefault(phrase, [])
+    rows = []
+    for phrase, variants in candidates.items():
+        forms = [phrase, *variants]
+        hits = {key: {i for i, row in enumerate(records)
+                      if alternative_phrase_count(row[pos], forms)}
+                for pos, key in enumerate(fields)}
+        matched = set().union(*hits.values())
+        rows.append({"keyword": phrase, "coverage": len(matched.intersection(eligible)),
+                     "eligible": len(eligible),
+                     "by_tier": {tier: sum(profiles[i]["tier"] == tier for i in matched)
+                                 for tier in "ABC"},
+                     "by_field": {k: len(v.intersection(eligible)) for k, v in hits.items()}})
+    return rows
+
+
+def bullet_metrics(keywords: list[str], competitors: list[str], variants=None) -> list[dict[str, object]]:
     competitors = [text for text in competitors if text.strip()]
     rows: list[dict[str, object]] = []
     for keyword in unique_in_order(keywords):
-        counts = [phrase_count(text, keyword) for text in competitors]
+        forms = [keyword, *(variants or {}).get(keyword, [])]
+        counts = [alternative_phrase_count(text, forms) if len(forms) > 1
+                  else phrase_count(text, keyword) for text in competitors]
         positive = [count for count in counts if count > 0]
         rows.append({
             "keyword": keyword,
@@ -327,6 +380,23 @@ def main() -> None:
     data = read_json_input(file_path)
     if not isinstance(data, dict):
         raise SystemExit("Expected an object")
+    if data.get("mode") == "plan":
+        # Reuse the production schema so the two passes count exactly the same forms.
+        from run_listing_pipeline import normalize_competitor_bullets, normalize_keyword_specs
+        try:
+            bullets = normalize_competitor_bullets(data.get("competitor_bullets"), "competitor_bullets")
+            profiles = data.get("competitor_profiles", [])
+            specs = normalize_keyword_specs(data.get("keyword_candidates", []), "keyword_candidates")
+            selected = eligible_profiles(profiles, bullets)
+            print(json.dumps({
+                "discovery": discover(profiles, bullets, specs),
+                "benchmark": bullet_metrics([s["term"] for s in specs],
+                    [flatten_competitor(bullets[i]) for i in selected],
+                    {s["term"]: s["variants"] for s in specs})
+            }, ensure_ascii=False))
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        return
     for key in ("keywords", "competitors"):
         entries = data.get(key, [])
         if not isinstance(entries, list) or not all(

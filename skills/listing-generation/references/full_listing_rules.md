@@ -49,14 +49,33 @@ use case or buyer scenario, integrate it into the relevant functional Bullet
 rather than appending a catch-all chain of generic scenarios; never invent
 unsupported scenarios.
 
+Before drafting, follow buyer_review.md. Distinguish a missing keyword from
+a missing product fact. Discover full phrases separately from frequency.
 Lock keyword choice before prose optimization. Improve naturalness by changing
 the sentence, clause order, or related field placement; do not silently replace
 a validated term with an easier synonym. Facts and policy remain hard gates.
 
-Before drafting, calculate the benchmark once with `scripts/kwfreq.py` when
-eligible competitor Bullets and candidates exist. Write UTF-8 JSON (with or
-without BOM) to a temporary file with
-`{"mode":"bullet","keywords":["term"],"competitors":[["original Bullet"]]}`
+For a full listing with competitor records, run `scripts/kwfreq.py` once
+before drafting. First read the raw fields and nominate relevant full phrases,
+attribute words and occasions. Declare observed spelling, apostrophe and
+singular/plural variants explicitly (including German inflections where safe).
+Never conflate different materials or uses. Write UTF-8 JSON to a temporary
+file, for example:
+
+```json
+{
+  "mode": "plan",
+  "competitor_profiles": [{"tier":"A","title":"Paper Stars","highlights":"For winter parties"}],
+  "competitor_bullets": [["Fold the paper stars"]],
+  "keyword_candidates": [{"term":"paper star","variants":["paper stars"]}]
+}
+```
+
+Use empty strings or [] for missing fields. Preserve the original title,
+highlights and individual Bullets for each listing. Keep C slots for discovery
+only. Pass both aligned arrays unchanged into the pipeline. Without competitors
+omit both and skip this step. The original bullet-only interface remains
+available for historical payloads. For new runs use the plan format above
 and invoke `<python-launcher> -X utf8 "<SKILL_DIR>/scripts/kwfreq.py" --file "<TEMP_KW.json>"` (without the `bullet`
 subcommand; add `-X utf8` on Windows, and stdin remains supported where shell
 redirection is available). Store the original Bullet records once in temporary
@@ -66,6 +85,12 @@ final pipeline uses the same counting functions and recomputes the benchmark.
 Skip this calculation when there is no eligible comparison data, and for
 `title_highlights`; it is not an extra generation mode.
 
+Inspect the discovery table by tier and field. Coverage is per distinct A/B
+listing, never a sum of fields. Common phrases are review suggestions. Reject
+unsupported or redundant terms and record why. Never promote a discovery-only
+hit to a required placement. Use explicit variants in both passes. Preserve
+the declared forms of retained candidates. Count Title and Highlights separately
+from Bullet frequency. Competitor popularity does not establish search traffic.
 Benchmark competitor Bullet text only. A phrase is broadly supported when
 present in at least two listings and at least 60% of eligible competitors. Use
 the non-zero median as the preferred lower signal and rounded non-zero mean as
@@ -133,12 +158,15 @@ exactly these localized tips:
 DE:
 
 1. Aufgrund unterschiedlicher Bildschirme und Lichtverhältnisse kann es zu leichten Farbabweichungen kommen. Bitte beziehen Sie sich auf das tatsächliche Produkt.
-2. Alle Größenangaben werden manuell gemessen und dienen nur als Referenz; geringfügige Abweichungen sind möglich. Vielen Dank für Ihr Verständnis.
+2. Größenangaben dienen zur Orientierung. Geringfügige Abweichungen sind möglich.
 
 US:
 
 1. Due to variations in screens and lighting conditions, slight color differences may occur, which is normal. Please refer to the actual product.
-2. All size measurements are manually measured and provided for reference only; minor deviations may exist. Thank you for your understanding.
+2. Measurements are for reference only. Slight variations are possible.
+
+Translate the second note as "2. 尺寸仅供参考，可能存在轻微偏差。"
+Do not add a measurement method in any language.
 
 ## Full-Scope Native Copy Gate
 

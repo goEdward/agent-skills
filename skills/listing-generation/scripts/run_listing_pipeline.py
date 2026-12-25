@@ -5,18 +5,20 @@ Preferred schema (``schema_version: 2``). Target-anchored ordinary facts may
 omit fields whose defaults are shown below:
 {
   "schema_version": 2,
+  "traceable": true,
   "marketplace": "US" | "DE",
   "mode": "target_anchored" | "consensus_only",
   "scope": "full_listing" | "title_highlights",
   "facts": [
     {
       "field": "handle_material",
+      "basis": "target",
       "claim": "Handle made of wood",
       "claim_zh": "木质手柄",
       "claim_type": "material",
       "strategy": "hierarchy",
       "target": ["walnut wood", "wood"],
-      "competitors": [["rosewood", "wood"], ["walnut wood", "wood"]],
+      "competitors": [["rosewood", "wood"]],
       "value_renderings": {"wood": "Griff aus Holz"},
       "listing_matches": {"Item Highlights": "Griff aus Holz", "Bullet 3": "Griff aus Holz"},
       "translation_matches": {"Item Highlights": "木质手柄", "Bullet 3": "木质手柄"},
@@ -48,6 +50,7 @@ omit fields whose defaults are shown below:
       "description": "中文描述"
     }
   },
+  "competitor_profiles": [{"tier": "A", "title": "...", "highlights": "..."}],
   "competitor_bullets": [["competitor 1 bullet 1", "competitor 1 bullet 2"]],
   "keyword_candidates": [
     "51 mm",
@@ -60,6 +63,9 @@ omit fields whose defaults are shown below:
   "confirmation_text": "optional direct reply against unchanged claim identities/order"
 }
 
+New runs set traceable=true. Give every fact an explicit basis and evidence
+(see references/core_generation.md). Carry claim_review.id_history to the
+next revision as id_history. Keep competitor_profiles and competitor_bullets aligned.
 Boolean flags accept JSON ``true``/``false`` only; quoted strings are invalid.
 An explicit ``schema_version`` must be the JSON integer ``1`` or ``2``;
 compact ``facts``/``draft`` payloads use version ``2``. Listing fields,
@@ -114,6 +120,7 @@ from pathlib import Path
 
 import claim_review
 import consensus
+import evidence_review
 import kwfreq
 import validate_final
 from schema_validation import boolean_field, nonnegative_integer
@@ -279,13 +286,13 @@ def normalize_competitor_bullets(value: object, field: str) -> list[list[str]]:
     return result
 
 
-def benchmark(keywords: object, competitors: list[list[str]]) -> list[dict[str, object]]:
+def benchmark(keywords: object, competitors: list[list[str]], variants=None) -> list[dict[str, object]]:
     if keywords is None:
         return []
     if not isinstance(keywords, list):
         raise ValueError("keyword candidates must be a list")
     flattened = [kwfreq.flatten_competitor(value) for value in competitors]
-    return kwfreq.bullet_metrics([str(value) for value in keywords], flattened)
+    return kwfreq.bullet_metrics([str(value) for value in keywords], flattened, variants)
 
 
 def first_listing_match(matches: dict[str, str], fallback: str) -> str:
@@ -594,6 +601,23 @@ def compact_parts(data: dict[str, object]) -> tuple[
         raise ValueError("compact payload scope must be full_listing or title_highlights")
     active_fields = set(required_fields(scope))
 
+    traced = boolean_field(data, "traceable")
+    profiles = data.get("competitor_profiles")
+    draft = data.get("draft")
+    if not isinstance(draft, dict):
+        raise ValueError("compact payload draft must be an object")
+    if traced and draft.get("competitor_bullets"):
+        raise ValueError("traceable records require top-level competitor_bullets")
+    records = normalize_competitor_bullets(
+        data.get("competitor_bullets", draft.get("competitor_bullets")), "competitor_bullets"
+    )
+    if traced and records and profiles is None:
+        raise ValueError("traceable competitor records require competitor_profiles")
+    eligible = range(len(records))
+    if profiles is not None:
+        if scope != "full_listing":
+            raise ValueError("competitor_profiles require full_listing")
+        eligible = kwfreq.eligible_profiles(profiles, records)
     facts = data.get("facts", [])
     if not isinstance(facts, list) or not facts:
         raise ValueError("compact payload facts must be a non-empty list")
@@ -651,6 +675,30 @@ def compact_parts(data: dict[str, object]) -> tuple[
         target, competitors = normalize_strategy_values(
             field, strategy, target, raw.get("competitors", [])
         )
+        if profiles is not None and competitors:
+            if len(competitors) != len(profiles):
+                raise ValueError(f"{field}: preserve all competitor slots, including nulls")
+            if any(value is not None for i, value in enumerate(competitors) if i not in eligible):
+                raise ValueError(f"{field}: tier C cannot support product facts")
+            competitors = [competitors[i] for i in eligible]
+        if traced:
+            basis = raw.get("basis")
+            direct = basis in ("target", "image", "calculation")
+            if (basis not in ("target", "image", "calculation", "consensus")
+                    or direct and (mode != "target_anchored" or "target" not in raw
+                                   or not consensus.present(target))
+                    or not direct and (not competitors or consensus.present(target))):
+                raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: explicit source required")
+            if basis == "image" and (raw.get("claim_type") in ("material", "compatibility")
+                                     or evidence_review.quantities(str(target), marketplace)):
+                raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: photo alone cannot establish specifications")
+            if basis == "consensus" and strategy == "min_count" and len(
+                    {v for v in competitors if v is not None}) > 1:
+                raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: conflicting counts")
+            if basis == "consensus" and sum(consensus.present(v) for v in competitors) < 2:
+                raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: one listing cannot establish consensus")
+            if basis == "consensus" and profiles is None and scope == "full_listing":
+                raise ValueError(f"{field}: traceable consensus requires aligned competitor profiles")
         flags = {
             name: boolean_field(raw, name, field=f"{field}.{name}")
             for name in (
@@ -675,6 +723,10 @@ def compact_parts(data: dict[str, object]) -> tuple[
             "target_conflict": flags["target_conflict"],
         })
 
+    if traced:
+        for field, raw in fact_by_field.items():
+            if raw["basis"] == "calculation" and not evidence_review.check_drop(raw, fact_by_field, marketplace):
+                raise StructuredPipelineFailure("CALCULATION", f"{field}: verify length, table and centered drop")
     evidence = {"mode": mode, "attributes": attributes}
     evidence_result = consensus.resolve(evidence)
     decisions: dict[str, tuple[str, dict[str, object]]] = {}
@@ -727,22 +779,20 @@ def compact_parts(data: dict[str, object]) -> tuple[
         use_text = first_listing_match(matches, fallback)
         # Check the decision value itself, before a custom rendering can mask a conflict.
         evidence = str(decision["value"])
-        evidence_pairs = {
-            (validate_final.normalize_numeric_token(m.group(1), marketplace), validate_final.canonical_unit(m.group(2)))
-            for m in validate_final.extract_measurement_matches(evidence, marketplace)
-        }
+        evidence_pairs = evidence_review.quantities(evidence, marketplace)
         materials = r"\b(?:glass|glas|copolyester|steel|stahl|edelstahl|aluminum|aluminium|silicone|silikon|wood|holz|ceramic|keramik|plastic|kunststoff)\b"
         evidence_material = set(re.findall(materials, evidence.casefold()))
         for rendering in [fallback, *matches.values()]:
-            pairs = {
-                (validate_final.normalize_numeric_token(m.group(1), marketplace), validate_final.canonical_unit(m.group(2)))
-                for m in validate_final.extract_measurement_matches(rendering, marketplace)
-            }
+            pairs = evidence_review.quantities(rendering, marketplace)
             rendered_material = set(re.findall(materials, rendering.casefold()))
-            if ((evidence_pairs and pairs and not pairs.issubset(evidence_pairs))
+            if (not evidence_review.consistent(evidence_pairs, pairs)
+                    or (traced and pairs and not evidence_pairs and raw["basis"] != "calculation")
                     or (evidence_material and rendered_material and evidence_material.isdisjoint(rendered_material))):
                 raise StructuredPipelineFailure("CONSENSUS_DECISION", f"{field}: wording contradicts source evidence")
         claims.append({
+            "field": field,
+            "basis": raw.get("basis", ""),
+            "evidence_text": evidence,
             "claim": str(raw.get("claim", fallback)).strip() or fallback,
             "claim_zh": str(raw.get("claim_zh", "")).strip(),
             "claim_type": str(raw.get("claim_type", decision.get("claim_type", "attribute"))),
@@ -753,7 +803,8 @@ def compact_parts(data: dict[str, object]) -> tuple[
             "location_matches": matches,
             "translation_location_matches": dict(raw["translation_matches"]),
             "source": str(decision.get("source", "")),
-            "source_summary": str(decision.get("source_summary", "")),
+            "source_summary": {"calculation": "按已知长度计算", "image": "图片可见特征"}.get(
+                raw.get("basis", ""), str(decision.get("source_summary", ""))),
             "support_count": int(decision.get("support_count", 0) or 0),
             "eligible_count": int(decision.get("eligible_count", 0) or 0),
             "seller_confirmed": boolean_field(
@@ -845,6 +896,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
     claims_input: dict[str, object] = {
         "marketplace": marketplace,
         "claims": claims,
+        "id_history": data.get("id_history", {}),
         "automatic_exclusions": automatic_exclusions,
         "pending_facts": copy.deepcopy(pending_facts),
     }
@@ -853,9 +905,6 @@ def compact_parts(data: dict[str, object]) -> tuple[
     if str(data.get("confirmation_text", "")).strip():
         claims_input["confirmation_text"] = str(data["confirmation_text"])
 
-    draft = data.get("draft")
-    if not isinstance(draft, dict):
-        raise ValueError("compact payload draft must be an object")
     final = normalize_draft(draft)
     validate_final_field_types(final)
     validate_required_translations(final, scope)
@@ -887,10 +936,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
                     component[key] = [alias]
     final["marketplace"] = marketplace
     final["scope"] = scope
-    competitor_bullets = normalize_competitor_bullets(
-        data.get("competitor_bullets", draft.get("competitor_bullets")),
-        "competitor_bullets",
-    )
+    competitor_bullets = [records[i] for i in eligible]
     final.pop("competitor_bullets", None)
     final["competitors"] = [kwfreq.flatten_competitor(value) for value in competitor_bullets]
     raw_brands = final.get("competitor_brands", [])
@@ -1123,6 +1169,9 @@ def run(data: dict[str, object]) -> dict[str, object]:
             item for item in claim_result["a_claims"]
             if item["status"] in USED_STATUSES
         ])
+        contextual = [c for c in used_a if c["claim_type"] == "scene" or c["basis"] == "calculation"]
+        used_a = [c for c in used_a if c not in contextual]
+        evidence_result["context_count"] = len(contextual)
         target_supported = sum(item.get("source") == "target" for item in used_a)
         used_b = [
             item for item in claim_result["b_claims"]
@@ -1157,7 +1206,8 @@ def run(data: dict[str, object]) -> dict[str, object]:
     keyword_metrics = (
         []
         if scope == "title_highlights"
-        else benchmark([str(item["term"]) for item in keyword_specs], competitor_bullets)
+        else benchmark([str(item["term"]) for item in keyword_specs], competitor_bullets,
+                       {spec["term"]: spec.get("variants", []) for spec in keyword_specs})
     )
     if not isinstance(final.get("keywords", []), list):
         raise ValueError("draft.keywords must be a list")
@@ -1176,7 +1226,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
         tuple(kwfreq.tokens(str(item.get("phrase", ""))))
         for item in final.get("keywords", []) if isinstance(item, dict)
     }
-    benchmark_target_violations: list[dict[str, object]] = []
+    extra_failures: list[dict[str, object]] = []
     if keyword_metrics:
         bullet_text = "\n".join(str(value) for value in final.get("bullets", []))
         final.setdefault("keywords", [])
@@ -1209,7 +1259,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
                                     draft_lower = None
                                 if draft_lower is not None and draft_lower < bench_lower:
                                     existing_item["target"] = str(item["suggested"])
-                                    benchmark_target_violations.append({
+                                    extra_failures.append({
                                         "level": "FAIL",
                                         "code": "KEYWORD_TARGET",
                                         "message": (
@@ -1306,12 +1356,30 @@ def run(data: dict[str, object]) -> dict[str, object]:
 
     results = validate_final.validate(final)
     result_dicts = [result.__dict__ for result in results]
-    if benchmark_target_violations:
+    discovery = []
+    if compact and data.get("competitor_profiles"):
+        specs = normalize_keyword_specs(keyword_specs + priority_specs, "discovery")
+        discovery = kwfreq.discover(data["competitor_profiles"], data.get("competitor_bullets", []),
+                                    specs, limit=0)
+        for row, spec in zip(discovery, specs):
+            row["draft_counts"] = {
+                "title": keyword_count(final.get("title", ""), spec),
+                "highlights": keyword_count(final.get("highlights", ""), spec),
+                "bullets": sum(keyword_count(b, spec) for b in final.get("bullets", [])),
+            }
+    if compact and data.get("traceable"):
+        for location, problem in evidence_review.review_fields(final, claim_result):
+            extra_failures.append({"level": "FAIL", "code": "EVIDENCE_SCOPE",
+                "message": f"{location}: {problem}", "location": location, "claim_id": ""})
+        for location, issue in evidence_review.overlap(claim_result):
+            result_dicts.append({"level": "WARN", "code": "BUYER_VALUE",
+                "message": f"{location}: {issue}", "location": location, "claim_id": ""})
+    if extra_failures:
         result_dicts = [
             item for item in result_dicts
             if not (item["level"] == "PASS" and item["code"] == "FINAL")
         ]
-        result_dicts.extend(benchmark_target_violations)
+        result_dicts.extend(extra_failures)
     if compact and evidence_result is not None:
         result_dicts = suppress_consensus_cascades(
             result_dicts, evidence_result, claim_result
@@ -1326,6 +1394,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
         "claim_review": claim_result,
         "confirmation_markdown": claim_review.render_markdown(claim_result),
         "keyword_benchmark": keyword_metrics,
+        "keyword_discovery": discovery,
         "measurements": measurements(final),
         "final_payload": final,
         "validation": result_dicts,
@@ -1379,6 +1448,8 @@ def render_optimization_summary(result: dict[str, object]) -> str:
         f"- 事实模式：{mode}",
         f"- 事实基础：目标资料支持 {target_supported} 项，Group A {group_a} 项，"
         f"已确认 Group B {confirmed_b} 项，共 {units} 个可用信息单元（{richness}）",
+        *([f"- 场景及推算另列 {evidence['context_count']} 项，不计入产品事实丰富度"]
+          if isinstance(evidence, dict) and evidence.get("context_count") else []),
         f"- 待确认普通信息：{pending_count} 项；自动省略：{exclusion_count} 项",
         f"- 关键词：{keyword_count_value} 个有效候选或用户指定词已按最终文案复核",
         f"- 流水线状态：{status}",
@@ -1460,6 +1531,20 @@ def render_markdown(result: dict[str, object]) -> str:
             lines.append("- " + "，".join(summary))
         else:
             lines.append("- 无非零竞品Bullet频次基准；完整数据保留在JSON结果中")
+    discovery = result.get("keyword_discovery", [])
+    if discovery:
+        lines.extend(["", "### 全字段覆盖（独立竞品，非流量）", ""])
+        if discovery[0]["eligible"]:
+            lines.append("- " + "，".join(
+                f"{claim_review.md_escape(row['keyword'])} {row['coverage']}/{row['eligible']}"
+                for row in discovery))
+            for field, label in (("title", "标题"), ("highlights", "亮点")):
+                hits = [claim_review.md_escape(row["keyword"]) for row in discovery
+                        if row["draft_counts"][field]]
+                if hits:
+                    lines.append(f"- 本稿{label}用词 " + "、".join(hits))
+        else:
+            lines.append("- 无同形态样本")
     lines.extend(["", "### 最终验证", ""])
     actionable = [
         item for item in result["validation"]
@@ -1556,7 +1641,8 @@ def render_repair_markdown(result: dict[str, object]) -> str:
 def render_listing_markdown(result: dict[str, object]) -> str:
     if not bool(result.get("hard_pass")) or bool(result.get("clarification_required")):
         return render_repair_markdown(result)
-    audit = render_markdown(result)
+    audit = render_markdown({**result, "confirmation_markdown":
+                             claim_review.render_markdown(result["claim_review"], compact=True)})
     final = dict(result["final_payload"])
     translations = final.get("translations", {})
     if not isinstance(translations, dict):
@@ -1618,9 +1704,15 @@ def main() -> None:
         "--format", choices=("markdown", "listing-markdown", "json"),
         default="listing-markdown",
     )
+    parser.add_argument("--require-traceable", action="store_true",
+                        help="require explicit v2 evidence for new drafts")
     args = parser.parse_args()
     try:
-        result = run(read_input(args.file))
+        payload = read_input(args.file)
+        if args.require_traceable and (payload.get("schema_version") != 2
+                                      or payload.get("traceable") is not True):
+            raise ValueError("new drafts require schema_version 2 and traceable=true")
+        result = run(payload)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         if args.format == "json":
             print(json.dumps({

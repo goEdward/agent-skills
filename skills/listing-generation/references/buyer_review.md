@@ -1,0 +1,99 @@
+# Evidence-led writing and buyer review
+
+Apply to both marketplaces. Review the fields in scope only. Keep this work
+in the drafting context. Do not add a second report or a numerical quality score.
+
+## Source boundary
+
+Every phrase has to fit one of these levels, including keywords, explanations,
+instructions and translations. Audit each clause separately, even if it shares
+a sentence with a verified claim.
+
+1. **Direct**. Bind the subject, component, variation, scope and polarity to
+   the user's product data. Use a legible label as text evidence. A photo can
+   show shape, pattern, apparent transparency and styling. A photo alone cannot
+   establish fiber content, tactile quality, package count, manufacturing method,
+   measurements, durability or what props ship. Separate raw material and finished
+   goods, and distinguish a family page from the selected variation.
+2. **Derived**. Record the original quantity, axis, units, assumptions, operation
+   and rounding. Never round a nominal length up to a popular size designation.
+   Give an approximate result under stated conditions. Do not infer compatibility,
+   capacity, seating counts or performance from a dimension. Use the original
+   measurement or omit a calculation the validator cannot verify.
+3. **Presentation**. Show a directly observable effect, a supported use or a
+   modest aesthetic impression anchored to the product. A translucent layer
+   can leave the surface visible. A festive motif can give a setting a festive
+   look. Treat styling suggestions as optional actions. An occasion needs a
+   source or ordinary qualifying consensus. No implied accessories, guaranteed
+   reactions, invented users or new applications. Map the underlying fact in
+   each field. Tag separate occasion and styling facts as claim_type="scene".
+4. **Unsupported**. Remove or hold any new claim about process, composition,
+   care, performance, service life, safety, fit, package, environmental status
+   or use outside the evidence. This includes unverified resistance to shedding,
+   fading or wrinkles. A competitor's care instructions, defects or assurances
+   cannot establish these for another SKU. Use pending facts for ordinary gaps,
+   Group B for evidence-dependent claims. Seller confirmation never overrides
+   prohibited wording.
+
+Competitor consensus stays provisional. Apply the core eligibility and risk
+rules before using it. Never promote a common term, user keyword, image prop,
+model inference or competitor statement to direct evidence. Prefer shorter copy
+to a fabricated distinction, target frequency or unsupported benefit.
+
+## Decide which comparisons matter
+
+Deduplicate repeated records of the same listing or variation. Classify by
+form and buyer intent before mining terms. Record one reason per tier choice.
+
+- A: same form, close variant and purchase intent. Lead with these comparisons.
+- B: same form with a different size, quantity or variant. Useful for questions
+  and secondary wording. Preserve explicit disagreements in the evidence.
+- C: adjacent form or weak match. Use only for questions and language discovery.
+  Never count it toward facts, benchmark frequency or popularity.
+
+A tier never resolves a contradiction by voting. Evaluate relevance separately
+for each property. Do not hide contrary evidence by marking it missing or
+downgrading a listing. If a supplier label and another seller disagree about
+composition, use the readable target label. If the target itself is ambiguous,
+follow the core omission or clarification rules.
+
+## Plan what the buyer sees first
+
+Protect required placements, safety and purchase-error prevention. Select the
+dominant question from the evidence. Combine types if appropriate. These are
+starting points for the first three answers, not required claims.
+
+| Product | Lead | Next | Then |
+|---|---|---|---|
+| Decoration | Visible effect and theme | Size and arrangement | Texture or layering |
+| Tool | Task and observable action | How it works | Construction |
+| Replacement part | Exact fit and exclusions | Function | Dimensions or structure |
+| Storage | What it organizes | Dimensions and verified capacity | Access |
+| Party supplies | Theme and display | Quantity and pieces | Setup |
+| Household textile | Appearance and supported feel | Fit or dimensions | Material or verified care |
+| Craft material | Supported project | Quantity and format | Handling |
+
+Plan Title, Item Highlights and, in full scope, Bullets 1 and 2 together.
+Give each a primary question. State identity and the distinguishing variant in
+Title. Select the strongest additional reason to buy in Highlights. Lead the
+first two Bullets with distinct useful answers. Repeat a number only to explain
+a decision or prevent a mistake. Use remaining fields for supported details.
+Do not swap an essential qualifier for an occasion or adjective.
+
+## Compare and revise before translation
+
+Compare the draft against the closest A listings, then B, using the same
+questions. Check identity, differentiating facts, full search phrases, buyer
+outcome, scene relevance, native wording and the information visible before
+Bullet 3. For every perceived gap choose one action:
+
+- Improve an existing phrase while preserving subject, strength and meaning.
+- Add a missed fact with its original evidence and update all mappings.
+- Omit or hold an unsupported suggestion. Never borrow it to match a competitor.
+
+Read the first fields together. Cut repeated answers that add no buying value.
+Check each new verb, adjective, comparison, number and suggested use against
+the evidence again, including the Chinese translation. Do this before running
+the pipeline. A mechanical PASS does not verify source authenticity, semantic
+entailment, advertising performance or conversion. Review BUYER_VALUE warnings
+using the same questions and respect the existing repair budget.

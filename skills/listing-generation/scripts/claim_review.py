@@ -302,6 +302,9 @@ def classify_claim(marketplace: str, claim: dict[str, object]) -> dict[str, obje
 
     match_text = str(claim.get("match_text", "")).strip() or proposed
     result: dict[str, object] = {
+        "field": str(claim.get("field", "")).strip(),
+        "basis": claim.get("basis", ""),
+        "evidence_text": claim.get("evidence_text", original),
         "claim": original,
         "claim_zh": str(claim.get("claim_zh", "")).strip(),
         "claim_type": claim_type,
@@ -457,6 +460,38 @@ def normalize_pending_fact(raw: dict[str, object], index: int) -> dict[str, obje
     }
 
 
+def assign_ids(groups, previous):
+    """Preserve IDs by scoped field across edits. Retired IDs remain reserved."""
+    if not isinstance(previous, dict):
+        raise ValueError("id_history must be an object")
+    history = {}
+    highest = dict.fromkeys(groups, 0)
+    for key, value in previous.items():
+        group, _, name = key.partition(":")
+        if (group not in groups or not name.strip() or not isinstance(value, str)
+                or not re.fullmatch(group + r"[1-9][0-9]{0,8}", value)
+                or value in history.values()):
+            raise ValueError("invalid or duplicate id_history entry")
+        history[key] = value
+        highest[group] = max(highest[group], int(value[1:]))
+    for group, items in groups.items():
+        seen = set()
+        for item in items:
+            field = item.get("field") or item["claim"]
+            key = f"{group}:{field}"
+            if key in seen and (previous or item.get("field")):
+                raise ValueError("stable IDs require distinct fields within each group")
+            if key not in history or key in seen:
+                highest[group] += 1
+                item["id"] = f"{group}{highest[group]}"
+                if key not in seen:
+                    history[key] = item["id"]
+            else:
+                item["id"] = history[key]
+            seen.add(key)
+    return history
+
+
 def classify(data: dict[str, object]) -> dict[str, object]:
     marketplace = str(data.get("marketplace", "")).strip().upper()
     if marketplace not in {"US", "DE"}:
@@ -497,11 +532,6 @@ def classify(data: dict[str, object]) -> dict[str, object]:
             raise ValueError("every automatic exclusion must be an object")
         automatic_exclusions.append(normalize_automatic_exclusion(raw))
 
-    for index, claim in enumerate(a_claims, start=1):
-        claim["id"] = f"A{index}"
-    for index, claim in enumerate(b_claims, start=1):
-        claim["id"] = f"B{index}"
-
     pending_raw = data.get("pending_facts", [])
     if not isinstance(pending_raw, list):
         raise ValueError("pending_facts must be a list")
@@ -511,9 +541,14 @@ def classify(data: dict[str, object]) -> dict[str, object]:
     for index, raw in enumerate(pending_raw, start=1):
         if not isinstance(raw, dict):
             raise ValueError("every pending fact must be an object")
-        pending_facts.append(normalize_pending_fact(raw, index))
+        pending = normalize_pending_fact(raw, index)
+        pending["field"] = str(raw.get("field", "")).strip()
+        pending_facts.append(pending)
 
+    history = assign_ids({"A": a_claims, "B": b_claims, "P": pending_facts},
+                         data.get("id_history", {}))
     result = {
+        "id_history": history,
         "marketplace": marketplace,
         "a_claims": a_claims,
         "b_claims": b_claims,
@@ -786,7 +821,7 @@ def status_label(claim: dict[str, object]) -> str:
     return STATUS_LABELS[str(claim["status"])]
 
 
-def render_markdown(result: dict[str, object]) -> str:
+def render_markdown(result: dict[str, object], compact: bool = False) -> str:
     lines = ["## ⚠️ 发布前确认区 Seller Confirmation", ""]
     blocking = result["blocking_clarifications"]
     if blocking:
@@ -805,6 +840,16 @@ def render_markdown(result: dict[str, object]) -> str:
     used_a = [claim for claim in a_claims if claim["status"] != "omit"]
     omitted_a = [claim for claim in a_claims if claim["status"] == "omit"]
     automatic_exclusions = result.get("automatic_exclusions", [])
+    if compact:
+        for label, subset in (
+            ("卖家已确认", [c for c in used_a if c["status"] == "confirmed_use"]),
+            ("目标资料", [c for c in used_a if c["source"] == "target"
+                          and c["status"] == "temporary_use" and c.get("basis") != "calculation"]),
+        ):
+            if subset:
+                details = "、".join(f"{c['id']} {md_escape(c['claim_zh'] or c['use_text'])}" for c in subset)
+                lines.append(f"| {label} | {details} | — | 已采用 | {label} | 详见完整审计 |")
+                used_a = [c for c in used_a if c not in subset]
     if used_a:
         for claim in used_a:
             display = claim["use_text"]
@@ -814,7 +859,7 @@ def render_markdown(result: dict[str, object]) -> str:
                 f"{md_escape(status_label(claim))} | "
                 f"{md_escape(claim['source_summary'])} | {md_escape(claim['locations'])} |"
             )
-    else:
+    elif not any(c["status"] != "omit" for c in a_claims):
         lines.append("| 无 | 无已写入A类声明 | 无 | 无 | 无 | 无 |")
 
     lines.extend([

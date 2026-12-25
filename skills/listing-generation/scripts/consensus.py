@@ -233,7 +233,7 @@ def resolve(data: dict[str, object]) -> dict[str, object]:
         eligible = 1 if from_target else len(competitors)
         source_summary = (
             "目标产品明确属性" if from_target
-            else f"{support}/{eligible} 个竞品来源的最具体共同值"
+            else f"{eligible} 款中 {support} 款支持、{eligible - support} 款未提及、0 款冲突"
         )
         item = {
             "field": field,

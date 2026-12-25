@@ -63,7 +63,7 @@ differences.
 Content richness: 3-4 usable units = 信息有限; 5-7 = 基础完整; 8-12 = 内容充实;
 13+ = 信息密集. Clarify only when marketplace/core identity is unresolved,
 forms cannot be grouped, or fewer than three publication-eligible units remain.
-Count target-supported ordinary facts, Group A facts, and seller-confirmed
+For new listings count distinct product facts only. Exclude occasion, styling and calculated examples from the richness gate. Count target-supported ordinary facts, Group A facts, and seller-confirmed
 Group B facts; never count held Group B facts.
 Count duplicate records of the same scoped fact only once, even across `facts`
 and `risk_candidates` or multiple output fields. Keep distinct components and
@@ -104,12 +104,15 @@ Use this compact `schema_version: 2` payload skeleton (run `scripts/run_listing_
 ```json
 {
   "schema_version": 2,
+  "traceable": true,
   "marketplace": "US",
   "mode": "target_anchored",
   "scope": "full_listing",
   "facts": [
     {
       "field": "handle_material",
+      "basis": "target",
+      "target": "Wood handle",
       "claim": "Handle made of wood",
       "claim_zh": "木质手柄",
       "listing_matches": {"Item Highlights": "wood handle", "Bullet 3": "wood handle"},
@@ -138,9 +141,47 @@ Use this compact `schema_version: 2` payload skeleton (run `scripts/run_listing_
 }
 ```
 
+### Evidence fields for new runs
+
+Always set top-level `traceable: true` for new generation, migration and
+revisions. Earlier v2 payloads without this flag retain legacy input defaults
+for compatibility. Never remove the flag to resolve a failure. Use stable
+unique field names for facts, risks and pending items. Give each ordinary
+fact a `basis` and record the normalized input separately from final prose:
+
+- `target`: explicit `target` value from the SKU, seller or readable label.
+  Preserve original precision, units and axes in the marketplace language.
+  E.g. `"target":"40 cm wide by 90 cm long"`. Write dimensions in evidence
+  order. The validator recognizes shared trailing units and length conversions
+  (mm, cm, m, in, ft), rounded to the displayed precision within 1% error.
+- `image`: explicit `target` describing only what is visible. Keep text on a
+  legible label under target. Follow buyer_review.md for visual limits.
+- `consensus`: omit `target`. Require two or more distinct, explicit,
+  form-matched sources and no unresolved conflict. Use one competitors slot
+  per input profile in the same order, null for silence and tier C. Keep an
+  explicit empty set for a known absence under set_intersection. Do not
+  shorten this array to supporting sources. In full scope use aligned
+  `competitor_profiles` and `competitor_bullets` per full_listing_rules.md.
+  In migration preserve the same slots without importing Bullets or profiles.
+- `calculation`: supported for an estimated centered end drop only. Use
+  `"length_field":"size"` pointing to an explicit target fact with one length
+  labeled long or lang. Set `target` to the formula name "centered end drop".
+  Each mapped span contains the example surface length first, then one
+  approximate drop, e.g. "on a 70 cm surface, about 10 cm per end". State
+  flat centered placement. Use separate facts for separate examples.
+  The formula is (product length − surface length) / 2 in consistent units.
+  Never describe these examples as tested fit. Unit conversion alone stays
+  with the original fact.
+
+Use `claim_type: "scene"` for occasions and styling. They still require
+evidence and bilingual maps. Map full measurement expressions with their
+units in each field. For separate measurements use separate mappings.
+New attributes in source or translation require new evidence. The scanner
+checks selected common claims and units only. Review all clauses manually.
+
 Supply only used final facts, valuable Group B `risk_candidates` (held items omit location maps), concise Chinese `claim_zh`, up to three ordinary `pending_facts` (`claim`, `claim_zh`, `confirmation_needed`, `blocked_renderings`), lightweight `exclusions` (`display`, `term`, `variants`, `reason`, `kind`), structured `package_components` (`component`, `source_singular`, `source_plural`, `translation_terms`, `present`, `count`, `listing_matches`, `translation_matches`; `[]` if none), original `competitor_bullets` verbatim once, and validated keyword lists (`keyword_candidates`, `priority_keywords`). Keyword objects may declare optional `variants` (accepted alternative forms), `eligible_locations` (allowed fields), and `required_locations` (fields where the phrase or a declared variant must visibly appear under punctuation-aware matching).
 
-For target-anchored ordinary facts, omit defaults (`claim_type="attribute"`, `strategy="exact"`, `competitors=[]`, `high_risk=false`, `seller_confirmed=false`, `core_identity=false`, `target_conflict=false`); add `target`, `competitors`, `strategy`, `value_renderings`, or boolean flags only when non-default. `listing_matches` and `translation_matches` must cover the same selected fields. Strategy types are strict: `exact` scalar, `hierarchy` specific-to-general list, `set_intersection` compatibility/component list, and `min_count` finite non-negative integer. Boolean flags must be JSON booleans; security-sensitive collections must be lists.
+For target-anchored ordinary facts, keep the explicit basis and target, but omit other defaults (`claim_type="attribute"`, `strategy="exact"`, `competitors=[]`, `high_risk=false`, `seller_confirmed=false`, `core_identity=false`, `target_conflict=false`); add `target`, `competitors`, `strategy`, `value_renderings`, or boolean flags only when non-default. `listing_matches` and `translation_matches` must cover the same selected fields. Strategy types are strict: `exact` scalar, `hierarchy` specific-to-general list, `set_intersection` compatibility/component list, and `min_count` finite non-negative integer. Boolean flags must be JSON booleans; security-sensitive collections must be lists.
 
 Use `highlights` inside `draft` and `draft.translations` (`product_highlights` is accepted as a legacy alias) and `Item Highlights` in location maps (`Product Highlights` is accepted for compatibility).
 
@@ -273,7 +314,18 @@ themselves; after all gates pass, reopen copy only for a substantive issue, not
 cosmetic variation. A new seller-confirmed answer or materially changed
 product input starts a new attempt.
 
-For seller follow-ups, resolve A/B IDs against the confirmation table the reply
+For seller follow-ups, carry the prior `claim_review.id_history` object into
+top-level `id_history`, including retired entries, within the same product
+task only. Keys are group and stable field, e.g. `{"A:color":"A3"}`. Keep
+the history with the working payload in conversation, never in a public file.
+For listing-markdown, map shown IDs back to the stable fields in the working
+payload and retain any earlier retired entries. If upgrading an old conversation,
+reconstruct the mapping from the referenced table. When seller follow-ups supply
+a target after implicit competitor-only drafting, anchor to the supplied SKU and
+preserve unmatched evidence as consensus. Respect explicit mode choices.
+Never guess an ambiguous ID or recycle a retired ID. The compact display groups
+direct evidence and verified items. Full Markdown and JSON retain detailed rows.
+Resolve A/B IDs against the confirmation table the reply
 refers to before changing the claim list. Apply the actions to existing `facts`
 and `risk_candidates`; `seller_confirmed` covers only the verified meaning and
 scope. A modification updates `claim`, `claim_zh`, and any affected target or

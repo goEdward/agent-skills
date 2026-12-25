@@ -42,6 +42,7 @@ Do not place legacy Bullets or Description inside `draft`.
 ```json
 {
   "schema_version": 2,
+  "traceable": true,
   "marketplace": "US",
   "mode": "target_anchored",
   "scope": "title_highlights",
@@ -49,6 +50,8 @@ Do not place legacy Bullets or Description inside `draft`.
     {
       "field": "product_type",
       "claim": "Pipe cleaners",
+      "basis": "target",
+      "target": "Pipe cleaners",
       "claim_zh": "扭扭棒",
       "listing_matches": {"Title": "Pipe Cleaners"},
       "translation_matches": {"Title": "扭扭棒"}
@@ -56,6 +59,8 @@ Do not place legacy Bullets or Description inside `draft`.
     {
       "field": "craft_use",
       "claim": "For crafts",
+      "basis": "target",
+      "target": "For crafts",
       "claim_zh": "用于手工制作",
       "listing_matches": {"Title": "for Crafts"},
       "translation_matches": {"Title": "手工制作"}
@@ -63,6 +68,8 @@ Do not place legacy Bullets or Description inside `draft`.
     {
       "field": "color",
       "claim": "Pink",
+      "basis": "target",
+      "target": "Pink",
       "claim_zh": "粉色",
       "listing_matches": {"Item Highlights": "Pink"},
       "translation_matches": {"Item Highlights": "粉色"}

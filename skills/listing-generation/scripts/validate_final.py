@@ -131,16 +131,14 @@ DE_TIP_1 = (
     "tatsächliche Produkt."
 )
 DE_TIP_2 = (
-    "2. Alle Größenangaben werden manuell gemessen und dienen nur als Referenz; "
-    "geringfügige Abweichungen sind möglich. Vielen Dank für Ihr Verständnis."
+    "2. Größenangaben dienen zur Orientierung. Geringfügige Abweichungen sind möglich."
 )
 US_TIP_1 = (
     "1. Due to variations in screens and lighting conditions, slight color "
     "differences may occur, which is normal. Please refer to the actual product."
 )
 US_TIP_2 = (
-    "2. All size measurements are manually measured and provided for reference "
-    "only; minor deviations may exist. Thank you for your understanding."
+    "2. Measurements are for reference only. Slight variations are possible."
 )
 
 PROMISE_PATTERNS = {
@@ -372,7 +370,7 @@ ZH_WARM_TIP_1_RE = re.compile(
     r"|由于[^。\n]{0,30}(?:屏幕|显示器|光照|光线)[^。\n]{0,30}(?:条件)?不同[^。\n]*[。.]?(?:\s*请以实际产品为准[。.]?)?"
 )
 ZH_WARM_TIP_2_RE = re.compile(
-    r"(?m)^[ \t]*2[.、．]?\s*所有尺寸[^\n]*(?:手工|手动)测量[^\n]*参考[^\n]*$"
+    r"(?m)^[ \t]*2[.、．]?\s*(?:所有)?尺寸仅供参考[，。；]可能存在轻微偏差。$"
 )
 ZH_ABSENCE_PREFIX = r"(?:(?:本|该|此)?(?:产品|商品|套装|包装|清单|单品|款))?(?:均)?"
 

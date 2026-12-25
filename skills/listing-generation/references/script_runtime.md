@@ -10,7 +10,7 @@ PowerShell (replace both placeholders):
 
 ```powershell
 $pythonExe = & "<SKILL_DIR>/scripts/find-python.ps1"
-& $pythonExe -B -X utf8 "<SKILL_DIR>/scripts/run_listing_pipeline.py" --format listing-markdown --file "<TEMP_PAYLOAD.json>"
+& $pythonExe -B -X utf8 "<SKILL_DIR>/scripts/run_listing_pipeline.py" --require-traceable --format listing-markdown --file "<TEMP_PAYLOAD.json>"
 $pipelineExit = $LASTEXITCODE
 ```
 
@@ -18,7 +18,7 @@ macOS/Linux:
 
 ```sh
 python_exe=$(sh "<SKILL_DIR>/scripts/find-python.sh") || exit 1
-"$python_exe" -B -X utf8 "<SKILL_DIR>/scripts/run_listing_pipeline.py" --format listing-markdown --file "<TEMP_PAYLOAD.json>"
+"$python_exe" -B -X utf8 "<SKILL_DIR>/scripts/run_listing_pipeline.py" --require-traceable --format listing-markdown --file "<TEMP_PAYLOAD.json>"
 ```
 
 On PACKAGE_LOCATION or PACKAGE_TRANSLATION, map every field containing the component in each language. On CLAIM_COVERAGE, compare literal excerpts in the final text and translation, including line breaks. On LOCALIZED_HEADING, use the localized heading above the existing notes. Revalidate after material repairs within the three-run budget. Never remove facts or validation checks merely to clear an error.

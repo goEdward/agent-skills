@@ -95,7 +95,7 @@ def valid_us_data() -> dict[str, object]:
         "description": (
             "产品特点\n- 共聚酯杯体\n- 侧面把手便于倾倒\n- 保养：手洗\n\n温馨提示\n"
             "1. 由于屏幕和光照条件不同，可能出现轻微色差，这是正常现象。请以实际产品为准。\n"
-            "2. 所有尺寸均为手工测量，仅供参考；可能存在轻微偏差。感谢您的理解。"
+            "2. 尺寸仅供参考，可能存在轻微偏差。"
         ),
     }
     claims: list[dict[str, object]] = [
@@ -198,7 +198,7 @@ def valid_de_data() -> dict[str, object]:
         "description": (
             "产品特点\n- 头部采用不锈钢\n- 握柄为木材\n- 两个浓缩咖啡出水口\n\n温馨提示\n"
             "1. 由于屏幕和光照条件不同，可能出现轻微色差。请以实际产品为准。\n"
-            "2. 所有尺寸均为手工测量，仅供参考；可能存在轻微偏差。感谢您的理解。"
+            "2. 尺寸仅供参考，可能存在轻微偏差。"
         ),
     }
     phrases = [title, highlights, *(bullet.split(": ", 1)[1] for bullet in bullets), "Kopf aus Edelstahl"]
@@ -476,7 +476,7 @@ class ConsensusTests(unittest.TestCase):
         result = self.resolve_one("consensus_only", {
             "field": "size", "strategy": "exact", "competitors": ["51 mm"],
         })
-        self.assertEqual(result["group_a"][0]["source_summary"], "1/1 个竞品来源的最具体共同值")
+        self.assertEqual(result["group_a"][0]["source_summary"], "1 款中 1 款支持、0 款未提及、0 款冲突")
 
     def test_304_and_stainless_downgrade_to_stainless(self):
         result = self.resolve_one("consensus_only", {
@@ -2892,6 +2892,147 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["final_payload"]["keywords"][0]["variants"], [])
         self.assertEqual(result["final_payload"]["keywords"][0]["reported_used"], 0)
 
+    def traced_input(self):
+        data = self.compact_input()
+        data.update(traceable=True, competitor_profiles=[{"tier": "A"}, {"tier": "B"}])
+        for fact in data["facts"]:
+            fact["basis"] = "target"
+        return data
+
+    def test_explicit_sources_and_unsupported_added_wording(self):
+        data = self.traced_input()
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"], result["validation"])
+        self.assertIn("目标资料", pipeline.render_listing_markdown(result))
+        for key in ("basis", "target"):
+            bad = copy.deepcopy(data)
+            del bad["facts"][0][key]
+            self.assertIn("EVIDENCE_SOURCE", pipeline.render_listing_markdown(pipeline.run(bad)))
+        for addition, chinese in [("Machine washable", "可机洗"), ("", "手工测量"),
+                                  ("Wrinkle-free", ""), ("30 cm", "30 厘米")]:
+            bad = copy.deepcopy(data)
+            bad["draft"]["highlights"] += " " + addition
+            bad["draft"]["translations"]["highlights"] += chinese
+            result = pipeline.run(bad)
+            self.assertIn("EVIDENCE_SCOPE", {r["code"] for r in result["validation"]})
+            self.assertNotIn("## Final Listing", pipeline.render_listing_markdown(result))
+
+    def test_traceable_cli_cannot_fall_back_to_implicit_evidence(self):
+        for data, code in [(self.traced_input(), 0), (self.compact_input(), 1)]:
+            p = subprocess.run([sys.executable, "-B", str(HERE / "run_listing_pipeline.py"),
+                                "--require-traceable"], input=json.dumps(data), text=True,
+                               encoding="utf-8", capture_output=True)
+            self.assertEqual(p.returncode, code, p.stderr + p.stdout[:250])
+            self.assertEqual("## Final Listing" in p.stdout, code == 0)
+
+    def test_discovery_and_variants_preserve_bullet_benchmark(self):
+        data = self.traced_input()
+        data["competitor_profiles"] = [
+            {"tier": "A", "title": "Founders Day", "highlights": "Paper stars"},
+            {"tier": "B", "title": "Paper", "highlights": "Stars"},
+            {"tier": "C", "title": "Founder's Day"}]
+        data["competitor_bullets"] = [["Pitchers and paper stars"], ["Pitcher", "Founder’s Day"],
+                                     ["Pitcher pitcher pitcher"]]
+        data["keyword_candidates"] = [{"term": "pitcher", "variants": ["pitchers"]}]
+        plan = dict(mode="plan", competitor_profiles=data["competitor_profiles"],
+                    competitor_bullets=data["competitor_bullets"],
+                    keyword_candidates=data["keyword_candidates"] + [
+                        {"term": "paper star", "variants": ["paper stars"]},
+                        {"term": "Founder's Day", "variants": ["Founders Day"]}])
+        p = subprocess.run([sys.executable, "-B", str(HERE / "kwfreq.py")],
+                           input=json.dumps(plan), text=True, encoding="utf-8", capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report = json.loads(p.stdout)
+        self.assertEqual(report["discovery"][1]["coverage"], 1)
+        self.assertEqual(report["discovery"][2]["coverage"], 2)
+        self.assertEqual(report["discovery"][2]["by_tier"], {"A": 1, "B": 1, "C": 1})
+        self.assertEqual(report["benchmark"][2]["counts"], [0, 1])
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"])
+        self.assertEqual(result["keyword_benchmark"], report["benchmark"][:1])
+        self.assertEqual(result["keyword_benchmark"][0]["counts"], [1, 1])
+        self.assertEqual(result["keyword_discovery"][0]["draft_counts"]["title"], 1)
+        self.assertEqual(result["keyword_discovery"][0]["draft_counts"]["bullets"], 2)
+
+    def test_consensus_denominator_and_discovery_only_tier(self):
+        data = self.traced_input()
+        data["competitor_profiles"].extend([{"tier": "B"}, {"tier": "C"}])
+        data["competitor_bullets"].extend([[], []])
+        item = data["facts"][0]
+        target = item.pop("target")
+        item.update(basis="consensus", competitors=[target, target, None, None])
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"])
+        self.assertIn("3 款中 2 款支持、1 款未提及、0 款冲突", result["confirmation_markdown"])
+        item["competitors"][3] = target
+        with self.assertRaisesRegex(ValueError, "tier C"):
+            pipeline.run(data)
+        item["competitors"] = [target, target]
+        with self.assertRaisesRegex(ValueError, "slots"):
+            pipeline.run(data)
+        item["competitors"] = [target, None, None, None]
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+
+    def test_ids_survive_removal_and_reorder_across_groups(self):
+        first = {"A": [{"field": "wood"}, {"field": "size"}],
+                 "B": [{"field": "test"}], "P": [{"field": "care"}]}
+        history = claim_review.assign_ids(first, {})
+        second = {"A": [{"field": "color"}, {"field": "wood"}], "B": [],
+                  "P": [{"field": "finish"}, {"field": "care"}]}
+        saved = claim_review.assign_ids(second, history)
+        self.assertEqual([i["id"] for i in second["A"]], ["A3", "A1"])
+        self.assertEqual([i["id"] for i in second["P"]], ["P2", "P1"])
+        self.assertEqual(saved["B:test"], "B1")
+        with self.assertRaises(ValueError):
+            claim_review.assign_ids(second, {"A:a": "A1", "A:b": "A1"})
+        data = self.traced_input()
+        data["id_history"] = pipeline.run(data)["claim_review"]["id_history"]
+        data["facts"].reverse()
+        self.assertEqual(pipeline.run(data)["claim_review"]["id_history"], data["id_history"])
+
+    def test_scene_count_and_editorial_warnings(self):
+        data = self.traced_input()
+        for fact in data["facts"][2:]:
+            fact["claim_type"] = "scene"
+        result = pipeline.run(data)
+        self.assertEqual(result["evidence"]["content_units"], 2)
+        self.assertTrue(result["clarification_required"])
+        review = pipeline.evidence_review
+        claims = {"a_claims": [{"id":"A1", "status":"confirmed_use",
+                               "location_matches":{"Title":"stars","Bullet 1":"stars"}}],
+                  "b_claims":[]}
+        self.assertEqual([f for f, msg in review.overlap(claims)], ["Bullet 1"])
+
+    def test_measurement_span_does_not_join_unrelated_color(self):
+        claims = {"b_claims": [], "a_claims": [
+            {"location_matches": {"Title": span}, "status": "temporary_use"}
+            for span in ("15 x 20 in", "Blue")]}
+        draft = {"marketplace": "US", "scope": "title_highlights",
+                 "title": "Blue Panel, 15 x 20 in", "translations": {}}
+        self.assertEqual(list(pipeline.evidence_review.review_fields(draft, claims)), [])
+
+    def test_measurement_groups_axes_precision_and_derived_examples(self):
+        review = pipeline.evidence_review
+        def q(text):
+            return review.quantities(text, "US")
+        source = q("40 cm wide by 90 cm long")
+        self.assertTrue(review.consistent(source, q("15.7 x 35.4 inches")))
+        self.assertTrue(review.consistent(source, q("40×90 cm")))
+        self.assertTrue(review.consistent(q("40x90 cm"), source))
+        self.assertFalse(review.consistent(source, q("90 x 40 cm")))
+        self.assertFalse(review.consistent(source, q("40 cm long by 90 cm wide")))
+        self.assertFalse(review.consistent(source, q("15.8 x 35.4 in")))
+        self.assertFalse(review.consistent(source, q("3 ft")))
+        facts = {"size": {"target": "40 cm wide by 90 cm long", "basis": "target"}}
+        raw = {"length_field": "size", "listing_matches": {"Bullet 1":"on a 70 cm base, about 10 cm per end"}}
+        self.assertTrue(review.check_drop(raw, facts, "US"))
+        for value in ("70 cm, about 12 cm", "70 cm, 10 cm", "100 cm, about 5 cm"):
+            raw["listing_matches"]["Bullet 1"] = value
+            self.assertFalse(review.check_drop(raw, facts, "US"))
+        facts["size"]["target"] = "40 cm breit und 90 cm lang"
+        raw["listing_matches"]["Bullet 1"] = "bei 75 cm etwa 7,5 cm"
+        self.assertTrue(review.check_drop(raw, facts, "DE"))
+
     def test_listing_markdown_renders_final_copy_and_translations(self):
         markdown = pipeline.render_listing_markdown(pipeline.run(self.compact_input()))
         self.assertIn("## ⚠️ 发布前确认区 Seller Confirmation", markdown)
@@ -3465,8 +3606,10 @@ class PipelineTests(unittest.TestCase):
                 with self.subTest(marketplace=marketplace, length=length):
                     data = self.compact_input() if marketplace == "US" else self.pipeline_input("DE")
                     draft = data["draft"] if marketplace == "US" else data["final"]
-                    models = ", ".join(f"Auron P{number}" for number in range(1000, 1120))
-                    source = ("Compatible with " if marketplace == "US" else "Passend für ") + models
+                    prefix = "Compatible with " if marketplace == "US" else "Passend für "
+                    count = (length - len(draft["description"]) - len(prefix) + 1) // len("Auron P1000, ")
+                    models = ", ".join(f"Auron P{number}" for number in range(1000, 1000 + count))
+                    source = prefix + models
                     chinese = "兼容 " + models
                     heading = "\n\nWarm Tips" if marketplace == "US" else "\n\nHinweise"
                     extra = length - len(draft["description"]) - len(source) - 1
@@ -3538,8 +3681,11 @@ class PipelineTests(unittest.TestCase):
                 self.assertGreaterEqual(len(features), 3)
                 self.assertLessEqual(len(features), 5)
                 self.assertEqual(len(features), len(translated_features))
-                for meaning in ("屏幕", "光照", "以实际产品为准", "仅供参考", "轻微偏差", "感谢您的理解"):
+                for meaning in ("屏幕", "光照", "以实际产品为准", "仅供参考", "轻微偏差"):
                     self.assertIn(meaning, chinese)
+                self.assertNotIn("手工测量", chinese)
+                self.assertNotIn("manually measured", source)
+                self.assertNotIn("manuell gemessen", source)
                 if marketplace == "US":
                     self.assertIn("正常现象", chinese)
                 result = pipeline.run(data)
@@ -4275,7 +4421,7 @@ class PlanBRegressionTests(unittest.TestCase):
                     "description": (
                         "咖啡杯摘要\n\n"
                         "1. 屏幕和光线差异可能导致轻微色差，请以实物为准。\n"
-                        "2. 尺寸为手工测量仅供参考，可能存在微小偏差。"
+                        "2. 尺寸仅供参考，可能存在轻微偏差。"
                     ),
                 },
             },
@@ -4664,7 +4810,7 @@ class PlanBRegressionTests(unittest.TestCase):
         skeleton = json.loads(match.group(1))
         self.assertEqual(skeleton.get("schema_version"), 2)
         expected_keys = {
-            "schema_version", "marketplace", "mode", "scope", "facts",
+            "schema_version", "marketplace", "mode", "scope", "facts", "traceable",
             "risk_candidates", "pending_facts", "exclusions", "package_components",
             "draft", "competitor_bullets", "keyword_candidates", "priority_keywords",
         }
@@ -5141,7 +5287,7 @@ class PlanBRegressionTests(unittest.TestCase):
         data["translations"]["description"] = (
             "产品特点\n- 共聚酯杯体\n- 侧面把手便于倾倒\n- 可放入洗碗机\n- 保养：手洗\n\n温馨提示\n"
             "1. 由于屏幕和光照条件不同，可能出现轻微色差，这是正常现象。请以实际产品为准。\n"
-            "2. 所有尺寸均为手工测量，仅供参考；可能存在轻微偏差。感谢您的理解。"
+            "2. 尺寸仅供参考，可能存在轻微偏差。"
         )
         self.assertIn("TRANSLATION_POLARITY", failure_codes(data))
 

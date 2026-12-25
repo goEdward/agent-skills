@@ -13,6 +13,7 @@ Include:
 
 - summary and data status
 - target-supported ordinary attributes, one field per line
+- Separate product facts, illustrative calculations and scenes. In full scope compare A/B tier coverage across Title, Highlights and Bullets separately from Bullet counts. Show adjacent examples as discovery only. Keep a short editorial judgment separate from validation results.
 - Group A temporary attributes with the same IDs as the confirmation table and source coverage
 - seller-confirmed facts, identifying any enabled Group B fact
 - Probable attributes used only in analysis
