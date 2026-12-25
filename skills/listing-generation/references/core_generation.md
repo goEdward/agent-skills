@@ -229,12 +229,14 @@ equivalents to Arabic digits.
 
 ## Title
 
-Answer only what the product is. Prioritize own brand when explicitly supplied,
-one category noun, error-prevention compatibility/form, the strongest
-confirmed differentiator or variant, and any user-required precise product or
-use-case keyword that naturally identifies what the item is. A use-case term
-may remain in the Title when it is part of the product identity, such as a
-Christmas tree decoration.
+Rank eligible phrases by reliable SKU orders and conversion evidence when
+available, then user priorities, then exact product fit and coverage among
+comparable listings. Competitor frequency cannot establish search weight.
+
+Identify the item first. Lead with the seller's own brand if supplied and the
+strongest natural product phrase. Keep one category noun with its modifiers.
+Include a use case only when it defines the item. Follow with essential fit
+and the most useful variant or distinguishing feature in natural reading order.
 
 - Maximum 75 characters
 - No `! $ ? _ { } ^ ¬ ¦`
@@ -251,12 +253,10 @@ Use at most 125 characters including spaces. Use concise feature phrases:
 separate related attributes with commas and use a period between independent
 function, scene, or purchase-reason clusters when a comma would blur the
 meaning. Do not write a long explanatory paragraph. Prioritize a natural
-keyword embedded in a relevant function or use-case phrase, then materials,
-compatibility, observable functions, dimensions, package information, and use
-cases that help comparison. Front-load the strongest non-title fact when
-natural. A material or size earns space when it changes purchase choice,
-prevents misunderstanding, affects installation/display, or provides a clear
-advantage; otherwise move it later or omit it.
+secondary search phrase tied to the strongest new reason to buy. Show how
+a feature affects fit, use or appearance. Keep props and incidental occasions
+out of keyword selection. Include material or size when it helps buyers choose,
+prevents mistakes, affects installation or display, or shows a clear advantage.
 
 For US, capitalize the first alphabetic word and each new sentence; for DE,
 follow standard German capitalization. Keep Item Highlights free of the
@@ -275,11 +275,9 @@ for US or German for DE. After translation, verify the Chinese against the
 reviewed source. Confirm:
 
 - locked keywords occur only in planned, semantically related fields
-- Count Title and Item Highlights separately, including spaces. Before leaving
-  room in either, try rephrasing or moving details between them to fit the
-  strongest unused relevant keyword, long-tail phrase or buying detail.
-  Leave space only when nothing useful and supported fits naturally within
-  the field's role. Preserve required placements and avoid padding.
+- Count both fields including spaces. Try the strongest unused phrase in its
+  proper field, replacing weaker wording first. Leave room if adding more
+  would split a phrase, dilute relevance, repeat an idea or hurt readability.
 - one search concept is not shown as a stack of visible aliases
 - terminology changes occur only for a planned keyword, not artificial variety
 - ambiguous source wording and `pending_facts.blocked_renderings` are absent
