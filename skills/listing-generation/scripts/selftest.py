@@ -950,6 +950,11 @@ class FinalValidationTests(unittest.TestCase):
         data["title"] = "Kavora Santa, Claus Decoration"
         self.assertIn("KEYWORD_REQUIRED_LOCATION", failure_codes(data))
 
+    def test_required_phrase_retains_internal_apostrophes(self):
+        for text, expected in (("Maker’s Kit", True), ("Maker's Kit", True),
+                               ("Maker, s Kit", False), ("Makers Kit", False)):
+            self.assertEqual(validate_final.strict_phrase_found(text, "Maker's Kit"), expected)
+
     def test_required_measurement_forms_match_without_losing_numeric_precision(self):
         for number in ("51", "1.5", "1,5"):
             forms = [number + "mm", number + " mm", number + "-mm"]
@@ -2899,6 +2904,95 @@ class PipelineTests(unittest.TestCase):
             fact["basis"] = "target"
         return data
 
+    def test_confirmation_cannot_expand_bilingual_scope(self):
+        for approved, approved_zh, used, zh in (
+            ("Waterproof", "防水", "Waterproof", "防水"),
+            ("Waterproof", "防水", "Waterproof and fire resistant", "防水且阻燃"),
+            ("Waterproof", "防水", "Waterproof", "防水且阻燃"),
+            ("Waterproof lining", "内衬防水", "Waterproof bag", "整包防水"),
+            ("304 stainless steel", "304 不锈钢", "316 stainless steel", "316 不锈钢"),
+        ):
+            with self.subTest(used=used, zh=zh):
+                data = self.traced_input()
+                data["draft"]["highlights"] += ". " + used
+                data["draft"]["translations"]["highlights"] += "。" + zh
+                data["risk_candidates"] = [dict(claim=approved, claim_zh=approved_zh,
+                    high_risk=True, seller_confirmed=True, listing_matches={"Item Highlights": used},
+                    translation_matches={"Item Highlights": zh})]
+                result = pipeline.run(data)
+                valid = (approved, approved_zh) == (used, zh)
+                self.assertEqual(result["hard_pass"], valid)
+                self.assertEqual("## Final Listing" in pipeline.render_listing_markdown(result), valid)
+                if not valid:
+                    self.assertIn("EVIDENCE_SCOPE", {r["code"] for r in result["validation"]})
+
+    def test_bilingual_evidence_and_verbatim_locations(self):
+        for target, text, chinese, valid in (
+            ("Black", "Black", "黑色", True), ("Black", "Red", "红色", False),
+            ("Black", "Black", "红色", False), ("One pocket", "Two pockets", "两个口袋", False),
+            ("Non-adjustable", "Adjustable", "可调节", False),
+            ("Not machine washable", "Machine washable", "可机洗", False),
+            ("Nicht maschinenwaschbar", "Maschinenwaschbar", "可机洗", False),
+            ("Not machine washable", "Not machine washable", "不可机洗", True),
+            ("Machine washable", "Machine washable", "不可机洗", False),
+        ):
+            with self.subTest(target=target, chinese=chinese):
+                d = self.traced_input()
+                d["draft"]["highlights"] += ". " + text
+                d["draft"]["translations"]["highlights"] += "。" + chinese
+                d["facts"].append(dict(field="extra", basis="target", target=target,
+                    claim=text, claim_zh=chinese, verbatim_locations=["Item Highlights"]))
+                self.assertEqual(pipeline.run(d)["hard_pass"], valid)
+
+    def test_competitor_support_uses_distinct_original_text(self):
+        d = self.traced_input()
+        d["competitor_bullets"] = [["Blue glass"], ["Blue glass"]]
+        with self.assertRaisesRegex(ValueError, "duplicate competitor"):
+            pipeline.run(d)
+        d["competitor_bullets"][1] = ["Glass with handles"]
+        d["facts"][0].pop("target")
+        d["facts"][0].update(basis="consensus", competitors=["Pitcher", "Pitcher"])
+        report = pipeline.render_listing_markdown(pipeline.run(d))
+        for detail in ("CONSENSUS_SOURCE", "competitor 1", "competitor 2"):
+            self.assertIn(detail, report)
+        self.assertNotIn("## Final Listing", report)
+        self.assertFalse(pipeline.evidence_review.supported_by(2, {}, ["2 cm wide"]))
+        self.assertFalse(pipeline.evidence_review.supported_by("Machine washable", {}, ["Not machine washable"]))
+
+    def test_competitor_copy_is_field_scoped(self):
+        for key in ("title", "highlights"):
+            d = self.traced_input()
+            text = "A separate handle helps you pour drinks at the table"
+            d["draft"]["highlights"] += ". " + text
+            d["competitor_profiles"][0][key] = text
+            result = pipeline.run(d)
+            self.assertIn("ANTI_COPY", {r["code"] for r in result["validation"]})
+            d["competitor_profiles"][0].update(title="A separate handle helps", highlights="you pour drinks at the table")
+            self.assertTrue(pipeline.run(d)["hard_pass"])
+
+    def test_count_reference_and_translation_order(self):
+        component = dict(source_singular=["lid"], source_plural=["lids"], count_field="qty")
+        facts = {"qty": dict(target=2, basis="target", strategy="min_count", listing_matches={"Title": "Two lids"})}
+        link = pipeline.evidence_review.link_count
+        self.assertIsNone(link(component, facts, "US"))
+        self.assertEqual(component["count"], 2)
+        self.assertTrue(link(dict(component, count=1), facts, "US"))
+        self.assertTrue(link(component, {"qty": dict(facts["qty"], basis="image")}, "US"))
+        self.assertTrue(link(dict(component, source_plural=["cups"]), facts, "US"))
+        self.assertTrue(link(dict(source_plural=["lids"], count=1), {"qty": dict(basis="target", target="Two lids")}, "US"))
+        for zh, valid in (("宽 12 × 长 40 厘米", True), ("40 × 12 厘米", False)):
+            errors = []
+            validate_final.translation_consistency(errors, "Title", "12 x 40 cm", zh, [])
+            self.assertEqual(not errors, valid)
+
+    def test_mixed_keyword_plan_still_needs_a_bullet(self):
+        d = self.traced_input()
+        locations = ["Item Highlights"]
+        d["priority_keywords"] = [dict(term="Copolyester body, side handle", eligible_locations=locations)]
+        self.assertTrue(pipeline.run(d)["hard_pass"])
+        locations.append("Bullet 3")
+        self.assertIn("KEYWORD_PRIORITY", {r["code"] for r in pipeline.run(d)["validation"] if r["level"] == "FAIL"})
+
     def test_explicit_sources_and_unsupported_added_wording(self):
         data = self.traced_input()
         result = pipeline.run(data)
@@ -2977,6 +3071,8 @@ class PipelineTests(unittest.TestCase):
         data["competitor_bullets"].extend([[], []])
         item = data["facts"][0]
         target = item.pop("target")
+        for profile in data["competitor_profiles"][:2]:
+            profile["title"] = target
         item.update(basis="consensus", competitors=[target, target, None, None])
         result = pipeline.run(data)
         self.assertTrue(result["hard_pass"])

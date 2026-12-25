@@ -76,25 +76,26 @@ accepted); ``hierarchy`` uses a specific-to-general list; ``set_intersection``
 uses component or compatibility lists; ``min_count`` uses finite non-negative
 JSON integers.
 Facts default to ``claim_type=attribute``, ``strategy=exact``, empty competitor
-evidence, and false boolean flags. A target-anchored fact with neither
-``target`` nor non-empty ``competitors`` uses its ``claim`` as target evidence;
-an explicitly empty ``competitors`` list is accepted as the same default.
+evidence, and false boolean flags. Traceable direct facts need explicit ``target``.
+Only untraced target-anchored inputs may default missing target to ``claim``
+when competitor values are absent.
 Every compact fact requires field-aligned ``listing_matches`` and
 ``translation_matches`` plus a concise Simplified Chinese ``claim_zh`` for the
 seller confirmation block. A used risk candidate requires the same two maps;
-held candidates may omit them. Every pending fact requires ``claim_zh``.
+when both claims appear verbatim, ``verbatim_locations`` replaces both maps.
+Held candidates may omit them. Every pending fact requires ``claim_zh``.
 For regeneration, resolve seller replies against their original confirmation
 table and update existing facts, confirmation flags, copy, translations, and
 maps before calling the pipeline; do not replay old IDs in a rebuilt payload.
 Top-level ``package_components`` is mandatory; use ``[]`` only when no package
-component appears.
+component appears. Use ``count_field`` to link a target ``min_count`` fact.
 ``scope`` defaults to ``full_listing``. ``title_highlights`` accepts and renders
 only Title, Item Highlights, and their Chinese translations; omit
 ``keyword_candidates`` and pass at most two prefiltered ``priority_keywords``
-with explicit Title/Item Highlights locations.
-In ``full_listing``, a user priority keyword may use Item Highlights as its
-sole placement when ``eligible_locations`` includes Item Highlights and the
-field naturally contains the term within Amazon's 125-character hard limit.
+with explicit Title/Item Highlights locations. For consensus include original
+competitor profiles, omitting competitor Bullets in this scope.
+In ``full_listing``, a user priority keyword needs a Bullet placement unless
+``eligible_locations`` is restricted to Title and/or Item Highlights.
 ``product_highlights`` is accepted as an alias for ``highlights`` in both the
 draft and its translations.
 Keyword variants are alternative forms: overlapping variants count once at a
@@ -398,6 +399,23 @@ def normalize_location_match_map(
     return result
 
 
+def bilingual_matches(raw, field, active_fields, *, optional=False):
+    source = raw.get("listing_matches", raw.get("location_matches") if optional else None)
+    zh = raw.get("translation_matches", raw.get("translation_location_matches") if optional else None)
+    if "verbatim_locations" in raw:
+        locations = raw["verbatim_locations"]
+        if (not isinstance(locations, list) or not locations or source is not None or zh is not None
+                or any(not isinstance(k, str) or not k.strip() for k in locations)):
+            raise ValueError(f"{field}: use either verbatim_locations or explicit bilingual maps")
+        source = dict.fromkeys(locations, raw["claim"])
+        zh = dict.fromkeys(locations, raw["claim_zh"])
+    matches = normalize_location_match_map(source, f"{field}.listing_matches", active_fields, required=not optional)
+    translations = normalize_location_match_map(zh, f"{field}.translation_matches", active_fields, required=bool(matches))
+    if translations.keys() != matches.keys():
+        raise ValueError(f"{field}.translation_matches must cover exactly the listing_matches locations")
+    return matches, translations
+
+
 def numeric_value(value: object, field: str) -> object:
     return nonnegative_integer(value, field)
 
@@ -611,12 +629,16 @@ def compact_parts(data: dict[str, object]) -> tuple[
     records = normalize_competitor_bullets(
         data.get("competitor_bullets", draft.get("competitor_bullets")), "competitor_bullets"
     )
+    if scope == "title_highlights" and records:
+        raise ValueError("title_highlights must omit competitor_bullets")
     if traced and records and profiles is None:
         raise ValueError("traceable competitor records require competitor_profiles")
     eligible = range(len(records))
     if profiles is not None:
         if scope != "full_listing":
-            raise ValueError("competitor_profiles require full_listing")
+            if not traced or not isinstance(profiles, list):
+                raise ValueError("title_highlights accepts only original titles and highlights as evidence")
+            records = [[] for _ in profiles]
         eligible = kwfreq.eligible_profiles(profiles, records)
     facts = data.get("facts", [])
     if not isinstance(facts, list) or not facts:
@@ -637,22 +659,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
             raise ValueError(f"{field}.claim_zh must not be blank")
         if field in fact_by_field:
             raise ValueError(f"duplicate compact fact field: {field}")
-        matches = normalize_location_match_map(
-            raw.get("listing_matches"),
-            f"{field}.listing_matches",
-            active_fields,
-            required=True,
-        )
-        translation_matches = normalize_location_match_map(
-            raw.get("translation_matches"),
-            f"{field}.translation_matches",
-            active_fields,
-            required=True,
-        )
-        if set(translation_matches) != set(matches):
-            raise ValueError(
-                f"{field}.translation_matches must cover exactly the listing_matches locations"
-            )
+        matches, translation_matches = bilingual_matches(raw, field, active_fields)
         renderings = raw.get("value_renderings", {})
         if not isinstance(renderings, dict) or any(
             not isinstance(key, str) or not isinstance(value, str)
@@ -697,8 +704,8 @@ def compact_parts(data: dict[str, object]) -> tuple[
                 raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: conflicting counts")
             if basis == "consensus" and sum(consensus.present(v) for v in competitors) < 2:
                 raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: one listing cannot establish consensus")
-            if basis == "consensus" and profiles is None and scope == "full_listing":
-                raise ValueError(f"{field}: traceable consensus requires aligned competitor profiles")
+            if basis == "consensus" and profiles is None:
+                raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: consensus requires original competitor fields")
         flags = {
             name: boolean_field(raw, name, field=f"{field}.{name}")
             for name in (
@@ -735,6 +742,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
             decisions[str(item["field"])] = (bucket, item)
 
     claims: list[dict[str, object]] = []
+    unsupported_sources = []
     unresolved_fact_fields: list[str] = []
     unresolved_locations: set[str] = set()
     for field, raw in fact_by_field.items():
@@ -779,6 +787,12 @@ def compact_parts(data: dict[str, object]) -> tuple[
         use_text = first_listing_match(matches, fallback)
         # Check the decision value itself, before a custom rendering can mask a conflict.
         evidence = str(decision["value"])
+        if traced and raw["basis"] == "consensus":
+            missing = [i + 1 for i in eligible if consensus.present(raw["competitors"][i])
+                       and not evidence_review.supported_by(decision["value"], profiles[i], records[i], marketplace)]
+            if missing:
+                unsupported_sources.extend(f"{field}: competitor {i}" for i in missing)
+                continue
         evidence_pairs = evidence_review.quantities(evidence, marketplace)
         materials = r"\b(?:glass|glas|copolyester|steel|stahl|edelstahl|aluminum|aluminium|silicone|silikon|wood|holz|ceramic|keramik|plastic|kunststoff)\b"
         evidence_material = set(re.findall(materials, evidence.casefold()))
@@ -818,6 +832,9 @@ def compact_parts(data: dict[str, object]) -> tuple[
             "evidence_needed": str(raw.get("evidence_needed", "")).strip(),
         })
 
+    if unsupported_sources:
+        raise StructuredPipelineFailure("CONSENSUS_SOURCE",
+            "Check original wording or omit unsupported values for " + ", ".join(unsupported_sources))
     risk_candidates = data.get("risk_candidates", [])
     if not isinstance(risk_candidates, list):
         raise ValueError("risk_candidates must be a list")
@@ -829,27 +846,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
         if not isinstance(raw.get("claim_zh"), str) or not raw["claim_zh"].strip():
             raise ValueError("every risk candidate requires claim_zh")
         claim = copy.deepcopy(raw)
-        matches_raw = claim.pop("listing_matches", claim.get("location_matches", {}))
-        matches = normalize_location_match_map(
-            matches_raw,
-            "risk_candidate.listing_matches",
-            active_fields,
-            required=False,
-        )
-        translation_matches_raw = claim.pop(
-            "translation_matches",
-            claim.get("translation_location_matches", {}),
-        )
-        translation_matches = normalize_location_match_map(
-            translation_matches_raw,
-            "risk_candidate.translation_matches",
-            active_fields,
-            required=bool(matches),
-        )
-        if set(translation_matches) != set(matches):
-            raise ValueError(
-                "risk_candidate.translation_matches must cover exactly the listing_matches locations"
-            )
+        matches, translation_matches = bilingual_matches(claim, "risk_candidate", active_fields, optional=True)
         fallback = str(claim.get("use_text", claim.get("claim", ""))).strip()
         claim["use_text"] = first_listing_match(matches, fallback)
         claim["match_text"] = str(claim.get("match_text", "")).strip() or claim["use_text"]
@@ -934,11 +931,14 @@ def compact_parts(data: dict[str, object]) -> tuple[
                 alias = component.get(key)
                 if isinstance(alias, str) and alias.strip():
                     component[key] = [alias]
+            if traced:
+                problem = evidence_review.link_count(component, fact_by_field, marketplace)
+                if problem:
+                    raise StructuredPipelineFailure("PACKAGE_SOURCE", problem)
     final["marketplace"] = marketplace
     final["scope"] = scope
-    competitor_bullets = [records[i] for i in eligible]
+    competitor_bullets = [records[i] for i in eligible] if scope == "full_listing" else []
     final.pop("competitor_bullets", None)
-    final["competitors"] = [kwfreq.flatten_competitor(value) for value in competitor_bullets]
     raw_brands = final.get("competitor_brands", [])
     if not isinstance(raw_brands, list):
         raise ValueError("draft.competitor_brands must be a list")
@@ -964,10 +964,6 @@ def compact_parts(data: dict[str, object]) -> tuple[
         "priority_keywords",
     )
     if scope == "title_highlights":
-        if competitor_bullets:
-            raise ValueError(
-                "title_highlights must omit competitor_bullets; do not benchmark legacy or competitor Bullets in this scope"
-            )
         if keyword_candidates:
             raise ValueError(
                 "title_highlights must omit keyword_candidates; prefilter and use priority_keywords"
@@ -1349,15 +1345,22 @@ def run(data: dict[str, object]) -> dict[str, object]:
             item = keyword_by_key[key]
             merge_keyword_constraints(item, spec)
             item["reported_used"] = keyword_count(bullet_text, item)
-    if competitor_bullets:
+    if compact or competitor_bullets:
         final["competitors"] = [kwfreq.flatten_competitor(value) for value in competitor_bullets]
     elif isinstance(final.get("competitors"), list):
         final["competitors"] = [kwfreq.flatten_competitor(value) for value in final["competitors"]]
 
-    results = validate_final.validate(final)
+    copy_sources = None
+    if compact and data.get("competitor_profiles"):
+        # Check all supplied copy, including adjacent products, without inflating Bullet counts.
+        profiles = data["competitor_profiles"]
+        originals = data.get("competitor_bullets") or [[] for _ in profiles]
+        copy_sources = [[p.get("title", ""), p.get("highlights", ""), *b]
+                        for p, b in zip(profiles, originals)]
+    results = validate_final.validate(final, copy_sources=copy_sources)
     result_dicts = [result.__dict__ for result in results]
     discovery = []
-    if compact and data.get("competitor_profiles"):
+    if compact and scope == "full_listing" and data.get("competitor_profiles"):
         specs = normalize_keyword_specs(keyword_specs + priority_specs, "discovery")
         discovery = kwfreq.discover(data["competitor_profiles"], data.get("competitor_bullets", []),
                                     specs, limit=0)

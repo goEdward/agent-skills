@@ -230,12 +230,18 @@ def eligible_profiles(profiles, bullets):
     if not isinstance(profiles, list) or len(profiles) != len(bullets):
         raise ValueError("competitor_profiles must align with competitor_bullets")
     indexes = []
+    seen = {}
     for index, profile in enumerate(profiles):
         if not isinstance(profile, dict) or profile.get("tier") not in ("A", "B", "C"):
             raise ValueError("each competitor profile requires tier A, B or C")
         if not all(isinstance(profile.get(key, ""), str) for key in ("title", "highlights")):
             raise ValueError("competitor title and highlights must be strings")
         if profile["tier"] != "C":
+            signature = tuple(tokens(" ".join([profile.get("title", ""), profile.get("highlights", ""),
+                                                flatten_competitor(bullets[index])])))
+            if signature and signature in seen:
+                raise ValueError(f"duplicate competitor records {seen[signature]} and {index + 1}; deduplicate and realign slots")
+            seen[signature] = index + 1
             indexes.append(index)
     return indexes
 
@@ -246,6 +252,8 @@ def discover(profiles, bullets, specs, limit=50):
     fields = ("title", "highlights", "bullets")
     records = [(p.get("title", ""), p.get("highlights", ""), flatten_competitor(b))
                for p, b in zip(profiles, bullets)]
+    available = {key: sum(bool(records[i][pos].strip()) for i in eligible)
+                 for pos, key in enumerate(fields)}
     phrases = {}
     for i in eligible if limit else []:
         for field in records[i]:
@@ -269,7 +277,7 @@ def discover(profiles, bullets, specs, limit=50):
                 for pos, key in enumerate(fields)}
         matched = set().union(*hits.values())
         rows.append({"keyword": phrase, "coverage": len(matched.intersection(eligible)),
-                     "eligible": len(eligible),
+                     "eligible": len(eligible), "available_by_field": available,
                      "by_tier": {tier: sum(profiles[i]["tier"] == tier for i in matched)
                                  for tier in "ABC"},
                      "by_field": {k: len(v.intersection(eligible)) for k, v in hits.items()}})

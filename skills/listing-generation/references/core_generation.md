@@ -33,24 +33,12 @@ ordinary candidates. Distinguish task requirements (for example, a
 user-required keyword location) from product evidence and competitor wording;
 requirements constrain placement but never create facts.
 
-Before drafting, keep a model-side decision record for every supplied keyword or
-candidate, including terms that are discarded. Keep it separate from the
-pipeline payload; do not add a schema field for it. Record the original term,
-source and evidence level, planned field and exact position, whether the exact
-form must be preserved, whether a natural inflection is allowed, any grammar
-or repetition conflict, and the adopted or rejected decision. Distinguish user
-requirements, validated terms, competitor candidates, optional traffic terms,
-and terms excluded by existing evidence/compliance rules. After drafting,
-replace the plan with the exact field and visible span. Record the pipeline
-count with its counting scope (Bullets or Title/Highlights); do not describe it
-as an all-field total. For a rejected term, state one
-concrete reason: unsupported product meaning or scope; no truthful natural
-placement; an alias stack or duplicate search concept; malformed or unclear
-wording; repetition would displace a stronger fact; or its safe form was
-recorded as a variant of the adopted term rather than added separately. Do not
-silently drop an explicit user-required term or claim its placement passed;
-report any unresolved conflict under the existing validation and clarification
-rules. This record does not create another clarification trigger.
+For each keyword, track its source, evidence, priority, exactness or allowed
+variants, field, position and grammar constraints outside the payload. After
+drafting, verify the visible span and report counts by their actual scope.
+Explain omissions specifically (unsupported, duplicate, ambiguous, unnatural
+or displaced by stronger information). Report unresolved user requirements
+without introducing new clarification triggers.
 
 Apply the marketplace and Target/Competitor Mode Routing rules from `SKILL.md` before normalizing facts; never silently fall back from explicit `target_anchored` to `consensus_only`, and clarify when marketplace language or an explicit target binding remains unresolved.
 
@@ -87,14 +75,13 @@ material, size, appearance, and explanatory benefits are optional unless they
 change purchase choice, prevent misunderstanding, affect installation/display,
 or provide a clear product advantage.
 
-Separate package-component presence from exact quantity. A supported component
-may use a count-neutral singular rendering. Do not use an article, number, or
-source-language plural when quantity is unknown. Always supply top-level
-`package_components`; use `[]` only when no package component appears. Every
-component in final copy needs exact `listing_matches` and
-`translation_matches` for all fields where it appears; keep presence separate
-from exact count.
-Use arrays even for one alias, e.g. `"source_singular":["desk organizer"], "source_plural":["desk organizers"], "translation_terms":["桌面收纳盒"]`. A nonblank scalar string is treated as one literal alias, never split. Map Title and each repeated mention by field, including Description. Copy phrases from the finished fields, not the input evidence. Encode line breaks once in JSON. For DE full listings include a standalone `Hinweise` line before the localized notes.
+For each package component, give `component`, `present`, alias arrays
+(`source_singular`, `source_plural`, `translation_terms`) and both exact maps
+for every mention. If a SKU quantity is known, prefer one `min_count` target
+fact naming the component in its mapped span. Reference its field via
+`count_field` instead of repeating `count`. Explicit counts remain supported.
+For unknown counts use null and count-neutral wording without articles or
+plurals. Use `package_components: []` only when none appear.
 For a supported absence, use `present: false`, `count: null`, and map the
 complete direct `not included` (US), `nicht enthalten` (DE), and `不含`/`不包含`
 Chinese clauses, rather than the component name alone.
@@ -162,7 +149,11 @@ fact a `basis` and record the normalized input separately from final prose:
   explicit empty set for a known absence under set_intersection. Do not
   shorten this array to supporting sources. In full scope use aligned
   `competitor_profiles` and `competitor_bullets` per full_listing_rules.md.
-  In migration preserve the same slots without importing Bullets or profiles.
+  Keep each common value short and directly locatable within a title,
+  highlight or individual Bullet of every supporting listing. Split combined
+  claims and verify context, negation and variants against the original.
+  In title-only migration, use legacy target facts. For separate competitor
+  evidence include original Title/Highlights profiles only, never Bullets.
 - `calculation`: supported for an estimated centered end drop only. Use
   `"length_field":"size"` pointing to an explicit target fact with one length
   labeled long or lang. Set `target` to the formula name "centered end drop".
@@ -179,9 +170,19 @@ units in each field. For separate measurements use separate mappings.
 New attributes in source or translation require new evidence. The scanner
 checks selected common claims and units only. Review all clauses manually.
 
-Supply only used final facts, valuable Group B `risk_candidates` (held items omit location maps), concise Chinese `claim_zh`, up to three ordinary `pending_facts` (`claim`, `claim_zh`, `confirmation_needed`, `blocked_renderings`), lightweight `exclusions` (`display`, `term`, `variants`, `reason`, `kind`), structured `package_components` (`component`, `source_singular`, `source_plural`, `translation_terms`, `present`, `count`, `listing_matches`, `translation_matches`; `[]` if none), original `competitor_bullets` verbatim once, and validated keyword lists (`keyword_candidates`, `priority_keywords`). Keyword objects may declare optional `variants` (accepted alternative forms), `eligible_locations` (allowed fields), and `required_locations` (fields where the phrase or a declared variant must visibly appear under punctuation-aware matching).
+Include used facts, valuable `risk_candidates` (held items omit maps),
+`pending_facts` (`claim`, `claim_zh`, `confirmation_needed`, `blocked_renderings`)
+and `exclusions` (`display`, `term`, `variants`, `reason`, `kind`). For all facts
+use exact spans including negatives and components. When `claim` and
+`claim_zh` occur verbatim in the same fields, use `"verbatim_locations":["Title"]`
+or a list of the applicable fields instead of both maps. Otherwise align both
+maps by field. Keep explicit evidence independent of generated wording.
 
-For target-anchored ordinary facts, keep the explicit basis and target, but omit other defaults (`claim_type="attribute"`, `strategy="exact"`, `competitors=[]`, `high_risk=false`, `seller_confirmed=false`, `core_identity=false`, `target_conflict=false`); add `target`, `competitors`, `strategy`, `value_renderings`, or boolean flags only when non-default. `listing_matches` and `translation_matches` must cover the same selected fields. Strategy types are strict: `exact` scalar, `hierarchy` specific-to-general list, `set_intersection` compatibility/component list, and `min_count` finite non-negative integer. Boolean flags must be JSON booleans; security-sensitive collections must be lists.
+Omit defaults. Use JSON booleans, arrays for collections, scalar `exact`,
+specific-to-general `hierarchy`, lists for `set_intersection`, nonnegative
+integers for `min_count`. Keywords may specify `variants`, `eligible_locations`
+and `required_locations` (a phrase or declared variant must visibly occur there).
+Encode real Description newlines in JSON and use a standalone DE `Hinweise` heading.
 
 Use `highlights` inside `draft` and `draft.translations` (`product_highlights` is accepted as a legacy alias) and `Item Highlights` in location maps (`Product Highlights` is accepted for compatibility).
 
@@ -290,33 +291,14 @@ For `title_highlights`, apply this gate only to Title and Item Highlights.
 
 ## Validation And Output
 
-Run one complete production pipeline per validation attempt after source copy,
-translations, and mappings are ready. The default `listing-markdown` output
-returns repair issues on failure; on success it returns the deterministic
-conclusion, confirmation block, compact audit, selected fields, and translations.
-Use audit-only markdown for the full audit and JSON only for script diagnosis.
-
-Return only after all hard checks pass; review warnings without adding filler. If
-backup options are requested or a material tradeoff remains, validate each
-paired Title/Item Highlights option separately and return no more than one
-recommended option plus two backups. Do not create options that differ only by
-cosmetic word order.
-Address all reported issues together before rerunning the complete pipeline.
-Repair each affected field as one unit: source text, Chinese translation, every
-fact's source/translation match for that field, and package-component matches.
-Remove stale matches or update them to the reviewed wording; never invent a
-match or widen a fact merely to pass. If the source changes, reapply the
-native-copy gate to the whole field and verify the translation, length, and
-planned keyword placement before rerunning. If a fact, keyword location,
-package count, compatibility target, or target identity changes, review every
-field using that dependency. A generation attempt permits at most two repair
-reruns after the initial pipeline run, for three complete runs total. Each
-rerun requires a material repair and the same payload must not be run again
-unchanged. If a `FAIL` or blocking clarification remains after the second
-repair rerun, stop and report the unresolved blockers; do not continue the
-same attempt. Warnings require judgment and do not trigger a rerun by
-themselves; after all gates pass, reopen copy only for a substantive issue, not
-cosmetic variation. A new seller-confirmed answer or materially changed
+Follow the validation budget and delivery rules in SKILL.md. Use
+`listing-markdown` for delivery, audit markdown for a full audit and JSON
+for diagnostics. Repair all failures together. Update affected fields,
+translations, fact and component maps together and recheck dependent fields.
+Reapply native review, length and keyword placement checks after rewriting.
+Never widen a fact to pass. Warnings require judgment, not automatic reruns.
+Allow two repair reruns, each after a material repair, then stop and report
+the unresolved blockers. A new seller-confirmed answer or materially changed
 product input starts a new attempt.
 
 For seller follow-ups, carry the prior `claim_review.id_history` object into

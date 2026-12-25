@@ -35,7 +35,8 @@ a sentence with a verified claim.
    Group B for evidence-dependent claims. Seller confirmation never overrides
    prohibited wording.
 
-Competitor consensus stays provisional. Apply the core eligibility and risk
+Competitor consensus stays provisional. For a known SKU, verify material,
+size, counts, manufacture, care and performance from that SKU before use. Apply the core eligibility and risk
 rules before using it. Never promote a common term, user keyword, image prop,
 model inference or competitor statement to direct evidence. Prefer shorter copy
 to a fabricated distinction, target frequency or unsupported benefit.

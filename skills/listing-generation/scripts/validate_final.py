@@ -489,7 +489,14 @@ def strict_phrase_found(text: str, phrase: str) -> bool:
         prefix += r"(?<!\d[.,])"
     if parts[-1][-1].isdigit():
         suffix += r"(?![.,]\d)"
-    pattern = prefix + r"[\s-]+".join(re.escape(part) for part in parts) + suffix
+    # Preserve internal apostrophes without letting a phrase cross clause boundaries.
+    spelling = JOINED_UNIT_RE.sub(" ", phrase)
+    spans = list(TOKEN_RE.finditer(spelling))
+    pattern = prefix + re.escape(parts[0])
+    for left, right in zip(spans, spans[1:]):
+        gap = spelling[left.end():right.start()]
+        pattern += (r"['’]" if gap in ("'", "’") else r"[\s-]+") + re.escape(right[0])
+    pattern += suffix
     return bool(re.search(pattern, normalized_text, re.IGNORECASE))
 
 def string_list(value: object) -> list[str] | None:
@@ -1169,6 +1176,7 @@ def expand_dimensions(text: str, marketplace: str = "US") -> str:
         if _non_measurement(text, match, 1, 2, marketplace):
             return " × ".join(values) + " " + match[2]
         return " × ".join(f"{value} {match[2]}" for value in values)
+    text = re.sub(r"(?<=\d)(\s*[xX×*]\s*)[长宽高深]\s*(?=\d)", r"\1", text)
     return PACK_MULTIPLIER_RE.sub(r"\1 × ", DIMENSIONS_RE.sub(expand, text))
 
 
@@ -1230,6 +1238,14 @@ def translation_consistency(
             f"{label} translation does not preserve number-unit pairs",
             location=field,
         )
+    elif source_pairs != translated_pairs and (
+            DIMENSIONS_RE.search(raw_source) or DIMENSIONS_RE.search(raw_translation)):
+        # Unit systems may be reordered, dimensions within one system may not.
+        for unit in {u for _, u in source_pairs}:
+            if [n for n, u in source_pairs if u == unit] != [n for n, u in translated_pairs if u == unit]:
+                add(results, "FAIL", "TRANSLATION_DIMENSIONS",
+                    f"{label} translation changes dimension order", location=field)
+                break
     source, translated = raw_source, raw_translation
     source_counts = set(source_numbers)
     source_counts.update(str(COUNT_WORDS[token]) for token in tokens(source) if token in COUNT_WORDS)
@@ -1352,7 +1368,7 @@ def validated_text(
     return value.strip()
 
 
-def validate(data: dict[str, object]) -> list[Result]:
+def validate(data: dict[str, object], *, copy_sources=None) -> list[Result]:
     results: list[Result] = []
     marketplace = str(data.get("marketplace", "")).upper().strip()
     scope = str(data.get("scope", "full_listing")).lower().strip() or "full_listing"
@@ -1720,7 +1736,6 @@ def validate(data: dict[str, object]) -> list[Result]:
                                 location=location,
                             )
             if source == "user_priority":
-                highlight_used = keyword_count(highlights, item)
                 if not full_listing:
                     if not eligible:
                         add(
@@ -1743,19 +1758,12 @@ def validate(data: dict[str, object]) -> list[Result]:
                             f"{phrase!r}: locked keyword has a valid Title/Item Highlights placement",
                         )
                 else:
-                    title_allowed = (
-                        "Title" in eligible
-                        and keyword_count(title, item) > 0
-                    )
-                    highlight_allowed = (
-                        "Product Highlights" in eligible
-                        and highlight_used > 0
-                    )
-                    if actual < 1 and not highlight_allowed and not title_allowed:
+                    front_only = eligible and eligible <= {"Title", "Product Highlights"}
+                    if actual < 1 and not (front_only and any(keyword_count(fields[k], item) for k in eligible)):
                         add(
                             results, "FAIL", "KEYWORD_PRIORITY",
                             f"{phrase!r}: user priority keyword must appear in a Bullet; "
-                            "a Title-only or Item-Highlights-only placement requires an explicit relevant location",
+                            "to omit Bullets, restrict eligible_locations to Title and/or Item Highlights",
                         )
                     else:
                         add(
@@ -2332,9 +2340,13 @@ def validate(data: dict[str, object]) -> list[Result]:
 
     raw_exemptions = data.get("copy_exemptions", [])
     exemptions = [str(value) for value in raw_exemptions] if isinstance(raw_exemptions, list) else []
-    for competitor_index, competitor in enumerate(competitors, start=1):
+    if copy_sources is None:
+        copy_sources = [c.splitlines() for c in competitors]
+    for competitor_index, parts in enumerate(copy_sources, start=1):
+        candidates = [part for part in parts if len(tokens(part)) >= 8]
         for field_name, field in fields.items():
-            length, sequence = longest_common_run(field, competitor, exemptions)
+            length, sequence = max((longest_common_run(field, part, exemptions)
+                                    for part in candidates), default=(0, ""))
             if length >= 8:
                 add(
                     results,
@@ -2345,7 +2357,7 @@ def validate(data: dict[str, object]) -> list[Result]:
                 )
 
     if not any(result.level == "FAIL" for result in results):
-        add(results, "PASS", "FINAL", "all hard validation checks passed")
+        add(results, "PASS", "FINAL", "automated checks passed. Verify source meaning, component scope and translations before publishing.")
     return results
 
 

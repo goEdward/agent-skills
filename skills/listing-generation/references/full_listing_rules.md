@@ -87,8 +87,8 @@ final pipeline uses the same counting functions and recomputes the benchmark.
 Skip this calculation when there is no eligible comparison data, and for
 `title_highlights`; it is not an extra generation mode.
 
-Inspect the discovery table by tier and field. Coverage is per distinct A/B
-listing, never a sum of fields. Common phrases are review suggestions. Reject
+Inspect discovery by tier and field. Use `available_by_field` as the denominator
+for each field. Count distinct A/B listings, never a sum of fields. Common phrases are review suggestions. Reject
 unsupported or redundant terms and record why. Never promote a discovery-only
 hit to a required placement. Use explicit variants in both passes. Preserve
 the declared forms of retained candidates. Count Title and Highlights separately
@@ -122,8 +122,7 @@ draft. User-required words and locations remain mandatory.
 
 Treat user priority keywords separately. Require at least one use across the
 five Bullets unless `eligible_locations` explicitly restricts the term to
-`Title` or `Item Highlights` (under the room and relevance rule in the core
-reference). After the first valid placement, use the term as many additional
+`Title` and/or `Item Highlights` only. Mixed plans still require a Bullet. After the first valid placement, use the term as many additional
 times as distinct buyer questions naturally support; absence of another natural
 placement is not a failure. Unplanned Title-only or Description-only placement
 does not satisfy the requirement. Preserve the exact phrase when grammar

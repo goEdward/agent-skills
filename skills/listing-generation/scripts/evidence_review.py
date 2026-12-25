@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, ROUND_HALF_UP
 
+import kwfreq
 import validate_final as vf
 
 # Lengths only. Never silently convert mass to volume, ratings, or model numbers.
@@ -109,6 +110,121 @@ CLAIMS = [
 PATTERNS = [re.compile(p, re.I) for p in CLAIMS]
 
 
+POLAR_FEATURES = PATTERNS + [re.compile(r"\b(?:adjustable|verstellbar\w*)\b|可?调节", re.I)]
+
+
+def _anchors(text):
+    """Normalize ordinary inflections without deriving support from unrelated fields."""
+    words = kwfreq.tokens(re.sub(r"['’]s\b", "s", str(text), flags=re.I))
+    for word in words:
+        if word != "not" and word in kwfreq.STOP:
+            continue
+        if word in vf.COUNT_WORDS:
+            yield str(vf.COUNT_WORDS[word])
+        elif word in ("decorations", "decoration"):
+            yield "decor"
+        elif word.endswith("ies") and len(word) > 4:
+            yield word[:-3] + "y"
+        elif len(word) > 4 and word.endswith("s") and not word.endswith(("ss", "us")) and word.isalpha():
+            yield word[:-1]
+        else:
+            yield word
+
+
+def supported_by(value, profile, bullets, market="US"):
+    """Check a common value against each original listing, not its generated summary."""
+    sources = [profile.get("title", ""), profile.get("highlights", ""), *bullets]
+    if type(value) is int:
+        sources = [vf._strip_latin_non_count_specs(line, market) for line in sources]
+    for part in value if isinstance(value, list) else [value]:
+        required = set(_anchors(part))
+        if not required or not any(required <= set(_anchors(line)) and
+                                   not contradicts(str(part), line, compare_counts=False)
+                                   for line in sources):
+            return False
+    return True
+
+
+def _key(text):
+    return " ".join(str(text).casefold().split()).rstrip(".。")
+
+
+def confirmed_scope(claim):
+    """Only the approved bilingual excerpts may authorize regulated wording."""
+    original = _key(claim["claim"])
+    chinese = _key(claim["claim_zh"])
+    return (_key(claim.get("evidence_text", claim["claim"])) == original
+            and all(_key(v) == original for v in claim["location_matches"].values())
+            and all(_key(v) == chinese for v in claim["translation_location_matches"].values()))
+
+
+COLORS = [re.compile(r"\b(?:" + en + "|(?:" + de + r")(?:e[nrms]?)?)\b|" + zh, re.I)
+          for en, de, zh in (
+              ("black", "schwarz", "黑"), ("white", "weiß|weiss", "白"),
+              ("red", "rot", "(?<!粉)红"), ("pink", "rosa|pink", "粉色|粉红"),
+              ("blue", "blau", "蓝"), ("green", "grün", "绿"),
+              ("yellow", "gelb", "黄"), ("gr[ae]y", "grau", "灰"),
+              ("brown", "braun", "棕|褐"), ("purple", "lila|violett", "紫"))]
+NEGATED = re.compile(r"(?:\b(?:no|not|non|never|without|nicht|kein\w*|ohne)[\s-]+(?:for\s+)?|"
+                     r"(?:不|无|非|禁止|不可|不支持|不能|请勿|勿)\s*)$", re.I)
+
+
+def _polarities(pattern, text):
+    return {bool(NEGATED.search(text[:m.start()])) for m in pattern.finditer(text)}
+
+
+def count_value(text, market):
+    """Read a single explicit count, never a dimension, capacity or model suffix."""
+    text = vf._strip_translated_measurements(vf.expand_dimensions(text, market), market)
+    text = vf._strip_latin_non_count_specs(text, market).strip()
+    match = re.match(r"^(?:pack of |set of |每包\s*)?(\d+|[一二两三四五六七八九十]|[a-zäöüß]+)(?!\d|[.,]\d)", text, re.I)
+    if not match:
+        return None
+    word = match[1].casefold()
+    if word.isdigit():
+        return int(word) if not re.match(r"[a-z]", text[match.end():], re.I) else None
+    if word not in vf.INDEFINITE_ARTICLE_WORDS:
+        return vf.COUNT_WORDS.get(word, vf.ZH_COUNT_WORDS.get(word))
+    return None
+
+
+def link_count(component, facts, market):
+    """Derive linked counts from the SKU. Cross-check older named quantities too."""
+    aliases = [term for k in ("source_singular", "source_plural")
+               for term in (vf.string_list(component.get(k, [])) or [])]
+    if "count_field" in component:
+        key = component["count_field"]
+        fact = facts.get(key) if isinstance(key, str) else None
+        if (not fact or fact["basis"] != "target" or fact.get("strategy") != "min_count"
+                or not any(vf.phrase_found(span, alias, "phrase")
+                           for span in fact["listing_matches"].values() for alias in aliases)):
+            return "count_field requires a target count mapped to this component"
+        if component.setdefault("count", fact["target"]) != fact["target"]:
+            return f"{key}: count disagrees with target"
+    for key, fact in facts.items():
+        if fact["basis"] == "target" and isinstance(fact["target"], str):
+            counts = vf.latin_counts_near_terms(fact["target"], aliases, include_articles=False, marketplace=market)
+            if any(n != component.get("count") for n in counts):
+                return f"{key}: component quantity disagrees with target"
+    return None
+
+
+def contradicts(source, rendering, market="US", *, compare_counts=True):
+    first = {p for p in COLORS if p.search(source)}
+    second = {p for p in COLORS if p.search(rendering)}
+    if first and second and first.isdisjoint(second):
+        return True
+    if compare_counts:
+        count = count_value(source, market)
+        if count is not None and count_value(rendering, market) not in (None, count):
+            return True
+    for pattern in POLAR_FEATURES:
+        known = _polarities(pattern, source)
+        if known and _polarities(pattern, rendering) - known:
+            return True
+    return False
+
+
 def review_fields(final, claims):
     market = final["marketplace"]
     full = final["scope"] == "full_listing"
@@ -116,8 +232,20 @@ def review_fields(final, claims):
     zh = vf.translated_field_values(final["translations"], full)
     active = [item for group in ("a_claims", "b_claims") for item in claims[group]
               if item["status"] in {"temporary_use", "confirmed_use", "adjusted_use"}]
+    for item in active:
+        if item.get("group") == "B" and not confirmed_scope(item):
+            yield next(iter(item["location_matches"]), ""), f"{item['id']}: use only the confirmed bilingual scope"
     for field, text in source.items():
         mapped = [c for c in active if field in c["location_matches"]]
+        for c in mapped:
+            if not c.get("basis") or c["basis"] == "calculation":
+                continue
+            original = c["evidence_text"]
+            span = c["location_matches"][field]
+            translated = c["translation_location_matches"].get(field, "")
+            if (contradicts(original, span, market) or contradicts(span, translated, market)
+                    or contradicts(original, translated, market)):
+                yield field, f"{c['id']}: check color, quantity and polarity against the source"
         # An isolated inch suffix must not become the preposition in "in blue"
         # when another claim (e.g. color) follows the dimensions in the audit.
         supported = [q for c in mapped for q in quantities(c["location_matches"][field], market)]
@@ -127,8 +255,9 @@ def review_fields(final, claims):
         for pattern in PATTERNS:
             for content, key in ((text, "location_matches"), (zh.get(field, ""), "translation_location_matches")):
                 for hit in pattern.finditer(content):
-                    if not any(pattern.search(c.get(key, {}).get(field, ""))
-                               and pattern.search(c.get("evidence_text", c["claim"]))
+                    polarity = bool(NEGATED.search(content[:hit.start()]))
+                    if not any(polarity in _polarities(pattern, c.get(key, {}).get(field, ""))
+                               and polarity in _polarities(pattern, c.get("evidence_text", c["claim"]))
                                and c.get("basis") not in ("image", "consensus", "calculation") for c in mapped):
                         yield field, f"verify or remove unsupported wording {hit[0]!r}"
                         break

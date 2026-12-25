@@ -14,6 +14,12 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.2.0 变更
+
+- 竞品共识逐条核对原文，拦截重复样本。标题、亮点与各条五点分别检查连续照搬。
+- 已确认的高风险声明按双语原文限定范围。新增常见颜色、否定词、数量与尺寸顺序检查，仍需复核语义与部件归属。
+- 双语原样引用可用 `verbatim_locations`，包装数量可用 `count_field` 关联目标事实。优先词只在标题或亮点使用时，应明确限定位置。
+
 ## 1.1.0 变更
 
 - 新稿按商品购买动机安排标题、亮点与前两点。竞品按相关性分级，跨字段发现候选词，原始五点单独计频。

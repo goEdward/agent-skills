@@ -27,7 +27,9 @@ When a phrase contains both, create separate facts:
 - ordinary target-supported/Group A fact: generic `Edelstahl`, `Filter-Set`, `Ersatzfilter`, or another concrete product fact
 - Group B candidate: `304-Edelstahl`, `316 stainless steel`, `lebensmittelechter Edelstahl`, `HEPA`, `H13`, efficiency percentage, or allergy suitability
 
-Do not let confirmation of one risky claim enable another.
+Map only the verified bilingual claim itself, including component, grade and
+limits. Prefer `verbatim_locations`. Hold paraphrases that change scope for
+separate confirmation. Never extend one approval to another claim.
 
 For filtration, keep independent B candidates for:
 
