@@ -21,15 +21,11 @@ pipeline fields.
 
 ## Optional keyword-performance reports
 
-When search-term performance or keyword aliases are supplied, read
-`traffic_keyword_selection.md` completely. In this scope, lock at most two
-selected phrases (`<= 2` hard cap enforced by the pipeline and validator) and
-pass them as `priority_keywords` with explicit `eligible_locations` limited to
-`Title` and/or `Item Highlights`. Optionally add `required_locations` (also
-limited to `Title` and/or `Item Highlights`) when a user explicitly mandates
-visible placement of the phrase or a declared variant in a specific field. Omit
-`keyword_candidates`. Never pass the full report or discarded aliases to the
-Listing pipeline.
+For supplied terms, performance or aliases follow `traffic_keyword_selection.md`.
+Omit `keyword_candidates`. Keep optional choices in `keyword_review`. Use
+`priority_keywords` only for explicit mandates (at most two). Set eligible
+and required locations within Title and Item Highlights. If more than two
+are mandatory, surface the conflict instead of discarding requirements.
 
 ## Draft and validation payload
 

@@ -14,6 +14,12 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.3.0 关键词选取
+
+- 直接贴词或附一份、多份卖家精灵反查表即可。手选词优先评估，大批未标注词先筛选。可混合输入，无需自行合表或分级。
+- “重点考虑”允许自然取舍。“必须完整埋入”或“必须放在标题”才强制校验。只生成标题和亮点时最多指定两个必用词。
+- 结合商品匹配度、购买意图和可用的成交数据，保留低覆盖高转化词的机会。报告区分完整、变体、拆分和未覆盖。市场购买率不代表本品转化率。
+
 ## 1.2.1 变更
 
 逐条复核竞品品牌和疑似专名，再选关键词。按完整名称排除常见拼写变体，保留组合词中可独立使用的普通词。罕见词需结合商品语义判断，筛查结果不能证明商标注册状态。
@@ -37,7 +43,7 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 
 ## 依赖与校验
 
-- 全部内置脚本（`scripts/*.py`）仅依赖 Python 3 标准库（零第三方包），支持 macOS/Linux（`python3`）和 Windows（`py -3 -X utf8`）。
+- 常规生成、校验及 CSV 处理仅依赖 Python 3 标准库。直接读取 XLSX 可选用 `openpyxl` 或用表格工具转换为 CSV，支持 macOS/Linux（`python3`）和 Windows（`py -3 -X utf8`）。
 - 隐私状态：**无本地私有配置或业务数据依赖**。
 - Windows PowerShell 自检：`py -3 -B -X utf8 "<SKILL_DIR>\scripts\selftest.py"`。启动器缺失时按 [运行时说明](references/script_runtime.md) 探测。将占位符替换为实际挂载目录的绝对路径。
 - macOS/Linux 自检：

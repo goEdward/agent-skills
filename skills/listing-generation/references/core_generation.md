@@ -28,10 +28,10 @@ or competitor. A block may contain only a title, highlights, and numbered
 Bullets; an ASIN is not required. A target marker may be separated from its
 block by line breaks or a later message and binds to the next complete block.
 Within a block, its Title and Bullet labels belong to that block. Preserve user
-keyword order. A short explicit keyword list is a set of priority keywords, not
-ordinary candidates. Distinguish task requirements (for example, a
-user-required keyword location) from product evidence and competitor wording;
-requirements constrain placement but never create facts.
+keyword order as a tie-breaker. Separate mandates from preferences and bulk
+pools per traffic_keyword_selection.md. Only explicit mandates use
+`priority_keywords`. Shortlist advisory terms in `keyword_review` without
+mandatory Bullet counts. No keyword creates product evidence.
 
 Before splitting or ranking terms, check every competitor (including C) for
 Brand/Marke and storefront labels, title openings and names repeated in other
@@ -45,7 +45,7 @@ Exclude whole names from keywords, variants, copy and translations. Preserve
 independent ordinary uses of their parts. Add other spellings as
 `competitor_brand` exclusions. Separate own-brand and verified OEM references.
 
-For each keyword, track its source, evidence, priority, exactness or allowed
+For each shortlisted keyword, track its source, evidence, priority, exactness or allowed
 variants, field, position and grammar constraints outside the payload. After
 drafting, verify the visible span and report counts by their actual scope.
 Explain omissions specifically (unsupported, duplicate, ambiguous, unnatural
@@ -198,8 +198,8 @@ Encode real Description newlines in JSON and use a standalone DE `Hinweise` head
 
 Use `highlights` inside `draft` and `draft.translations` (`product_highlights` is accepted as a legacy alias) and `Item Highlights` in location maps (`Product Highlights` is accepted for compatibility).
 
-The pre-draft `kwfreq.py` benchmark documented in `full_listing_rules.md` is
-the only separate component call during generation. The combined pipeline
+Use `kwfreq.py` for optional pool preparation and the full-listing
+competitor benchmark. The combined pipeline
 still runs consensus, A/B review, exclusions, keyword checks, measurements,
 field-aligned mapping, prohibited/high-risk scans, blocked-term checks,
 package-count validation, rendering, and scope-aware final validation once.
@@ -242,9 +242,9 @@ equivalents to Arabic digits.
 
 ## Title
 
-Rank eligible phrases by reliable SKU orders and conversion evidence when
-available, then user priorities, then exact product fit and coverage among
-comparable listings. Competitor frequency cannot establish search weight.
+Rank eligible phrases by reliable SKU orders and conversion, user preferences,
+purchase intent and incremental demand. Check high-converting low-coverage
+terms before using competitor frequency as supporting evidence.
 
 Judge Title fit separately. Lead with the seller's own brand if supplied and
 the strongest intact product phrase. Protect critical fit and variant details.

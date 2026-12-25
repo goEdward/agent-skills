@@ -3,6 +3,10 @@
 
 Modes
 -----
+pool:
+    Group pasted terms and read-only CSV/XLSX exports before semantic selection.
+    See references/traffic_keyword_selection.md for the JSON source format.
+
 coverage:
     Discover unigram/bigram surface phrases across product blocks. This is an
     objective signal for title-differentiator analysis, not a semantic judge.
@@ -246,6 +250,83 @@ def eligible_profiles(profiles, bullets):
     return indexes
 
 
+def export_rows(source):
+    """Read one table. The caller identifies the report, period and listing."""
+    if "terms" in source:
+        terms = source["terms"]
+        if not isinstance(terms, list) or not all(isinstance(t, str) for t in terms):
+            raise ValueError("terms must be a list of phrases")
+        yield from ((term, {}) for term in terms)
+        return
+    path = Path(source["path"])
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        import csv
+        table = path.open(encoding=source.get("encoding", "utf-8-sig"), newline="")
+    elif suffix == ".xlsx":
+        from openpyxl import load_workbook
+        table = load_workbook(path, read_only=True, data_only=True, keep_links=False)
+    else:
+        raise ValueError("use CSV or XLSX")
+    try:
+        if suffix == ".csv":
+            rows = csv.reader(table, delimiter=source.get("delimiter", ","))
+        else:
+            if "sheet" not in source and len(table.sheetnames) != 1:
+                raise ValueError("select the keyword sheet explicitly")
+            rows = table[source.get("sheet", table.sheetnames[0])].values
+        headers = {source["column"]} if "column" in source else {
+            "关键词", "搜索词", "买家搜索词", "keyword", "keywords", "search term", "suchbegriff"}
+        for row in rows:
+            labels = [str(cell or "").strip() for cell in row]
+            hits = [i for i, label in enumerate(labels)
+                    if (label if "column" in source else label.casefold()) in headers]
+            if hits:
+                break
+        else:
+            raise ValueError("no keyword header found, inspect table and specify column")
+        if len(hits) != 1 or len(set(filter(None, labels))) != sum(map(bool, labels)):
+            raise ValueError("ambiguous headers, normalize the source columns first")
+        index = hits[0]
+        for row in rows:
+            if index < len(row) and row[index] not in (None, "", labels[index]):
+                yield str(row[index]), {k: v for k, v in zip(labels, row)
+                                        if k and k != labels[index] and v not in (None, "")}
+    finally:
+        table.close()
+
+
+def keyword_pool(sources):
+    """Merge exact queries. Retain separate observations, never sum export metrics."""
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("pool requires sources")
+    groups = {}
+    raw = 0
+    for i, source in enumerate(sources, 1):
+        if not isinstance(source, dict) or ("terms" in source) == ("path" in source):
+            raise ValueError(f"source {i} needs either terms or a file path")
+        kind = source.get("kind", "pool")
+        market = source["marketplace"]
+        if market not in ("US", "DE") or kind not in ("manual", "focus", "pool", "competitor", "target"):
+            raise ValueError("check marketplace and source kind")
+        listing = source.get("listing") if kind == "competitor" else None
+        for phrase, metrics in export_rows(source):
+            phrase = " ".join(unicodedata.normalize("NFC", phrase).split())
+            if not phrase:
+                continue
+            raw += 1
+            key = market, phrase.lower().replace("’", "'")
+            group = groups.setdefault(key, dict(marketplace=market, term=phrase, listings=[], observations=[]))
+            if listing and listing not in group["listings"]:
+                group["listings"].append(listing)
+            observation = dict(kind=kind, listing=listing, period=source.get("period"), metrics=metrics)
+            if not listing:
+                observation["source"] = i
+            if observation not in group["observations"]:
+                group["observations"].append(observation)
+    return dict(raw=raw, unique=len(groups), queries=list(groups.values()))
+
+
 def brand_leads(profiles, target_words=()):
     """Find unreviewed openings before shared product wording, not proof of a brand."""
     titles = [tokens(p.get("title", "")) for p in profiles]
@@ -423,6 +504,12 @@ def main() -> None:
     data = read_json_input(file_path)
     if not isinstance(data, dict):
         raise SystemExit("Expected an object")
+    if data.get("mode") == "pool":
+        try:
+            print(json.dumps(keyword_pool(data.get("sources")), ensure_ascii=False, default=str))
+        except (ImportError, OSError, KeyError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+        return
     if data.get("mode") == "plan":
         # Reuse the production schema so the two passes count exactly the same forms.
         from run_listing_pipeline import normalize_competitor_bullets, normalize_keyword_specs

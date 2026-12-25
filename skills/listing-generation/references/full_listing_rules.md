@@ -105,7 +105,8 @@ Treat the preferred competitor lower signal as a non-blocking review signal
 whenever a draft uses the term at least once: any shortfall below the competitor
 lower bound with at least one Bullet use emits a WARN rather than forcing
 unnatural repetition. Only an omitted term (zero Bullet uses) without a
-justified per-keyword exception remains blocking. Record the affected field and
+justified per-keyword exception remains blocking for independent benchmark
+terms. Overlapping advisory terms may have zero Bullet uses. Record the affected field and
 naturalness reason. Never satisfy a missing count by appending a keyword to an
 unrelated buyer question.
 
@@ -121,7 +122,8 @@ benchmarks and all explicit placement constraints. Review the reason yourself;
 the script checks its form, not its truth. Do not lower `target` to match the
 draft. User-required words and locations remain mandatory.
 
-Treat user priority keywords separately. Require at least one use across the
+Keep advisory `keyword_review` terms out of mandatory counts. For explicit
+`priority_keywords`, require at least one use across the
 five Bullets unless `eligible_locations` explicitly restricts the term to
 `Title` and/or `Item Highlights` only. Mixed plans still require a Bullet. After the first valid placement, use the term as many additional
 times as distinct buyer questions naturally support; absence of another natural

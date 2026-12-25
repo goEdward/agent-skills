@@ -98,6 +98,8 @@ In ``full_listing``, a user priority keyword needs a Bullet placement unless
 ``eligible_locations`` is restricted to Title and/or Item Highlights.
 ``product_highlights`` is accepted as an alias for ``highlights`` in both the
 draft and its translations.
+Use optional keyword_review rows (term, source, grade, reason and optional
+variants) only for advisory terms. Only explicit mandates go in priority_keywords.
 Keyword variants are alternative forms: overlapping variants count once at a
 given token span, and phrases never count across Bullet or field boundaries.
 `required_locations` is optional and requires a selected phrase or declared
@@ -1210,6 +1212,8 @@ def run(data: dict[str, object]) -> dict[str, object]:
     final["field_claim_ids"] = derive_field_claim_ids(final["claim_audit"], scope)
 
     brand_re = kwfreq.brand_pattern(final["competitor_brands"]) if compact else None
+    review = review_keywords(data.get("keyword_review", []), final, brand_re) if compact else []
+    advisory = {tuple(kwfreq.tokens(row["term"])) for row in review}
     keyword_metrics = (
         []
         if scope == "title_highlights"
@@ -1281,6 +1285,10 @@ def run(data: dict[str, object]) -> dict[str, object]:
                 continue
             if not keyword_target_is_nonzero(item["suggested"]):
                 continue
+            # An overlapping benchmark cannot force an advisory term into Bullets.
+            # Explicit placements and priority terms are applied separately below.
+            if key in advisory and not keyword_count(bullet_text, spec):
+                continue
             final["keywords"].append({
                 "phrase": str(item["keyword"]),
                 "target": str(item["suggested"]),
@@ -1297,7 +1305,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
             existing_terms.add(key)
         if not final["keywords"] and not str(final.get("keyword_audit_reason", "")).strip():
             final["keyword_audit_reason"] = (
-                "候选词在竞品 Bullet 中没有非零频次基准，仅保留信息性 benchmark"
+                "没有需强制覆盖的竞品五点词，仅保留信息性 benchmark"
             )
     bullet_text = "\n".join(str(value) for value in final.get("bullets", []))
     priority_text = (
@@ -1414,12 +1422,47 @@ def run(data: dict[str, object]) -> dict[str, object]:
         "confirmation_markdown": claim_review.render_markdown(claim_result),
         "keyword_benchmark": keyword_metrics,
         "keyword_discovery": discovery,
+        "keyword_review": review,
         "measurements": measurements(final),
         "final_payload": final,
         "validation": result_dicts,
         "hard_pass": not hard_failures,
         "clarification_required": clarification,
     }
+
+
+def review_keywords(raw, final, brand_re):
+    """Report shortlisted, non-mandatory terms without creating frequency targets."""
+    from collections import Counter
+
+    fields = validate_final.translated_field_values(final, final["scope"] == "full_listing")
+    rows = []
+    for spec in normalize_keyword_specs(raw, "keyword_review"):
+        if spec.get("required_locations") or spec.get("eligible_locations"):
+            raise ValueError("use priority_keywords for required placements")
+        if spec.get("grade") not in ("S", "A", "B", "C") or not all(
+                isinstance(spec.get(k), str) and spec[k].strip() for k in ("source", "reason")):
+            raise ValueError("keyword_review needs grade S/A/B/C, source and reason")
+        term = spec["term"]
+        if kwfreq.branded_keyword(spec, brand_re) or any(
+                brand_re and brand_re.search(spec[k]) for k in ("source", "reason")):
+            raise ValueError("omit competitor names from keyword_review")
+        parts = Counter(kwfreq.tokens(term))
+        hits = {}
+        for label, text in fields.items():
+            if validate_final.strict_phrase_found(text, term):
+                match = "完整"
+            elif any(validate_final.strict_phrase_found(text, v) for v in spec["variants"]):
+                match = "变体"
+            elif len(parts) > 1 and any(
+                    not (parts - Counter(kwfreq.tokens(line))) for line in text.splitlines()):
+                match = "拆分"
+            else:
+                continue
+            hits[validate_final.display_field(label)] = match
+        rows.append(dict(term=term, grade=spec["grade"], source=spec["source"],
+                         reason=spec["reason"], hits=hits))
+    return rows
 
 
 def render_optimization_summary(result: dict[str, object]) -> str:
@@ -1455,9 +1498,12 @@ def render_optimization_summary(result: dict[str, object]) -> str:
     pending = claim_result.get("pending_facts", [])
     exclusions = claim_result.get("automatic_exclusions", [])
     keywords = final.get("keywords", [])
+    if not isinstance(keywords, list):
+        keywords = []
     pending_count = len(pending) if isinstance(pending, list) else 0
     exclusion_count = len(exclusions) if isinstance(exclusions, list) else 0
-    keyword_count_value = len(keywords) if isinstance(keywords, list) else 0
+    keyword_count_value = len({tuple(kwfreq.tokens(k["term"])) for k in result.get("keyword_review", [])}
+                              | {tuple(kwfreq.tokens(str(k.get("phrase", "")))) for k in keywords if isinstance(k, dict)})
     scope = str(final.get("scope", "full_listing"))
     deliverable = "Title / Item Highlights" if scope == "title_highlights" else "Final Listing"
     status = f"可输出 {deliverable}" if result.get("hard_pass") and not result.get("clarification_required") else f"已阻止 {deliverable}"
@@ -1529,6 +1575,14 @@ def render_markdown(result: dict[str, object]) -> str:
                     f"- {phrase}：{('、'.join(placements) or '未找到有效位置')}，"
                     f"五点共{sum(keyword_count(value, item) for value in bullets)}次"
                 )
+    review = result.get("keyword_review")
+    if review:
+        lines.extend(["", "### 重点词覆盖", "", "| 关键词 | 来源 | 等级 | 实际位置与覆盖 | 取舍依据 |",
+                      "|---|---|---|---|---|"])
+        for row in review:
+            hits = "、".join(f"{k}（{v}）" for k, v in row["hits"].items()) or "未覆盖"
+            cells = (row["term"], row["source"], row["grade"], hits, row["reason"])
+            lines.append("| " + " | ".join(claim_review.md_escape(c) for c in cells) + " |")
     metrics = result.get("keyword_benchmark", [])
     if metrics:
         lines.extend(["", "### 竞品提取关键词", ""])

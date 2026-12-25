@@ -1,6 +1,6 @@
 {
   "name": "listing-generation",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Amazon US/DE Listing generator and deterministic policy validator (2026-07-27 Title & Item Highlights rules).",
   "agents": [
     "antigravity",

@@ -582,6 +582,34 @@ class ConsensusTests(unittest.TestCase):
 
 
 class KeywordTests(unittest.TestCase):
+    def test_pool_keeps_rare_converters_and_separates_export_metrics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "关键词 test.csv"
+            path.write_text("Summary\n关键词,月搜索量,购买率\nClear Jar,\"5,000\",2%\n"
+                            "Wide Mouth Jar,800,18%\n", encoding="utf-8-sig")
+            first = dict(kind="competitor", marketplace="US", listing="L1", period="P1", path=str(path))
+            second = dict(first, listing="L2", terms=["clear   jar"])
+            del second["path"]
+            report = kwfreq.keyword_pool([first, first, second, dict(first, period="P2"),
+                dict(kind="manual", marketplace="US", terms=["CLEAR JAR"]),
+                dict(kind="pool", marketplace="DE", terms=["Clear Jar"])])
+            self.assertEqual((report["raw"], report["unique"]), (9, 3))
+            common, rare, other = report["queries"]
+            self.assertEqual(common["listings"], ["L1", "L2"])
+            self.assertEqual(len(common["observations"]), 4)
+            self.assertEqual(common["observations"][0]["metrics"]["月搜索量"], "5,000")
+            self.assertEqual(rare["listings"], ["L1"])
+            self.assertEqual(rare["observations"][0]["metrics"]["购买率"], "18%")
+            self.assertEqual(other["marketplace"], "DE")
+
+    def test_pool_does_not_guess_missing_or_ambiguous_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "export.csv"
+            for header in ("Keywords,Search term", "Amount,Volume"):
+                path.write_text(header + "\njar,10", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    kwfreq.keyword_pool([dict(path=str(path), marketplace="US")])
+
     def test_words_before_punctuation_and_numbers_remain_searchable(self):
         for text, phrase, count in (
             ("side handle,2 lids", "side handle", 1),
@@ -2903,6 +2931,44 @@ class PipelineTests(unittest.TestCase):
         for fact in data["facts"]:
             fact["basis"] = "target"
         return data
+
+    def test_advisory_terms_are_measured_without_bullet_targets(self):
+        d = self.traced_input()
+        self.assertNotIn("重点词覆盖", pipeline.render_listing_markdown(pipeline.run(d)))
+        d["keyword_review"] = [
+            dict(term=t, grade="A", source="手选", reason="对照标题和用途", variants=v)
+            for t, v in [("blender pitcher", []), ("side handles", ["side handle"]),
+                         ("64 oz pitcher", []), ("blender pouring", []), ("wide jar", [])]]
+        result = pipeline.run(d)
+        self.assertTrue(result["hard_pass"])
+        a, b, c, d1, e = result["keyword_review"]
+        self.assertEqual(a["hits"]["Title"], "完整")
+        self.assertEqual(b["hits"]["Item Highlights"], "变体")
+        self.assertEqual(c["hits"]["Title"], "拆分")
+        self.assertEqual(d1["hits"], {})
+        self.assertEqual(e["hits"], {})
+        self.assertIn("未覆盖", pipeline.render_listing_markdown(result))
+        d["priority_keywords"] = [dict(term="64 oz pitcher", required_locations=["Title"],
+                                       eligible_locations=["Title"])]
+        self.assertIn("KEYWORD_REQUIRED_LOCATION", pipeline.render_listing_markdown(pipeline.run(d)))
+
+    def test_advisory_and_competitor_overlap_preserves_explicit_requirements(self):
+        d = self.traced_input()
+        d["keyword_review"] = [dict(term="blender pitcher", source="手选", grade="S", reason="标题已说明品类")]
+        d["keyword_candidates"] = ["Blender Pitcher"]
+        d["competitor_bullets"] = [["Blender Pitcher 64 oz"], ["Blender Pitcher for mixing"]]
+        r = pipeline.run(d)
+        self.assertEqual(r["keyword_benchmark"][0]["counts"], [1, 1])
+        self.assertTrue(r["hard_pass"])
+        d["priority_keywords"] = [dict(term="blender pitcher", required_locations=["Bullet 2"])]
+        self.assertIn("KEYWORD_REQUIRED_LOCATION", pipeline.render_listing_markdown(pipeline.run(d)))
+
+    def test_review_cannot_smuggle_brand_or_downgrade_placement(self):
+        d = self.traced_input()
+        for change in (dict(variants=["Rival Brand"]), dict(required_locations=["Title"])):
+            d["keyword_review"] = [dict(term="pitcher", grade="A", source="手选", reason="品类", **change)]
+            with self.assertRaises(ValueError):
+                pipeline.run(d)
 
     def test_unreviewed_lead_needs_context_before_reuse(self):
         for name in ("Zevulqo", "Flint Moon Wren", "FlintMoonWren", "Wide Mouth"):
