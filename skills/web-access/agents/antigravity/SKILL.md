@@ -28,7 +28,7 @@ metadata:
 - 结合上下文消歧。稳定知识用模型回答，最新、求证、实测须联网，混合题只核验易变部分。
 - 单独给产品或模型名按官方原文简介。实现按需查扩展，选型逐项查实测和失败案例。
 - 多个问题分别选词。开放题宽搜读样本，偏题结合原词补查。泛论坛调研默认尝试两个独立社区，按问题核对原文和反例。
-- 简单事实且权威出处明确时直查原文；空壳换同级原文。论坛、趋势、清单、跨语言、搜索受阻、来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。截图先提主张。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
+- 简单事实且权威出处明确时直查原文。指定/优先来源先查链接/站内搜索/API/RSS，无果才按范围用 AI 搜索找候选并核原文。来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)；指定来源不扩搜。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。
 - 普通公开查询先检查本会话原生搜索（`search_web`）；缺失或本轮失败时按[来源指南](references/search-source-routing.md)回退。跨源核验才并发批查；静态直读用 `fetch-clean.mjs`。时效加 `--no-cache`。
 - 登录评论用浏览器，预览不算精读。抽样与统计见[提取速查](references/reading.md)。
 - 交互/动态/登录读[浏览器操作](references/access-details.md)。个人规则优先，默认优先 Browser MCP（`browsermcp`，单行 <8KB），不可用回退本地 CDP，除非指定不用内置浏览器（读[CDP](references/cdp-api.md)）。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
