@@ -15,9 +15,11 @@ not apply when migrating only Title and Item Highlights.
 
 The combined Bullet 1 + 2 limit protects two-point mobile visibility. The
 individual 145/165 values are preferred allocations, not Amazon hard limits;
-exceeding either may WARN when the combined total remains within 320. Working
-targets are not minimum quotas. Never add filler. Bullets 3-5 may be shorter
-when their buyer question is complete.
+exceeding either may WARN when the combined total remains within 320. Across
+all five Bullets, work relevant core keywords and specific long-tail phrases
+into concrete use cases and supported selling points. Once those are covered
+and each buyer question is answered, keep Bullets concise even below the
+working targets. Never pad or repeat terms just to reach a count.
 
 ## Bullet Points
 

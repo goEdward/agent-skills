@@ -275,7 +275,11 @@ for US or German for DE. After translation, verify the Chinese against the
 reviewed source. Confirm:
 
 - locked keywords occur only in planned, semantically related fields
-- Item Highlights maximize distinct buyer value and are not filled to a quota
+- Count Title and Item Highlights separately, including spaces. Before leaving
+  room in either, try rephrasing or moving details between them to fit the
+  strongest unused relevant keyword, long-tail phrase or buying detail.
+  Leave space only when nothing useful and supported fits naturally within
+  the field's role. Preserve required placements and avoid padding.
 - one search concept is not shown as a stack of visible aliases
 - terminology changes occur only for a planned keyword, not artificial variety
 - ambiguous source wording and `pending_facts.blocked_renderings` are absent
