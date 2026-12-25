@@ -1368,7 +1368,7 @@ def validated_text(
     return value.strip()
 
 
-def validate(data: dict[str, object], *, copy_sources=None, brand_leads=()) -> list[Result]:
+def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_fields=True) -> list[Result]:
     results: list[Result] = []
     marketplace = str(data.get("marketplace", "")).upper().strip()
     scope = str(data.get("scope", "full_listing")).lower().strip() or "full_listing"
@@ -1696,11 +1696,10 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=()) -> l
                             add(results, "FAIL", "KEYWORD_SCHEMA", f"{phrase!r}: unknown eligible location {raw_location!r}")
                         else:
                             eligible.add(location)
-                    placement_fields = (
-                        {"Title": title, "Product Highlights": highlights}
-                        if not full_listing else
-                        {f"Bullet {index}": bullet for index, bullet in enumerate(bullets, start=1)}
-                    )
+                    # Historical full payloads planned only Bullet positions.
+                    placement_fields = fields if all_fields or not full_listing else {
+                        k: v for k, v in fields.items() if k.startswith("Bullet ")
+                    }
                     for location, field_text in placement_fields.items():
                         if keyword_count(field_text, item) and location not in eligible:
                             add(
@@ -1757,7 +1756,8 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=()) -> l
                             results, "PASS", "KEYWORD_PRIORITY",
                             f"{phrase!r}: locked keyword has a valid Title/Item Highlights placement",
                         )
-                else:
+                elif not (all_fields and required):
+                    # Explicit traced placements are enforced above, including Description.
                     front_only = eligible and eligible <= {"Title", "Product Highlights"}
                     if actual < 1 and not (front_only and any(keyword_count(fields[k], item) for k in eligible)):
                         add(

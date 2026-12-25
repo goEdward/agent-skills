@@ -94,8 +94,9 @@ only Title, Item Highlights, and their Chinese translations; omit
 ``keyword_candidates`` and pass at most two prefiltered ``priority_keywords``
 with explicit Title/Item Highlights locations. For consensus include original
 competitor profiles, omitting competitor Bullets in this scope.
-In ``full_listing``, a user priority keyword needs a Bullet placement unless
-``eligible_locations`` is restricted to Title and/or Item Highlights.
+In traceable full listings, set ``required_locations`` for each mandatory field.
+Use ``eligible_locations`` only to restrict all occurrences to listed fields.
+Without required fields, priority terms default to Bullets unless front-only.
 ``product_highlights`` is accepted as an alias for ``highlights`` in both the
 draft and its translations.
 Use optional keyword_review rows (term, source, grade, reason and optional
@@ -565,14 +566,16 @@ def normalize_keyword_specs(value: object, field: str) -> list[dict[str, object]
             raise ValueError(f"{field}[{index}].term must not be blank")
         key = tuple(kwfreq.tokens(term))
         if not key:
+            if field == "priority_keywords" or spec.get("required_locations"):
+                raise ValueError(f"{field}[{index}] has no verifiable US/DE keyword tokens")
             continue
         locations = spec.get("eligible_locations")
         if locations is not None:
             if not isinstance(locations, list) or not locations:
                 raise ValueError(f"{field}[{index}].eligible_locations must be a non-empty list")
-            if any(not isinstance(item, str) for item in locations):
-                raise ValueError(f"{field}[{index}].eligible_locations must contain strings")
-            spec["eligible_locations"] = [item.strip() for item in locations if item.strip()]
+            if any(not isinstance(item, str) or not item.strip() for item in locations):
+                raise ValueError(f"{field}[{index}].eligible_locations must contain non-empty strings")
+            spec["eligible_locations"] = [item.strip() for item in locations]
         variants = spec.get("variants", [])
         if isinstance(variants, str):
             variants = [variants]
@@ -1213,7 +1216,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
 
     brand_re = kwfreq.brand_pattern(final["competitor_brands"]) if compact else None
     review = review_keywords(data.get("keyword_review", []), final, brand_re) if compact else []
-    advisory = {tuple(kwfreq.tokens(row["term"])) for row in review}
+    advisory = {tuple(kwfreq.tokens(form)) for spec in review for form in keyword_phrases(spec)}
     keyword_metrics = (
         []
         if scope == "title_highlights"
@@ -1287,7 +1290,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
                 continue
             # An overlapping benchmark cannot force an advisory term into Bullets.
             # Explicit placements and priority terms are applied separately below.
-            if key in advisory and not keyword_count(bullet_text, spec):
+            if any(tuple(kwfreq.tokens(f)) in advisory for f in keyword_phrases(spec)) and not keyword_count(bullet_text, spec):
                 continue
             final["keywords"].append({
                 "phrase": str(item["keyword"]),
@@ -1341,6 +1344,9 @@ def run(data: dict[str, object]) -> dict[str, object]:
             ]
         else:
             final.setdefault("keywords", []).append(priority)
+        # Competitor inflections must never relax a seller's required phrase.
+        if data.get("traceable") or spec.get("required_locations"):
+            priority["variants"] = list(spec.get("variants", []))
         priority["reported_used"] = keyword_count(priority_text, priority)
         existing_terms.add(key)
 
@@ -1357,6 +1363,8 @@ def run(data: dict[str, object]) -> dict[str, object]:
         }
         for spec in placement_specs:
             key = tuple(kwfreq.tokens(str(spec["term"])))
+            if key in priorities:  # Already merged, with seller-controlled variants.
+                continue
             if key not in keyword_by_key:
                 item = {"phrase": str(spec["term"]), "source": "competitor"}
                 final.setdefault("keywords", []).append(item)
@@ -1381,7 +1389,8 @@ def run(data: dict[str, object]) -> dict[str, object]:
                         for w in kwfreq.tokens(str(fact.get("target", "")))}
         target_words.update(kwfreq.tokens(str(final.get("own_brand", ""))))
         leads = kwfreq.brand_leads(profiles, target_words)
-    results = validate_final.validate(final, copy_sources=copy_sources, brand_leads=leads)
+    results = validate_final.validate(final, copy_sources=copy_sources, brand_leads=leads,
+                                      all_fields=bool(data.get("traceable")))
     result_dicts = [result.__dict__ for result in results]
     discovery = []
     if compact and scope == "full_listing" and data.get("competitor_profiles"):
@@ -1448,19 +1457,24 @@ def review_keywords(raw, final, brand_re):
                 brand_re and brand_re.search(spec[k]) for k in ("source", "reason")):
             raise ValueError("omit competitor names from keyword_review")
         parts = Counter(kwfreq.tokens(term))
+        # A number from one specification must not borrow another unit.
+        units = validate_final.extract_measurement_matches(term, final.get("marketplace", "US"))
+        can_split = len(parts) > 1 and not any(c.isdigit() for c in validate_final.UNIT_RE.sub("", term))
         hits = {}
         for label, text in fields.items():
             if validate_final.strict_phrase_found(text, term):
                 match = "完整"
             elif any(validate_final.strict_phrase_found(text, v) for v in spec["variants"]):
                 match = "变体"
-            elif len(parts) > 1 and any(
-                    not (parts - Counter(kwfreq.tokens(line))) for line in text.splitlines()):
+            elif can_split and any(
+                    not (parts - Counter(kwfreq.tokens(line)))
+                    and all(validate_final.strict_phrase_found(line, m[0]) for m in units)
+                    for line in text.splitlines()):
                 match = "拆分"
             else:
                 continue
             hits[validate_final.display_field(label)] = match
-        rows.append(dict(term=term, grade=spec["grade"], source=spec["source"],
+        rows.append(dict(term=term, variants=spec["variants"], grade=spec["grade"], source=spec["source"],
                          reason=spec["reason"], hits=hits))
     return rows
 

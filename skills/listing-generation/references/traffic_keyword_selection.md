@@ -20,10 +20,9 @@ For SellerSprite (卖家精灵), CSV or XLSX, inspect actual sheets, columns,
 units, site, dates and competitor identity first. Use local read-only tools.
 For large lists or multiple files use `kwfreq.py --file <TEMP_POOL.json>`
 with the same launcher and cleanup as the benchmark. Read its JSON privately,
-in batches if needed. For large exports use local code to sort the entire
-comparable set separately by conversion with sample size, volume, share and
-rank. Review their union with manual picks and unique intents before pruning.
-Never rely on input order or a truncated preview.
+in batches if needed. Inspect `errors` and `warnings` before using counts.
+Report failed inputs and continue with usable tables. If all fail, normalize
+temporary copies with available spreadsheet tools and retry.
 
 ```json
 {"mode":"pool","sources":[
@@ -33,19 +32,28 @@ Never rely on input order or a truncated preview.
 ]}
 ```
 
-Use only supplied file paths. Use one source per comparable table. `kind` accepts focus, manual, pool,
-competitor or target. Reuse a local listing label across duplicate exports
-and variants of one listing. Omit unverified listing or period keys. A file
-is not proof of a distinct competitor. Set `column` for unusual headers,
-`delimiter` and `encoding` for nonstandard CSV. XLSX uses optional openpyxl.
-For mixed tables, unsupported layouts or missing readers, use available
-spreadsheet tools to split/normalize temporary copies. Never run macros,
-formulas or external links. Report unreadable inputs and continue usable ones.
+Use supplied paths only. Pass one table per source. Use `focus`, `manual`,
+`pool`, `competitor` or `target`. Reuse a listing label for duplicate exports
+and variants. Omit unknown listing and period labels. Split mixed tables first.
+Never run macros, formulas or external links. XLSX needs optional openpyxl.
+Set `column` for unusual query headers, `delimiter` and `encoding` for CSV,
+and e.g. `"metric_columns":{"volume":"搜索次数"}` for nonstandard metrics.
 
-The pool preserves observations per query and market. Compare only equivalent
-periods, units and metrics. Count distinct comparable listings per period.
-Never sum repeated market volumes, ranks, shares or rates. Resolve conflicting
-snapshots by comparable date or report uncertainty. Missing means unknown.
+- Compare original `metrics` with normalized `signals`. Check units before use.
+  Rates accept fractions through 1, percentages or bare values above 1 as
+  percent. Counts accept grouped thousands. Resolve ambiguity before ranking.
+- Use `windows` for coverage by market, source kind and period. Undated tables
+  stay separate. Never add rates, ranks or duplicate volume. Flag conflicts.
+- Review `shortlist` with distinct intents from the full pool. It combines
+  focus/manual terms and the top positive queries per metric (`limit` defaults
+  to 20) for volume, purchase_rate, conversion, share, organic_rank (lowest
+  first), clicks and orders. Target conversion uses orders/clicks if available.
+  Below `min_clicks` (default 20), orders and conversion stay visible but do
+  not nominate terms. Verify unknown samples separately.
+- `low_coverage` adds up to the same limit per rate among at least two known
+  listings when coverage is at most half and a purchase or conversion rate
+  exceeds the median of per-query medians. Check the underlying observations.
+  These are review prompts only. Never grade or mandate terms automatically.
 
 ## Decide value before placement
 
@@ -74,9 +82,10 @@ snapshots by comparable date or report uncertainty. Missing means unknown.
 Only explicit mandates use `priority_keywords`. Set `required_locations` for
 each required field. For a mandatory phrase without a specified field choose
 a natural position before writing and require that location for full-phrase
-matching. Set matching `eligible_locations` for
-front-only plans. For verbatim requirements omit variants and verify the
-visible text. Never turn hand selections or report rows into Bullet targets.
+matching. In `title_highlights` also list all allowed front fields in
+`eligible_locations`. Use only seller-approved variants for mandates.
+For verbatim requests omit variants and verify the visible text.
+Never turn hand selections or report rows into Bullet targets.
 Keep `keyword_candidates` for independent competitor Bullet benchmarks.
 
 For key nonmandatory decisions use a short top-level `keyword_review` list.

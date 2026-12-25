@@ -14,6 +14,11 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.4.0 关键词筛选与位置校验
+
+- 脚本按站点、来源和周期分别排序，标记小样本和低覆盖高购买率或高转化率候选。单表报错时保留其他有效表。AI 复核相关性、分级和位置。
+- “必须放标题”允许在其他字段自然使用，“只能放标题”会检查全部字段。竞品词形不能放宽必埋要求。
+
 ## 1.3.0 关键词选取
 
 - 直接贴词或附一份、多份卖家精灵反查表即可。手选词优先评估，大批未标注词先筛选。可混合输入，无需自行合表或分级。

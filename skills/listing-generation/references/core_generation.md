@@ -192,8 +192,9 @@ maps by field. Keep explicit evidence independent of generated wording.
 
 Omit defaults. Use JSON booleans, arrays for collections, scalar `exact`,
 specific-to-general `hierarchy`, lists for `set_intersection`, nonnegative
-integers for `min_count`. Keywords may specify `variants`, `eligible_locations`
-and `required_locations` (a phrase or declared variant must visibly occur there).
+integers for `min_count`. Each `required_locations` field must contain the
+phrase or a declared variant. Set `eligible_locations` to restrict **all**
+occurrences to listed fields (mandatory in `title_highlights`).
 Encode real Description newlines in JSON and use a standalone DE `Hinweise` heading.
 
 Use `highlights` inside `draft` and `draft.translations` (`product_highlights` is accepted as a legacy alias) and `Item Highlights` in location maps (`Product Highlights` is accepted for compatibility).

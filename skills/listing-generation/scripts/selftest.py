@@ -582,6 +582,54 @@ class ConsensusTests(unittest.TestCase):
 
 
 class KeywordTests(unittest.TestCase):
+    def test_pool_finds_header_normalizes_exports_and_isolates_bad_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.csv"
+            path.write_text('关键词\n关键词,搜索数,购买率\nJar,"5,000",18%\n', encoding="utf-8-sig")
+            source = dict(marketplace="US", kind="competitor", listing="L1", period="P1",
+                          path=str(path), metric_columns={"volume": "搜索数"})
+            second = path.with_name("second.csv")
+            second.write_text("Keyword;Search volume;Purchase rate\njar;5.000;0,18\n", encoding="utf-8")
+            duplicate = dict(source, path=str(second), delimiter=";", metric_columns={})
+            bad = path.with_name("broken.xlsx")
+            bad.write_bytes(b"invalid workbook")
+            result = kwfreq.keyword_pool([source, dict(source, path=str(bad)), duplicate])
+            self.assertEqual([e["source"] for e in result["errors"]], [2])
+            self.assertEqual((result["raw"], result["unique"]), (2, 1))
+            obs, = result["queries"][0]["observations"]
+            self.assertEqual(obs["signals"], {"volume": 5000, "purchase_rate": .18})
+
+    def test_pool_compares_distinct_queries_within_known_periods(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.csv"
+            shared = "Keyword,Purchase rate\ncommon,30%\nother,2%\nplain,1%\n"
+            path.write_text(shared, encoding="utf-8")
+            first = dict(marketplace="US", kind="competitor", listing="L1", period="P1", path=str(path))
+            extra = path.with_name("extra.csv")
+            extra.write_text(shared + "rare,18%\n", encoding="utf-8")
+            second = dict(first, listing="L2", path=str(extra))
+            result = kwfreq.keyword_pool([first, second, dict(first, listing="L3"),
+                                         dict(second, period="P2"), dict(first, period=None),
+                                         dict(second, period=None)], limit=1)
+            window, later, a, b = result["windows"]
+            self.assertEqual([w["listing_count"] for w in (window, later, a, b)], [3, 1, 1, 1])
+            self.assertEqual(window["coverage"]["rare"], 1)
+            self.assertEqual([r["term"] for r in window["low_coverage"]], ["rare"])
+            self.assertEqual(result["shortlist"]["US"]["rare"], ["low_coverage"])
+
+    def test_pool_flags_small_samples_and_keeps_rank_direction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "target.csv"
+            path.write_text("Keyword,Orders,Clicks,Organic rank\nlucky,1,1,10\n"
+                            "proven,8,40,2\nunknown,,,n/a\n", encoding="utf-8")
+            report = kwfreq.keyword_pool([dict(marketplace="US", kind="target", path=str(path))], limit=1)
+            ranks = report["windows"][0]["rankings"]
+            self.assertEqual([r["value"] for r in ranks["organic_rank"]], [2, 10])
+            self.assertEqual([(r["value"], r["sample"]) for r in ranks["conversion"]],
+                             [(.2, "sufficient"), (1, "small")])
+            self.assertEqual(set(report["shortlist"]["US"]), {"proven"})
+            self.assertEqual(report["warnings"][0]["columns"], ["Organic rank"])
+
     def test_pool_keeps_rare_converters_and_separates_export_metrics(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "关键词 test.csv"
@@ -2932,6 +2980,48 @@ class PipelineTests(unittest.TestCase):
             fact["basis"] = "target"
         return data
 
+    def test_priority_forms_are_controlled_by_the_seller(self):
+        data = self.traced_input()
+        spec = dict(term="blender pitchers", required_locations=["Title"])
+        data["priority_keywords"] = [spec]
+        data["keyword_candidates"] = [dict(spec, variants=["blender pitcher"])]
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        spec["variants"] = ["blender pitcher"]
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+        for invalid in (dict(term="必用词"), dict(term="pitcher", eligible_locations=[" "])):
+            with self.assertRaises(ValueError):
+                pipeline.normalize_keyword_specs([invalid], "priority_keywords")
+
+    def test_traced_required_and_exclusive_locations_are_distinct(self):
+        data = self.traced_input()
+        spec = dict(term="side handle", required_locations=["Bullet 2"])
+        data["priority_keywords"] = [spec, dict(term="handle for pouring", required_locations=["Description"])]
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+        spec["eligible_locations"] = ["Bullet 2"]
+        data["draft"]["title"] += " with Side Handle"
+        result = pipeline.run(data)
+        self.assertEqual({v["location"] for v in result["validation"] if v["code"] == "KEYWORD_PLACEMENT"},
+                         {"Title", "Product Highlights", "Description"})
+
+    def test_advisory_overlap_checks_forms_on_both_sides(self):
+        data = self.traced_input()
+        data["competitor_bullets"] = [["Blender Pitcher with lid"], ["Blender Pitcher for mixing"]]
+        singular = dict(term="blender pitcher")
+        plural = dict(term="blender pitchers", variants=["blender pitcher"])
+        for manual, competitor in ((singular, plural), (plural, singular)):
+            data["keyword_review"] = [dict(manual, source="手选", grade="S", reason="标题已说明品类")]
+            data["keyword_candidates"] = [competitor]
+            self.assertTrue(pipeline.run(data)["hard_pass"])
+
+    def test_split_measurements_keep_the_matching_unit(self):
+        data = self.traced_input()
+        data["draft"]["highlights"] += ". 51 cm long, 25 mm wide"
+        review = [dict(term=t, source="手选", grade="A", reason="尺寸")
+                  for t in ("51 mm", "64 oz pitcher")]
+        wrong, valid = pipeline.review_keywords(review, dict(data["draft"], scope="full_listing"), None)
+        self.assertEqual(wrong["hits"], {})
+        self.assertEqual(valid["hits"]["Title"], "拆分")
+
     def test_advisory_terms_are_measured_without_bullet_targets(self):
         d = self.traced_input()
         self.assertNotIn("重点词覆盖", pipeline.render_listing_markdown(pipeline.run(d)))
@@ -2965,7 +3055,9 @@ class PipelineTests(unittest.TestCase):
 
     def test_review_cannot_smuggle_brand_or_downgrade_placement(self):
         d = self.traced_input()
-        for change in (dict(variants=["Rival Brand"]), dict(required_locations=["Title"])):
+        d["competitor_profiles"][0].update(brand="Rival Brand", title="Rival Brand Pitcher")
+        for change in (dict(variants=["Rival Brand"]), dict(variants=["Rival/Brand"]),
+                       dict(required_locations=["Title"])):
             d["keyword_review"] = [dict(term="pitcher", grade="A", source="手选", reason="品类", **change)]
             with self.assertRaises(ValueError):
                 pipeline.run(d)

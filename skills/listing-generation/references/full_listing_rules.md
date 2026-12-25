@@ -123,19 +123,13 @@ the script checks its form, not its truth. Do not lower `target` to match the
 draft. User-required words and locations remain mandatory.
 
 Keep advisory `keyword_review` terms out of mandatory counts. For explicit
-`priority_keywords`, require at least one use across the
-five Bullets unless `eligible_locations` explicitly restricts the term to
-`Title` and/or `Item Highlights` only. Mixed plans still require a Bullet. After the first valid placement, use the term as many additional
-times as distinct buyer questions naturally support; absence of another natural
-placement is not a failure. Unplanned Title-only or Description-only placement
-does not satisfy the requirement. Preserve the exact phrase when grammar
-permits; otherwise use only declared formatting or inflection variants. Put
-accepted forms in `variants`.
+`priority_keywords` enforce each `required_locations` entry. Requiring Title
+alone does not force Bullet repetition or forbid reuse. Without required
+locations, use at least one Bullet unless `eligible_locations` limits the
+term to Title and/or Item Highlights. Repeat only for distinct buyer questions.
 
-Plan each submitted keyword's eligible locations before drafting, using the
-calculated benchmark and any explicit user placements. Verify the complete
-five-Bullet draft against that plan before translation and mapping; the final
-pipeline computes exact actual counts. Treat spaced, hyphenated, and joined
+Verify planned placements across all fields before translation and mapping.
+The pipeline computes exact Bullet counts. Treat spaced, hyphenated, and joined
 measurement forms such as `51 mm`, `51-mm`, and `51mm` as equivalent. Avoid
 overlapping candidates that create conflicting targets for a generic root and
 its longer phrase; retain the independently valuable buyer search term.

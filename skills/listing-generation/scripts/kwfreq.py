@@ -250,6 +250,52 @@ def eligible_profiles(profiles, bullets):
     return indexes
 
 
+METRICS = {
+    "volume": ("月搜索量", "月搜索次数", "monthly search volume", "search volume", "suchvolumen"),
+    "purchase_rate": ("购买率", "月购买率", "purchase rate", "kaufrate"),
+    "conversion": ("转化率", "conversion rate", "cvr", "conversion-rate"),
+    "share": ("流量占比", "流量贡献", "流量贡献占比", "traffic share", "traffic contribution"),
+    "organic_rank": ("自然排名", "自然搜索排名", "organic rank", "organic ranking", "organischer rang"),
+    "clicks": ("点击量", "点击次数", "clicks", "klicks"),
+    "orders": ("订单量", "订单数", "orders", "bestellungen"),
+}
+RATES = {"conversion", "purchase_rate", "share"}
+
+
+def metric_value(field, value):
+    """Rates are fractions. Do not guess unsupported units or parse rank ranges."""
+    text = unicodedata.normalize("NFKC", str(value)).strip()
+    if field in RATES:
+        if not re.fullmatch(r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s*%?", text):
+            return None
+        number = float(text.rstrip("%").replace(",", "."))
+        if text.endswith("%") or number > 1:
+            number /= 100
+        return round(number, 12) if 0 <= number <= 1 else None
+    if isinstance(value, str) and re.fullmatch(r"\d{1,3}([., ])\d{3}(?:\1\d{3})*", text):
+        text = re.sub("[., ]", "", text)
+    if re.fullmatch(r"\d+(?:[.,]0+)?", text):
+        number = int(re.split("[.,]", text)[0])
+        if number or field != "organic_rank":
+            return number
+    return None
+
+
+def metric_columns(labels, overrides):
+    result = {}
+    if not isinstance(overrides, dict) or set(overrides) - METRICS.keys():
+        raise ValueError("unknown metric_columns mapping")
+    for field, names in METRICS.items():
+        hits = [k for k in labels if k.casefold() in names]
+        if field in overrides:
+            hits = [overrides[field]]
+        if len(hits) > 1 or hits and (hits[0] not in labels or hits[0] in result):
+            raise ValueError(f"check column mapping for {field}")
+        if hits:
+            result[hits[0]] = field
+    return result
+
+
 def export_rows(source):
     """Read one table. The caller identifies the report, period and listing."""
     if "terms" in source:
@@ -277,18 +323,25 @@ def export_rows(source):
             rows = table[source.get("sheet", table.sheetnames[0])].values
         headers = {source["column"]} if "column" in source else {
             "关键词", "搜索词", "买家搜索词", "keyword", "keywords", "search term", "suchbegriff"}
-        for row in rows:
+        # Prefer a real table over a one-cell report heading with the same name.
+        from itertools import chain, islice
+        preview = list(islice(rows, 50))
+        candidates = []
+        for n, row in enumerate(preview):
             labels = [str(cell or "").strip() for cell in row]
             hits = [i for i, label in enumerate(labels)
                     if (label if "column" in source else label.casefold()) in headers]
             if hits:
-                break
-        else:
+                candidates.append((sum(map(bool, labels)), -n, labels, hits))
+        if not candidates:
             raise ValueError("no keyword header found, inspect table and specify column")
-        if len(hits) != 1 or len(set(filter(None, labels))) != sum(map(bool, labels)):
+        width, offset, labels, hits = max(candidates)
+        if len(hits) != 1 or len(set(filter(None, labels))) != width:
             raise ValueError("ambiguous headers, normalize the source columns first")
         index = hits[0]
-        for row in rows:
+        for row in chain(preview[1-offset:], rows):
+            if width == 1 and any(v not in (None, "") for j, v in enumerate(row) if j != index):
+                raise ValueError("keyword-only header above multiple data columns")
             if index < len(row) and row[index] not in (None, "", labels[index]):
                 yield str(row[index]), {k: v for k, v in zip(labels, row)
                                         if k and k != labels[index] and v not in (None, "")}
@@ -296,35 +349,137 @@ def export_rows(source):
         table.close()
 
 
-def keyword_pool(sources):
-    """Merge exact queries. Retain separate observations, never sum export metrics."""
+def rank_pool(queries, limit, min_clicks):
+    """Rank independent signals within comparable sources. Never score product relevance."""
+    windows = {}
+    picks = {}
+    for q in queries:
+        term, market = q["term"], q["marketplace"]
+        selected = picks.setdefault(market, {})
+        for obs in q["observations"]:
+            kind, period, listing = obs["kind"], obs["period"], obs["listing"]
+            if kind in ("focus", "manual"):
+                selected.setdefault(term, set()).add(kind)
+                continue
+            # An undated export is comparable only within its own table.
+            source = obs.get("source") if period is None else None
+            scope = (market, kind, period, source)
+            window = windows.setdefault(scope, dict(marketplace=market, kind=kind, period=period, source=source,
+                listings=set(), coverage={}, rankings={}, low_coverage=[]))
+            seen = window["coverage"].setdefault(term, set())
+            if listing:
+                seen.add(listing)
+                window["listings"].add(listing)
+            scores = obs["signals"]
+            for field, value in scores.items():
+                row = dict(term=term, value=value, listing=listing)
+                if field in ("conversion", "purchase_rate", "orders"):
+                    clicks = scores.get("clicks") if field != "purchase_rate" else None
+                    row["sample"] = ("unknown" if clicks is None else
+                                     "small" if clicks < min_clicks else "sufficient")
+                window["rankings"].setdefault(field, []).append(row)
+    for window in windows.values():
+        selected = picks[window["marketplace"]]
+        total = len(window.pop("listings"))
+        window["listing_count"] = total
+        coverage = {k: len(v) for k, v in window["coverage"].items() if v}
+        window["coverage"] = coverage
+        for field, rows in window["rankings"].items():
+            direction = 1 if field == "organic_rank" else -1
+            rows.sort(key=lambda r: (r.get("sample") == "small", direction * r["value"]))
+            top, rare = set(), set()
+            # Give each query one vote regardless of how many listings exported it.
+            rates = {}
+            if field in ("purchase_rate", "conversion") and total >= 2:
+                for row in rows:
+                    if row["listing"] and row["sample"] != "small":
+                        rates.setdefault(row["term"], []).append(row["value"])
+            median = statistics.median(map(statistics.median, rates.values())) if rates else 0
+            for row in rows:
+                name = row["term"]
+                if row.get("sample") == "small" or not row["value"]:
+                    continue
+                if len(top) < limit:
+                    top.add(name)
+                    selected.setdefault(name, set()).add(field)
+                if (rates and row["listing"] and coverage[name] * 2 <= total and row["value"] > median
+                        and name not in rare and len(rare) < limit):
+                    rare.add(name)
+                    window["low_coverage"].append(dict(row, metric=field))
+                    selected.setdefault(name, set()).add("low_coverage")
+    return list(windows.values()), {m: {k: sorted(v) for k, v in terms.items()} for m, terms in picks.items()}
+
+
+def keyword_pool(sources, limit=20, min_clicks=20):
+    """Keep original observations. Failed tables never contribute partial rows."""
     if not isinstance(sources, list) or not sources:
         raise ValueError("pool requires sources")
-    groups = {}
+    if any(type(x) is not int or x < 1 for x in (limit, min_clicks)):
+        raise ValueError("limit and min_clicks must be positive integers")
+    groups, errors, warnings = {}, [], []
     raw = 0
     for i, source in enumerate(sources, 1):
-        if not isinstance(source, dict) or ("terms" in source) == ("path" in source):
-            raise ValueError(f"source {i} needs either terms or a file path")
-        kind = source.get("kind", "pool")
-        market = source["marketplace"]
-        if market not in ("US", "DE") or kind not in ("manual", "focus", "pool", "competitor", "target"):
-            raise ValueError("check marketplace and source kind")
-        listing = source.get("listing") if kind == "competitor" else None
-        for phrase, metrics in export_rows(source):
+        try:
+            if not isinstance(source, dict) or ("terms" in source) == ("path" in source):
+                raise ValueError("supply terms or a file path")
+            kind = source.get("kind", "pool")
+            market, period = source["marketplace"], source.get("period")
+            listing = source.get("listing") if kind == "competitor" else None
+            if market not in ("US", "DE") or kind not in ("manual", "focus", "pool", "competitor", "target"):
+                raise ValueError("check marketplace and source kind")
+            if any(x is not None and (not isinstance(x, str) or not x.strip()) for x in (period, listing)):
+                raise ValueError("check period and listing labels")
+            try:
+                rows = [(p, m) for p, m in export_rows(source) if p.strip()]
+            except Exception as exc:
+                # Workbook readers may raise backend-specific ZIP and XML errors.
+                raise ValueError(f"cannot read table ({type(exc).__name__}): {exc}") from exc
+            if not rows:
+                raise ValueError("no usable queries")
+            labels = {k for _, m in rows for k in m}
+            columns = metric_columns(labels, source.get("metric_columns", {}))
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(dict(source=i, error=str(exc)))
+            continue
+        if "path" in source and not columns:
+            warnings.append(dict(source=i, issue="no recognized metric data, check headers and mapping"))
+        invalid = set()
+        for phrase, metrics in rows:
             phrase = " ".join(unicodedata.normalize("NFC", phrase).split())
-            if not phrase:
-                continue
             raw += 1
             key = market, phrase.lower().replace("’", "'")
             group = groups.setdefault(key, dict(marketplace=market, term=phrase, listings=[], observations=[]))
             if listing and listing not in group["listings"]:
                 group["listings"].append(listing)
-            observation = dict(kind=kind, listing=listing, period=source.get("period"), metrics=metrics)
-            if not listing:
+            scores = {}
+            for label, field in columns.items():
+                if label in metrics:
+                    value = metric_value(field, metrics[label])
+                    if value is None:
+                        invalid.add(label)
+                    else:
+                        scores[field] = value
+            if kind == "target" and scores.get("clicks") and "orders" in scores:
+                scores["conversion"] = scores["orders"] / scores["clicks"]
+            observation = dict(kind=kind, listing=listing, period=period, metrics=metrics, signals=scores)
+            if not listing or period is None:
                 observation["source"] = i
-            if observation not in group["observations"]:
+            # Compare normalized numeric columns but retain unrecognized evidence.
+            other = {k: v for k, v in metrics.items() if columns.get(k) not in scores}
+            signature = (kind, observation.get("source", listing), period, tuple(sorted(scores.items())), tuple(sorted(other.items())))
+            if signature not in group.setdefault("_seen", set()):
+                group["_seen"].add(signature)
                 group["observations"].append(observation)
-    return dict(raw=raw, unique=len(groups), queries=list(groups.values()))
+        if invalid:
+            warnings.append(dict(source=i, issue="unparsed values omitted from ranking", columns=sorted(invalid)))
+    if not groups:
+        raise ValueError(f"no usable sources: {errors}")
+    queries = list(groups.values())
+    for q in queries:
+        del q["_seen"]
+    windows, shortlist = rank_pool(queries, limit, min_clicks)
+    return dict(raw=raw, unique=len(groups), errors=errors, warnings=warnings,
+                windows=windows, shortlist=shortlist, queries=queries)
 
 
 def brand_leads(profiles, target_words=()):
@@ -349,7 +504,7 @@ def brand_pattern(brands):
     for brand in brands:
         parts = tokens(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", brand))
         if parts and not re.search(r"[\u3400-\u9fff]", brand):
-            names.append(r"[ \t'’&.‐‑–-]*".join(map(re.escape, parts)))
+            names.append(r"[ \t'’&./‐‑–-]*".join(map(re.escape, parts)))
     if names:
         return re.compile(rf"(?<![{TOKEN_CLASS}])(?:{'|'.join(sorted(names, key=len, reverse=True))})(?![{TOKEN_CLASS}])", re.I)
 
@@ -506,7 +661,7 @@ def main() -> None:
         raise SystemExit("Expected an object")
     if data.get("mode") == "pool":
         try:
-            print(json.dumps(keyword_pool(data.get("sources")), ensure_ascii=False, default=str))
+            print(json.dumps(keyword_pool(data.get("sources"), data.get("limit", 20), data.get("min_clicks", 20)), ensure_ascii=False, default=str))
         except (ImportError, OSError, KeyError, ValueError) as error:
             raise SystemExit(str(error)) from error
         return
