@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.2.9）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.3.0）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -39,6 +39,10 @@ Exa 默认首选，Tavily 为错误/无结果回退；两家只在确需交叉�
 ## 3.2.5 Browser MCP 收尾核对
 
 按任务页 ID 记录关闭结果。不要关闭可能仍被其他对话使用的标签组。Codex 当前实测中，关闭一个任务页时组保留，关闭最后一个页面时空组消失；遇到组级确认且无法确认组内页面都归本任务所有时停止。详见[浏览器操作](references/access-details.md)。
+
+## 3.3.0 Browser MCP 新页导航超时恢复
+
+对 Linux.do 和可能较慢的登录态站点，先创建空白后台任务页并登记返回 ID，再按 ID 导航。导航超时时复用已知 ID 核实页面，不重复建页或枚举标签。此流程于 2026-12-25 在 Codex Browser MCP 的指定浏览器上实测通过一次，空白页创建成功，后续导航成功；Antigravity、Windows 未实测。具体规则见[浏览器操作](references/access-details.md)和[L 站流程](references/site-patterns/linux.do.md)。
 
 ## 3.2.9 按 agent 隔离标签组
 
