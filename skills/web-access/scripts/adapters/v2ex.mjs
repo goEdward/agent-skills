@@ -54,9 +54,10 @@ async function querySov2ex(query, options) {
   const { limit, minReplies, repliesPerTopic, sort, sov2exBase } = options;
   const size = Math.min(50, Math.max(limit * 3, 20));
   const params = new URLSearchParams({ q: query, size: String(size), sort, order: '0' });
-  const { start: ts, end } = discussionWindow(options);
-  if (Number.isFinite(ts)) params.set('gte', String(ts));
-  if (Number.isFinite(end)) params.set('lte', String(end - 1));
+  const { start: ts, end, timezone } = discussionWindow(options);
+  const margin = timezone !== 'UTC' && repliesPerTopic > 0 ? 86400 : 0;
+  if (Number.isFinite(ts)) params.set('gte', String(ts - margin));
+  if (Number.isFinite(end)) params.set('lte', String(end + margin - 1));
   const searchRes = await safeFetch(`${sov2exBase}/api/search?${params.toString()}`, {
     ...requestOptions(options),
   });
@@ -73,7 +74,16 @@ async function querySov2ex(query, options) {
     if (!(options.verifyCounts && repliesPerTopic > 0) && (s.replies || 0) < minReplies) continue;
     seen.add(s.id);
     const created = indexDay(s.created);
-    if (!inWindow(created, options)) continue;
+    const precise = typeof s.created === 'string' && s.created.length === 10 ? null : utcTime(s.created);
+    if (precise) {
+      if (!inWindow(precise, options)) continue;
+    } else if (options.since || options.until) {
+      if (!created) continue;
+      const day = Date.parse(created) / 1000;
+      if (margin) {
+        if (day < ts - margin || day >= end + margin) continue;
+      } else if ((options.since && created < options.since) || (options.until && created > options.until)) continue;
+    }
     const rawTitle = s.title || '';
     const rawContent = String(s.content || '');
     scored.push({
@@ -83,6 +93,7 @@ async function querySov2ex(query, options) {
         id: s.id,
         title: rawTitle,
         created: created || '',
+        createdAt: precise,
         replies: s.replies || 0,
         member: s.member || '',
         url: `https://www.v2ex.com/t/${s.id}`,
@@ -118,42 +129,53 @@ export async function searchV2ex(query, options = {}) {
     Math.min(3, concurrency),
     async (q) => querySov2ex(q, searchOpts),
   );
-  const { items: topics, dupes } = interleaveUnique(
+  const refill = repliesPerTopic > 0 && (minReplies > 0 || since || options.until);
+  const budget = refill ? limit + Math.min(limit, 50) : limit;
+  const { items: candidates, dupes } = interleaveUnique(
     batches.map((b) => b.hits),
-    (t) => t.id,
-    limit,
+    (t) => String(t.id),
+    budget,
   );
   const total = batches.reduce((sum, b) => sum + (b?.total || 0), 0);
 
-  if (!stopped && repliesPerTopic > 0 && topics.length) {
+  const topics = [];
+  let checked = 0, rejectedDate = 0, rejectedReplies = 0;
+  if (stopped || !repliesPerTopic) topics.push(...candidates.slice(0, limit));
+  else {
     const readDetail = discussionCache(options);
-    await timed('v2ex.read', runBounded,
-      topics,
-      Math.min(4, Math.max(1, concurrency)),
-      async (topic) => {
-        try {
-          const detail = await fetchV2exTopic(topic.id, {
-            ...options,
-            readDetail,
-            replies: repliesPerTopic,
-            v2exBase,
-          });
-          Object.assign(topic, detail, { created: detail.created || topic.created });
-          return detail;
-        } catch (err) {
-          topic.error = err.message;
-          topic.status = 'partial';
-          return topic;
+    await timed('v2ex.read', async () => {
+      while (topics.length < limit && checked < candidates.length) {
+        const wave = candidates.slice(checked, checked + limit - topics.length);
+        const { stopped: restricted } = await runBounded(wave, Math.min(4, Math.max(1, concurrency)),
+          async topic => {
+            checked++;
+            try {
+              const detail = await fetchV2exTopic(topic.id, { ...options, readDetail, replies: repliesPerTopic, v2exBase });
+              Object.assign(topic, detail, { created: detail.created || topic.created, createdAt: detail.createdAt || topic.createdAt });
+            } catch (err) {
+              topic.error = err.message;
+              topic.status = 'partial';
+            }
+            return topic;
+          }, res => Boolean(res?.error && RATE_LIMIT_RE.test(res.error)));
+        for (const topic of wave) {
+          if (topic.status === 'index_only') topics.push(topic);
+          else if (!inWindow(topic.createdAt, options)) {
+            rejectedDate++;
+            if (topic.error) queryErrors.push({ topic: topic.id, error: topic.error });
+          } else if (topic.error) topics.push(topic);
+          else if (topic.replies < minReplies) rejectedReplies++;
+          else topics.push(topic);
         }
-      },
-      (res) => Boolean(res?.error && RATE_LIMIT_RE.test(res.error)),
-    );
+        if (restricted) break;
+      }
+    });
   }
   return {
-    total, queryStats,
+    total, queryStats, checked, rejectedDate, rejectedReplies,
     ...(queryErrors.length ? { queryErrors } : {}),
     ...(queries.length > 1 ? { queries, deduped: dupes } : {}),
-    topics: topics.filter((t) => t.status === 'index_only' || t.error || t.replies >= minReplies),
+    topics,
   };
 }
 
@@ -197,12 +219,17 @@ export async function fetchV2exTopic(topicId, options = {}) {
   const [topicResult, repliesResult] = repliesPromise
     ? await Promise.allSettled([topicPromise, repliesPromise])
     : [await Promise.allSettled([topicPromise]).then((r) => r[0]), null];
-  if (topicResult.status === 'rejected') throw topicResult.reason;
+  if (topicResult.status === 'rejected') {
+    if (repliesResult?.status === 'rejected' && RATE_LIMIT_RE.test(repliesResult.reason.message))
+      throw repliesResult.reason;
+    throw topicResult.reason;
+  }
   const topic = topicResult.value;
   const item = {
     ...topic,
     id: Number(id),
     url: 'https://www.v2ex.com/t/' + id,
+    createdAt: utcTime(topic.created),
     created: utcTime(topic.created)?.slice(0, 10) || '',
     ...preview('content', topic.content, options.previewChars || 300, options),
     replyList: [],

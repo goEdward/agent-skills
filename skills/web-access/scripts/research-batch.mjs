@@ -40,7 +40,7 @@ function checkWearesellersBrowserOnly(policyPath) {
 }
 
 export async function runResearchBatch(spec, options = {}) {
-  discussionWindow(options);
+  const window = discussionWindow(options);
   const v2exQueries = normalizeQueries(spec.v2ex || []);
   const hnQueries = normalizeQueries(spec.hn || []);
   const wearesellersQueries = (spec.wearesellers || []).map((q) => String(q).trim()).filter(Boolean);
@@ -61,6 +61,7 @@ export async function runResearchBatch(spec, options = {}) {
         limit: options.limit ?? 6,
         since: options.since ?? '',
         until: options.until ?? '',
+        timezone: window.timezone,
         sort: options.sort === 'date' ? 'created' : options.sort || 'sumup',
         minReplies: options.minReplies ?? 0,
         repliesPerTopic: options.replies ?? 10,
@@ -85,6 +86,7 @@ export async function runResearchBatch(spec, options = {}) {
         limit: options.limit ?? 5,
         since: options.since ?? '',
         until: options.until ?? '',
+        timezone: window.timezone,
         sort: options.sort === 'created' ? 'date' : options.sort === 'date' ? 'date' : 'relevance',
         comments: options.comments ?? 6,
         mode: options.mode || 'spread',
@@ -164,6 +166,7 @@ export async function runResearchBatch(spec, options = {}) {
     ...(options.since ? { since: Object.fromEntries(keys.filter(key => key !== 'pages').map(key => [key, options.since])) } : {}),
     ...(options.until ? { until: Object.fromEntries(keys.filter(key => key === 'hn' || key === 'v2ex').map(key => [key, options.until])) } : {}),
     ...(options.since || options.until ? {
+      timezone: window.timezone,
       repliesUnknownDate: details.reduce((sum, row) => sum + (row.unknownDates || 0), 0),
       repliesOutsideWindow: details.reduce((sum, row) => sum + (row.outsideWindow || 0), 0),
     } : {}),
@@ -173,6 +176,8 @@ export async function runResearchBatch(spec, options = {}) {
       [source + 'Attempted', stats.filter(stat => stat.status !== 'skipped').length])),
     v2exQueries: v2exQueries.length,
     v2exTopics: out.v2ex?.topics?.length ?? 0,
+    ...(out.v2ex ? { v2exChecked: out.v2ex.checked, v2exRejectedDate: out.v2ex.rejectedDate,
+      v2exRejectedReplies: out.v2ex.rejectedReplies } : {}),
     v2exRepliesRetrieved: (out.v2ex?.topics || []).reduce((s, t) => s + (t.retrieved || 0), 0),
     v2exRepliesReturned: (out.v2ex?.topics || []).reduce((s, t) => s + (t.returned || 0), 0),
     v2exDeduped: out.v2ex?.deduped ?? 0,
@@ -357,6 +362,7 @@ async function main() {
       limit: { type: 'string' },
       since: { type: 'string' },
       until: { type: 'string' },
+      timezone: { type: 'string' },
       sort: { type: 'string' },
       'min-replies': { type: 'string' },
       replies: { type: 'string' },
@@ -383,7 +389,7 @@ async function main() {
         'Usage: node scripts/research-batch.mjs [targets] [options]',
         'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--url URL ...] [--stdin]',
         'WeAreSellers: browser only. Legacy --wearesellers-mode, --wearesellers-must, --wearesellers-terms do not grant access.',
-        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
+        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
         'Text budget includes coverage. Detail errors keep partial output and set exit code 1.',
         'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
       ].join('\n'),
@@ -406,6 +412,7 @@ async function main() {
     limit,
     since: v.since,
     until: v.until,
+    timezone: v.timezone,
     sort: v.sort,
     minReplies,
     replies,
