@@ -242,6 +242,21 @@ class InstallModes(unittest.TestCase):
                              "classifyUrlForJina", "手动登录", "不复用"):
                     self.assertIn(term, details)
 
+    def test_amazon_seller_discussions_require_three_default_communities(self):
+        base = self.repo / "skills/web-access"
+        guide = (base / "references/amazon-seller-discussions.md").read_text(encoding="utf-8")
+        self.assertIn("默认覆盖三个社区", guide)
+        self.assertIn("知无不言优先", guide)
+        self.assertIn("Amazon Seller Forums 与相关 Reddit 作为辅助来源", guide)
+        self.assertIn("仍要对后两处做窄范围查询", guide)
+        self.assertIn("每处至少做一次针对性查找", guide)
+        self.assertIn("用户明确限定来源时只查指定范围", guide)
+        for client in ("codex", "antigravity"):
+            route = (base / f"agents/{client}/rules/web-access-routing.md").read_text(encoding="utf-8")
+            self.assertIn("必须先查", route)
+            self.assertIn("Amazon Seller Forums", route)
+            self.assertIn("相关 Reddit", route)
+
     def test_domain_guidance_is_consistent_across_clients(self):
         report = self.install("--only", "web-access")
         domains = ["AI", "数码", "服装", "电商", "金融", "法律", "税务", "医疗", "交通", "新闻"]

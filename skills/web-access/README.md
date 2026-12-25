@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.2.3）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.2.4）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -31,6 +31,10 @@
 ## 3.2.3 可选 AI 搜索 API
 
 Exa 默认首选，Tavily 为错误/无结果回退；两家只在确需交叉验证时并发。密钥存于仓库外的 `~/.web-access/config.env`，安装器只检查服务商是否配置，不显示密钥。见[搜索 API 回退规则](references/search-source-routing.md#可选-ai-搜索-api-回退)。
+
+## 3.2.4 亚马逊卖家经验来源覆盖
+
+用户未限定来源时，卖家实操/经验默认检索知无不言、Amazon Seller Forums 和相关 Reddit。知无不言优先，后两处做辅助查询，即使知无不言已有相关结果也不跳过。政策、费用、资格、时限和买家商品问题沿用各自路由。详见[亚马逊卖家讨论指南](references/amazon-seller-discussions.md)。
 
 ## 3.2.2 多问题与跨社区检索
 
