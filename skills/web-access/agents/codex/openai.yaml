@@ -1,2 +1,5 @@
+interface:
+  display_name: "联网搜索 · Web Access"
+
 policy:
   allow_implicit_invocation: true

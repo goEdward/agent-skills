@@ -1,5 +1,5 @@
 interface:
-  display_name: "Amazon ST Search Terms"
+  display_name: "亚马逊ST搜索词生成 · Amazon  ST Backend Search Terms"
   short_description: "为指定 Amazon 站点生成并校验后台 Search Terms"
   default_prompt: "Use $amazon-st-search-terms to generate Amazon backend Search Terms for my target marketplace from my title, bullet points, and pasted competitor search-term data."
 
