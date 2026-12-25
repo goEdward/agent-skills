@@ -31,7 +31,7 @@ metadata:
 - 简单事实且权威出处明确时直查原文；空壳换同级原文。论坛、趋势、清单、跨语言、搜索受阻、来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。截图先提主张。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
 - 普通公开查询先看原生搜索是否可用；缺失或本轮失败时按[来源指南](references/search-source-routing.md)回退。已知来源直接读取，跨源核验才并发。
 - 登录评论用浏览器，预览不算精读。抽样与统计见[提取速查](references/reading.md)。
-- 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。禁为绕反爬启浏览器；只用任务新页，用后清理，等登录时除外。
+- 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。禁为绕反爬启浏览器；每次建页立刻记录实例和 ID，回复前逐页关闭并核对回执；仅等登录、验证或接管时保留并说明。
 
 ## 减少重复与验证
 
