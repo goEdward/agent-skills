@@ -89,3 +89,12 @@
 - 自定义 Responses 服务或网关下，Responses Lite 可能使用独立搜索调用，常规 Responses 路径则可能通过托管搜索工具工作。先核实本次会话实际暴露的工具，再观察请求是否发出及上游响应；标准 Responses 路径可作对照。不要仅因 Lite 下搜索失败就归因于 Lite 本身。单次隔离测试不自动授权修改正式配置。
 - 验证效果要确认实际发起搜索、来源可定位，并抽查链接或原文支持结果。出现工具调用但没有结果、回答含已知事实却没有搜索事件、或服务端报错，不算搜索成功。至少对一个时效查询和一个可核对具体原帖或版本的查询进行验证。
 - 用户讨论用于发现兼容性和排障线索。核对 Codex 版本、模型、Responses / Responses Lite、代理路径和站点结果，区分社区复现与本机回执。
+
+## 可选 AI 搜索 API 回退
+
+- 原生搜索工具在会话中缺失时，或本轮已明确失败时，不重复等待。先按任务检查已知来源和站点专用公开 API。需要广泛发现链接且已配置 API key 时，运行 `node scripts/search-api.mjs`，从 stdin 传入 JSON `{ "query": "..." }`。
+- Exa 为默认首选，当前官方免费计划写明每月 10 美元额度，约 2,500 次 Lite 搜索。Tavily 为备用，当前免费计划写明每月 1,000 API credits。额度会变化，维护时复核官网。[Exa 价格](https://exa.ai/pricing) · [Exa Search API](https://docs.exa.ai/reference/search) · [Tavily 价格](https://www.tavily.com/pricing) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+- 调用示例：`printf '%s' '{"query":"公开主题","provider":"auto"}' | node scripts/search-api.mjs`。查询通过 stdin 传入，不放在进程参数里。只发送可公开查询的最少文本。
+- 默认串行使用 Exa，只有请求失败或无结果时才尝试 Tavily。仅在问题开放、需要独立交叉核验或结果分歧会改变判断时，才显式并发两个已配置服务。不要把两个 API 当每次查询的固定动作。
+- API key 只从仓库外的 `~/.web-access/config.env` 读取，字段为 `EXA_API_KEY` 与 `TAVILY_API_KEY`。仓库模板只含空值。结果只用于发现候选来源，重要主张再读取原始页面核实。不要将账号、个人资料、私密 URL 或内部信息发送给搜索服务。
+- API 未配置或两家都失败时，退到站点专用检索；需要广泛发现时可按浏览器规则使用搜索页面。验证码或限制出现就停止。没有可用路径时明确报告缺口，不把模型记忆写成搜索结果。

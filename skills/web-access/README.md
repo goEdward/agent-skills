@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.2.2）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.2.3）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -28,6 +28,10 @@
 
 触发回归用“帮我查一下这篇官方文档中的费率表”验证联网选源，用“把下面这段文字改得简短些”验证离线跳过，用“只整理给定 HTML，不要联网”验证离线处理。
 
+## 3.2.3 可选 AI 搜索 API
+
+Exa 默认首选，Tavily 为错误/无结果回退；两家只在确需交叉验证时并发。密钥存于仓库外的 `~/.web-access/config.env`，安装器只检查服务商是否配置，不显示密钥。见[搜索 API 回退规则](references/search-source-routing.md#可选-ai-搜索-api-回退)。
+
 ## 3.2.2 多问题与跨社区检索
 
 “搜论坛看看大家用它干嘛、卡在等候怎么办”按用途和故障分别选词，默认尝试两个独立社区，核实原帖及后续反馈。“只查指定论坛”遵守来源范围，“只查官方支持地区”直读官方，“只整理给定文字”离线处理。原生搜索缺失时按[来源指南](references/search-source-routing.md#失败与缺口)选择站内检索或浏览器搜索。
@@ -56,10 +60,12 @@ Windows 和 macOS 使用同一套 Node.js 22+ 脚本。只读当前客户端挂�
 
 Browser MCP 无偏好时，单实例自动使用，多实例由 AI 列出名称让用户选择，可选记住、仅本次、跟随插件或每次询问。只在用户确认后用 `scripts/browser-preference.mjs` 存入本机配置。CDP 目标不唯一时单独选择目录，也可只用于本次。多实例用户可在客户端个人规则中指定扩展实例名（Codex 写在受管区之外，Antigravity 用独立本机规则）。插件名称与本地 CDP Profile 目录分开配置。新建、复用和清理参见[实例选择规则](references/access-details.md)。
 
-每台设备的浏览器类型、Profile 名称与 CDP 端口不同，配置统一保存在仓库外部：
+每台设备的浏览器类型、Profile 名称与 CDP 端口不同，配置统一保存在仓库外部。可选搜索 API 密钥也只保存在此文件：
 
 - **macOS / Linux**：`~/.web-access/config.env`
 - **Windows**：`%USERPROFILE%\.web-access\config.env`
+
+配置 AI 搜索时填写 `EXA_API_KEY` 与 `TAVILY_API_KEY`。默认 Exa 优先，失败或无结果时才回退 Tavily。`WEB_ACCESS_SEARCH_PROVIDER=auto` 使用同一顺序，也可显式指定 `exa` 或 `tavily`。显式并发需由用户请求或问题确实需要交叉核验时使用。不要将密钥复制到仓库、Skill 提示词或终端参数。
 
 新设备部署时，可运行仓库根目录的 `python3 setup.py --only web-access --init-secrets`（仅在 `~/.web-access/config.env` **不存在**时由 `templates/config.env.template` 创建），再按本机浏览器实际路径填写。个人私密站点经验可放 `~/.web-access/site-patterns/`（同名优先于仓库内置经验）。
 

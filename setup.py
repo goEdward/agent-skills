@@ -1352,6 +1352,8 @@ def inspect_local_secret_status(
             "WEB_ACCESS_DEBUG_PORT",
             "WEB_ACCESS_CHROME_ANCHOR_URL",
             "WEB_ACCESS_CHROME_ANCHOR_URLS",
+            "EXA_API_KEY",
+            "TAVILY_API_KEY",
         }
         has_configured = False
         for raw_line in text.splitlines():
@@ -1367,9 +1369,9 @@ def inspect_local_secret_status(
         if not has_configured:
             return (
                 "template_default",
-                "Public web search works immediately; if you need logged-in/JS external browser automation, "
-                "set WEB_ACCESS_BROWSER / WEB_ACCESS_BROWSER_PROFILE in config.env and enable remote debugging "
-                "(chrome://inspect/#remote-debugging).",
+                "Public source access remains available. Optional AI search fallback needs EXA_API_KEY or "
+                "TAVILY_API_KEY in config.env; Exa is preferred and Tavily is the fallback. For logged-in/JS "
+                "browser automation, set WEB_ACCESS_BROWSER / WEB_ACCESS_BROWSER_PROFILE and enable remote debugging.",
             )
         return ("configured", None)
 
@@ -1431,6 +1433,26 @@ def inspect_local_secret_status(
         except OSError:
             pass
     return ("configured", None)
+
+
+def inspect_search_api_config(path: Path) -> dict[str, Any]:
+    """Report configured search-provider names only, never API key values."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {"status": "config_missing", "providers": []}
+    except (OSError, UnicodeError):
+        return {"status": "config_unreadable", "providers": []}
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() in {"EXA_API_KEY", "TAVILY_API_KEY"}:
+            values[key.strip()] = value.strip().strip("\"'")
+    providers = [name for name, key in (("exa", "EXA_API_KEY"), ("tavily", "TAVILY_API_KEY")) if values.get(key)]
+    return {"status": "configured" if providers else "not_configured", "providers": providers}
 
 
 def check_node_version() -> tuple[bool, str]:
@@ -1990,6 +2012,9 @@ def run_verify(
                     }
                 )
 
+        if name == "web-access":
+            item["searchApis"] = inspect_search_api_config(Path.home() / ".web-access" / "config.env")
+
         checks.append(item)
 
     if any(skill["name"] == "web-access" for skill in selected_skills) and agent in ("all", "codex"):
@@ -2482,6 +2507,7 @@ def main() -> int:
         report_dependencies(summary, selected_names, quiet)
     if web and not args.uninstall and not args.rules_only:
         add_browser_mcp_report(summary, (c for c in CLIENTS if args.agent in ("all", c)))
+        summary["searchApis"] = inspect_search_api_config(Path.home() / ".web-access" / "config.env")
         if args.agent in ("all", "codex"):
             context_check = inspect_codex_context_window(CODEX_DIR / "config.toml")
             summary["codexContextWindow"] = context_check

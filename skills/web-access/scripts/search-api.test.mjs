@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { normalizeSearchResponse, searchConfig, searchWeb } from './search-api.mjs';
+
+const result = (title, url, extra = {}) => ({ title, url, ...extra });
+
+test('normalizes provider results and limits result fields', () => {
+  const rows = normalizeSearchResponse('exa', { results: [
+    result('Title', 'https://example.com/a', { highlights: ['A useful passage'] }),
+    result('Unsafe', 'javascript:alert(1)'),
+  ] });
+  assert.deepEqual(rows, [{ title: 'Title', url: 'https://example.com/a',
+    snippet: 'A useful passage', publishedDate: null, provider: 'exa' }]);
+});
+
+test('auto uses Exa first and falls back to Tavily on service failure', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes('exa.ai')) return { ok: false, status: 429, json: async () => ({ error: 'private detail' }) };
+    return { ok: true, status: 200, json: async () => ({ results: [result('Tavily result', 'https://tavily.example/a', { content: 'Snippet' })] }) };
+  };
+  const output = await searchWeb('public topic', { provider: 'auto', exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key', fetchImpl });
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /api\.exa\.ai\/search$/);
+  assert.equal(calls[0].options.headers['x-api-key'], 'exa-test-key');
+  assert.match(calls[1].url, /api\.tavily\.com\/search$/);
+  assert.equal(calls[1].options.headers.authorization, 'Bearer tavily-test-key');
+  assert.equal(output.provider, 'tavily');
+  assert.equal(output.fallback, true);
+  assert.equal(output.results[0].snippet, 'Snippet');
+  assert.doesNotMatch(JSON.stringify(output), /test-key|private detail/);
+});
+
+test('auto calls only Exa when it returns results', async () => {
+  const calls = [];
+  const output = await searchWeb('topic', { provider: 'auto', exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key',
+    fetchImpl: async (url) => { calls.push(url); return { ok: true, status: 200,
+      json: async () => ({ results: [result('Exa result', 'https://exa.example/a')] }) }; } });
+  assert.equal(calls.length, 1);
+  assert.equal(output.provider, 'exa');
+  assert.equal(output.fallback, false);
+});
+
+test('explicit parallel mode runs both providers and deduplicates URLs', async () => {
+  const started = [];
+  const output = await searchWeb('topic', { provider: 'both', exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key',
+    fetchImpl: async (url) => {
+      started.push(url);
+      const exa = url.includes('exa.ai');
+      return { ok: true, status: 200, json: async () => ({ results: [result(exa ? 'Exa' : 'Tavily',
+        exa ? 'https://example.com/a?utm_source=exa' : 'https://example.com/a', { content: exa ? 'A' : 'B' })] }) };
+    } });
+  assert.equal(started.length, 2);
+  assert.equal(output.results.length, 1);
+  assert.deepEqual(output.results[0].providers, ['exa', 'tavily']);
+});
+
+test('does not disclose keys in missing-key and request errors', async () => {
+  await assert.rejects(searchWeb('topic', { provider: 'auto' }), /No search API key configured/);
+  await assert.rejects(searchWeb('topic', { provider: 'exa', exaKey: 'exa-test-key',
+    fetchImpl: async () => ({ ok: false, status: 401, json: async () => ({ error: 'exa-test-key rejected' }) }) }),
+  error => error.message === 'exa search failed with HTTP 401' && !error.message.includes('exa-test-key'));
+});
+
+test('reads provider keys and preference from external config.env', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'web-search-config-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, '.web-access'));
+  fs.writeFileSync(path.join(home, '.web-access', 'config.env'),
+    'WEB_ACCESS_SEARCH_PROVIDER=auto\nEXA_API_KEY=exa-test-key\nTAVILY_API_KEY=tavily-test-key\n', { mode: 0o600 });
+  assert.deepEqual(searchConfig(home), { exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key', preference: 'auto' });
+});

@@ -98,6 +98,7 @@
 - 不希望写入全局规则和描述设置时加 `--no-rules`，已安装的规则保持原状。只处理规则时加 `--rules-only`。显式选中 sync-skills 也会加入维护规则，但单独指定该技能不会自动修改描述开关。
 - Codex CLI 0.176.0 起默认初始列表省略描述。普通用户可自行选择开启描述显示，安装 AI 不自动更改。自动维护 TOML 需要 Python 3.11+，无法安全合并时保留原文件并提示。只显示名称或打开描述都不保证命中。
 - 选中 web-access 时，Codex 安装验收会检查 `model_context_window` 是否为 262144（256 Ki tokens）。安装器只读检查，不会改动 config.toml；若用户请求设置，需明确单独修改并验证。
+- web-access 可选接入 Exa 与 Tavily，密钥只放仓库外的 `~/.web-access/config.env`。默认先用 Exa，失败或无结果再用 Tavily；安装检查只判断是否配置，不显示密钥值。未配置时仍可用站点专用检索和浏览器搜索。
 - 修改前在对应文件同级的 `.agent-skills-backups/` 存放本机快照。含私有数据，禁止提交或共享。规则同名冲突、备份校验失败、配置无法解析时检查报告，禁止强制覆盖。维护者仅在自有仓库中使用 `--maintainer`。
 - 按客户端卸载前先用 `python3 setup.py --agent codex --uninstall --dry-run` 预览，确认后去掉 `--dry-run`。Windows 用 `py -3`。卸载范围为该端全部受管挂载和规则，不能和 `--only` 合用。仅移除规则可追加 `--rules-only`。Codex 会移除受管区，若安装器改过 config.toml 且之后无变动，恢复原文件或移除安装器新建的文件。出现 `changed-since-install` 时保留现状，对照备份手动合并。用户密钥、备份和个人文件均保留。
 

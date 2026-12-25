@@ -370,6 +370,16 @@ class InstallModes(unittest.TestCase):
         installed = self.install("--agent", "codex", "--only", "web-access")
         self.assertEqual(installed["codexContextWindow"]["status"], "missing")
 
+    def test_search_provider_check_reports_names_without_key_values(self):
+        config = self.home / ".web-access/config.env"
+        config.parent.mkdir(parents=True)
+        original = b'EXA_API_KEY=exa-synthetic-secret\nTAVILY_API_KEY=tavily-synthetic-secret\n'
+        config.write_bytes(original)
+        installed = self.install("--agent", "codex", "--only", "web-access")
+        self.assertEqual(installed["searchApis"], {"status": "configured", "providers": ["exa", "tavily"]})
+        self.assertNotIn("synthetic-secret", json.dumps(installed))
+        self.assertEqual(config.read_bytes(), original)
+
     @unittest.skipUnless(sys.version_info >= (3, 11), "tomllib required")
     def test_maintainer_config_round_trip(self):
         original = b"[features] # test\r\nomit_skill_descriptions = true # keep\r\n[other]\r\nx=1\r\n"

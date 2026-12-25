@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "3.2.2"
+  version: "3.2.3"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -29,7 +29,7 @@ metadata:
 - 单独给产品或模型名按官方原文简介。实现按需查扩展，选型逐项查实测和失败案例。
 - 多个问题分别选词。开放题宽搜读样本，偏题结合原词补查。泛论坛调研默认尝试两个独立社区，按问题核对原文和反例。
 - 简单事实且权威出处明确时直查原文；空壳换同级原文。论坛、趋势、清单、跨语言、搜索受阻、来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。截图先提主张。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。指定来源不扩搜。
-- 普通公开查询优先 Codex 原生搜索，长页用 `fetch-clean.mjs`；跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。原生搜索缺失按来源指南回退站内或浏览器搜索。时效加 `--no-cache`；Jina 前读[隐私](references/access-details.md#jina)。
+- 普通公开查询先检查本会话 Codex 原生搜索；缺失或本轮失败时按[来源指南](references/search-source-routing.md)回退。已知来源直接读取，跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。长页读取用 `fetch-clean.mjs`。
 - 登录评论用浏览器，预览不算精读。抽样与统计见[提取速查](references/reading.md)。
 - 交互/登录读[浏览器操作](references/access-details.md)。指定与个人规则优先，其余默认用 Codex 内置浏览器；未登录或不可用改本地 CDP（读[CDP](references/cdp-api.md)），有 Browser skill 先加载。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
 
