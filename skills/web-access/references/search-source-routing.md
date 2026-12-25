@@ -88,4 +88,4 @@
 - 每个任务按会话内实际可用工具判断原生搜索是否存在。模型目录声明能力、配置值与用户环境结论均不能替代工具清单和调用回执。
 - 自定义 Responses 服务或网关下，Responses Lite 可能使用单独的搜索调用，服务端需支持并通过 `supports_standalone_web_search=true` 声明此能力。常规 Responses 路径通过托管 `web_search` 工具提供搜索。先在隔离进程验证服务端能力声明能否恢复搜索；标准 Responses 路径可作对照。不要仅因 Lite 下搜索失败就归因于 Lite 本身。单次隔离测试不自动授权修改正式配置。
 - 验证效果要确认实际发起搜索、来源可定位，并抽查链接或原文支持结果。出现工具调用但没有结果、回答含已知事实却没有搜索事件、或服务端报错，不算搜索成功。至少对一个时效查询和一个可核对具体原帖或版本的查询进行验证。
-- 用户讨论用于发现兼容性和排障线索。核对 Codex 版本、模型、Responses / Responses Lite、代理路径和站点结果，区分社区复现与本机回执。
+- 用户讨论用于发现兼容性和排障线索。核对 Codex 版本、模型、Responses / Responses Lite、代理路径和站点结果，区分社区复现与本机回执。2026-07 的 L 站案例分别提到 provider 名称影响工具暴露、网关缺失 /v1/alpha/search 返回 404、端点返回 401，以及本地网关注入 session ID 改坏请求。社区有人临时将 model_providers.<id>.name 改成 OpenAI 以暴露 web.run，也有人用请求过滤器补回 Responses web_search。这些只适用于特定版本和链路。provider 改名、请求注入和改模型目录都须隔离验证，先检查完整请求是否到达预期端点，再检查工具结果。见 [L 站·Responses Lite 搜索排障](https://linux.do/t/topic/2565293) 与 [L 站·Team token 搜索 401](https://linux.do/t/topic/2597373)。
