@@ -3151,6 +3151,20 @@ class PipelineTests(unittest.TestCase):
                     claim=text, claim_zh=chinese, verbatim_locations=["Item Highlights"]))
                 self.assertEqual(pipeline.run(d)["hard_pass"], valid)
 
+    def test_same_child_asin_cannot_supply_two_votes(self):
+        data = self.traced_input()
+        a, b = data["competitor_profiles"]
+        a.update(asin="EXAMPLE001", title="Pitcher")
+        b.update(asin=" example001 ", title="Pitcher with handle")
+        with self.assertRaisesRegex(ValueError, "duplicate competitor ASIN.*1 and 2"):
+            pipeline.run(data)
+        b["asin"] = "EXAMPLE002"
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+        for invalid in (123, "short", "EXAMPLE00?"):
+            b["asin"] = invalid
+            with self.assertRaisesRegex(ValueError, "child ASIN"):
+                pipeline.run(data)
+
     def test_competitor_support_uses_distinct_original_text(self):
         d = self.traced_input()
         d["competitor_bullets"] = [["Blue glass"], ["Blue glass"]]
@@ -3242,6 +3256,14 @@ class PipelineTests(unittest.TestCase):
                                encoding="utf-8", capture_output=True)
             self.assertEqual(p.returncode, code, p.stderr + p.stdout[:250])
             self.assertEqual("## Final Listing" in p.stdout, code == 0)
+
+    def test_discovery_respects_token_and_line_boundaries(self):
+        profiles = [dict(tier="A", title="14.2 inch clips", highlights="Red ExampleCo flowers")]
+        bullets = [["Green", "Leaves", "2,7m lange Girlande"]]
+        specs = [dict(term=t) for t in ("4.2 inch", "clip", "red flowers", "green leaves", "2,7 m", "---")]
+        specs.append(dict(term="garland", variants=["Girlande"]))
+        rows = kwfreq.discover(profiles, bullets, specs, limit=0, brand_re=kwfreq.brand_pattern(["ExampleCo"]))
+        self.assertEqual([r["coverage"] for r in rows], [0, 0, 0, 0, 1, 0, 1])
 
     def test_discovery_and_variants_preserve_bullet_benchmark(self):
         data = self.traced_input()

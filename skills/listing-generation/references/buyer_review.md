@@ -43,6 +43,13 @@ to a fabricated distinction, target frequency or unsupported benefit.
 
 ## Decide which comparisons matter
 
+For links, deduplicate by marketplace and child ASIN before fetching. Verify
+the selected variation on the page, exclude the target from competitors and
+keep the confirmed child ASIN in each competitor profile as `asin` (omit if
+unknown). Reuse the original fields from that read. History titles only locate
+pages. Check negation in context. Translated pages cannot establish native
+keyword usage for the marketplace.
+
 Deduplicate repeated records of the same listing or variation. Classify by
 form and buyer intent before mining terms. Record one reason per tier choice.
 
@@ -99,7 +106,9 @@ Bullet 3. For every perceived gap choose one action:
 - Omit or hold an unsupported suggestion. Never borrow it to match a competitor.
 
 Cut repeated answers that add no buying value. Before validation, check each
-factual clause in both languages. Could the source be true while
+factual clause in both languages. Map pack counts and measurements separately
+in both languages, even in one title (e.g. `Pack of 4` and `4.2 Inch`).
+Could the source be true while
 the claim is false? If so, remove or hold it. A finish does not imply a
 manufacturing method or lasting performance. A PASS checks syntax and selected
 claims only. Review BUYER_VALUE warnings within the existing repair budget.

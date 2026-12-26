@@ -235,12 +235,21 @@ def eligible_profiles(profiles, bullets):
         raise ValueError("competitor_profiles must align with competitor_bullets")
     indexes = []
     seen = {}
+    seen_asins = {}
     for index, profile in enumerate(profiles):
         if not isinstance(profile, dict) or profile.get("tier") not in ("A", "B", "C"):
             raise ValueError("each competitor profile requires tier A, B or C")
         if not all(isinstance(profile.get(key, ""), str) for key in ("title", "highlights", "brand")):
             raise ValueError("competitor title, highlights and brand must be strings")
         if profile["tier"] != "C":
+            asin = profile.get("asin", "")
+            if not isinstance(asin, str) or (asin.strip() and not re.fullmatch(r"[A-Za-z0-9]{10}", asin.strip())):
+                raise ValueError(f"competitor {index + 1} requires a 10-character child ASIN or an empty string")
+            asin = asin.strip().upper()
+            if asin in seen_asins:
+                raise ValueError(f"duplicate competitor ASIN in slots {seen_asins[asin]} and {index + 1}; deduplicate and realign slots")
+            if asin:
+                seen_asins[asin] = index + 1
             signature = tuple(tokens(" ".join([profile.get("title", ""), profile.get("highlights", ""),
                                                 flatten_competitor(bullets[index])])))
             if signature and signature in seen:
@@ -523,11 +532,12 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
                  for pos, key in enumerate(fields)}
     if brand_re:
         records = [tuple(brand_re.sub("\n", field) for field in row) for row in records]
+    # Share tokenization across candidates. Spaces bound tokens and newlines separate Bullets.
+    lines = [[[tokens(line) for line in field.splitlines()] for field in row] for row in records]
     phrases = {}
     for i in eligible if limit else []:
-        for field in records[i]:
-            for line in field.splitlines():
-                terms = tokens(line)
+        for field in lines[i]:
+            for terms in field:
                 for width in range(1, 6):
                     for j in range(len(terms) - width + 1):
                         span = terms[j:j + width]
@@ -538,11 +548,13 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
     candidates = {spec["term"]: spec.get("variants", []) for spec in specs}
     for phrase in common[:limit]:
         candidates.setdefault(phrase, [])
+    searchable = [["\n".join(" " + " ".join(line) + " " for line in field) for field in row]
+                  for row in lines]
     rows = []
     for phrase, variants in candidates.items():
-        forms = [phrase, *variants]
-        hits = {key: {i for i, row in enumerate(records)
-                      if alternative_phrase_count(row[pos], forms)}
+        forms = [" " + " ".join(parts) + " " for parts in map(tokens, [phrase, *variants]) if parts]
+        hits = {key: {i for i, row in enumerate(searchable)
+                      if any(form in row[pos] for form in forms)}
                 for pos, key in enumerate(fields)}
         matched = set().union(*hits.values())
         rows.append({"keyword": phrase, "coverage": len(matched.intersection(eligible)),
