@@ -675,6 +675,89 @@
           "status": "fixed",
           "target": "D5"
         },
+        "rule-file:references/search-source-routing.md:L10-14": {
+          "auditedAt": "2026-12-26",
+          "files": [
+            "skills/web-access/references/search-source-routing.md"
+          ],
+          "hash": "b74c3966863f",
+          "kind": "rule-file",
+          "lines": "10-14",
+          "note": "Distinguish required sources from exclusive and preferred sources.",
+          "status": "fixed",
+          "target": "references/search-source-routing.md"
+        },
+        "script-block:scripts/research-batch.mjs:L220-503": {
+          "anchor": "ec5a245be9d1",
+          "auditedAt": "2026-12-26",
+          "files": [
+            "skills/web-access/scripts/research-batch.mjs"
+          ],
+          "hash": "4d93a4e26b34",
+          "kind": "script-block",
+          "lines": "220-503",
+          "note": "Report visible page selections separately from retrieved pages and mark truncated excerpts.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 234,
+              "hash": "45b8fdc96a6b",
+              "name": "formatPageBlock",
+              "start": 220
+            },
+            {
+              "end": 253,
+              "hash": "d7b0764ebacc",
+              "name": "pageExcerpts",
+              "start": 235
+            },
+            {
+              "end": 259,
+              "hash": "090b0f535a16",
+              "name": "formatWearesellersBlock",
+              "start": 254
+            },
+            {
+              "end": 285,
+              "hash": "58c0bb3c49e1",
+              "name": "allocateBudgets",
+              "start": 260
+            },
+            {
+              "end": 390,
+              "hash": "afb86635708a",
+              "name": "formatResearchBatchText",
+              "start": 286
+            },
+            {
+              "end": 399,
+              "hash": "753836591b63",
+              "name": "parsePositiveIntFlag",
+              "start": 391
+            },
+            {
+              "end": 408,
+              "hash": "d006cab2e95a",
+              "name": "parseNonNegativeIntFlag",
+              "start": 400
+            }
+          ],
+          "target": "scripts/research-batch.mjs:L220-503"
+        },
+        "script-block:scripts/research-batch.mjs:L42-218": {
+          "anchor": "88aeb66fa84d",
+          "auditedAt": "2026-12-26",
+          "files": [
+            "skills/web-access/scripts/research-batch.mjs"
+          ],
+          "hash": "137f40993018",
+          "kind": "script-block",
+          "lines": "42-218",
+          "note": "Validate batch filters before requests and forward reply keywords and page context.",
+          "status": "fixed",
+          "symbols": [],
+          "target": "scripts/research-batch.mjs:L42-218"
+        },
         "script-block:scripts/search-api.mjs:L146-163": {
           "anchor": "7d5d3f63a3bd",
           "auditedAt": "2026-12-26",

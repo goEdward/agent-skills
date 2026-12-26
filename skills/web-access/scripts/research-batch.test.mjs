@@ -118,6 +118,8 @@ test('research-batch validates numeric flags, respects small maxChars budgets, a
   }
 
   for (const badArgs of [
+    ['--url', 'https://example.org/', '--match', '['],
+    ['--url', 'https://example.org/', '--context=-1'],
     ['--hn', 'test', '--max-chars', 'abc'],
     ['--hn', 'test', '--max-chars', '0'],
     ['--hn', 'test', '--limit=-1'],
@@ -250,4 +252,50 @@ test('local calendar windows are applied before sampling and validated before di
   await search('America/New_York','2026-03-08');
   await search('America/New_York','2026-11-01');
   assert.deepEqual(seen.map(f=>{const [a,b]=f.match(/\d+/g).map(Number);return (b-a)/3600;}),[24,23,25]);
+});
+
+test('batch checks incompatible filters before dispatching any channel', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ hits: [] }));
+  for (const filter of [{ mode: 'unknown' }, { mode: 'keyword' }, { mode: 'keyword', keyword: ' ' },
+    { outline: true, tables: true }, { match: '[' }, { context: -1 }]) {
+    await assert.rejects(runResearchBatch({ hn: ['topic'], urls: ['https://docs.example.org/'] },
+      { useCache: false, ...filter }));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('keyword applies to both forums while match and context apply to static pages', async t => {
+  const topic = { id: 20, replies: 2, title: 'Topic' };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('sov2ex.com')) return Response.json({ hits: [{ _source: topic }], total: 1 });
+    if (url.includes('/topics/show')) return Response.json([topic]);
+    if (url.includes('/replies/show')) return Response.json([{ id: 1, content: 'other' }, { id: 2, content: 'Signal' }]);
+    if (url.includes('/api/v1/search')) return Response.json({ hits: [{ objectID: '30' }] });
+    if (url.includes('/items/30')) return Response.json({ id: 30, type: 'story', children: [
+      { id: 31, author: 'a', text: 'signal' }, { id: 32, author: 'b', text: 'other' }] });
+    return new Response('first\nsecond\nthird\nmatch\nfifth\nsixth\nlast', { headers: { 'Content-Type': 'text/plain' } });
+  });
+  const spec = { v2ex: ['topic'], hn: ['topic'], urls: ['https://docs.example.org/'] };
+  const output = await runResearchBatch(spec, { useCache: false, mode: 'keyword', keyword: 'signal', match: 'match', context: 3 });
+  assert.deepEqual(output.errors, {});
+  assert.deepEqual(output.hn[0].comments.map(r => r.id), [31]);
+  assert.deepEqual(output.v2ex.topics[0].replyList.map(r => r.id), [2]);
+  assert.equal(output.pages.pages[0].outputLines, 7);
+});
+
+test('text preserves complete selections and distinguishes visible page previews from fetch counts', () => {
+  const pages = ['short', 'first'.repeat(500), 'second'.repeat(500)].map((text, i) =>
+    ({ id: i + 1, title: 'Page', url: 'https://example.org/' + i, status: 200, text, truncated: i > 0 }));
+  const result = { pages: { pages, coverage: { inputs: 3, returned: 3 } },
+    coverage: { pageInputs: 3, pagesReturned: 3, hnQueries: 0, hnItems: 0 } };
+  for (const budget of [1700, 9000]) {
+    const text = formatResearchBatchText(result, budget);
+    assert.ok(text.length <= budget);
+    for (const term of ['short', 'first', 'second', '[truncated]']) assert.ok(text.includes(term));
+    const counts = JSON.parse(text.split('## Coverage\n').at(-1));
+    assert.deepEqual(counts.displayedPages, { full: 1, fragments: 2 });
+    assert.equal(counts.pagesReturned, 3);
+    assert.equal(counts.hnQueries, undefined);
+    assert.equal(result.coverage.hnQueries, 0);
+  }
 });

@@ -49,6 +49,23 @@ export async function runResearchBatch(spec, options = {}) {
     throw new Error('Expected at least one --v2ex, --hn, --wearesellers, or --url target');
   }
 
+  // Validate shared options before any channel starts network work.
+  if (v2exQueries.length || hnQueries.length) {
+    if (!['first', 'last', 'spread', 'author', 'keyword', 'all'].includes(options.mode ?? 'spread'))
+      throw Error('Invalid --mode');
+    if (options.mode === 'keyword' && (typeof options.keyword !== 'string' || !options.keyword.trim()))
+      throw Error('Expected --keyword TEXT');
+  }
+  let match = options.match ?? null;
+  if (urls.length) {
+    if (options.outline && (options.tables || options.match)) throw Error('Use --outline separately');
+    if (options.match != null && !(options.match instanceof RegExp)) {
+      if (typeof options.match !== 'string' || !options.match.trim()) throw Error('Invalid --match');
+      try { match = new RegExp(options.match, 'i'); } catch { throw Error('Invalid --match regex'); }
+    }
+    if (options.context != null && (!Number.isSafeInteger(options.context) || options.context < 0))
+      throw Error('Invalid --context');
+  }
   const rawConcurrency = options.concurrency === undefined ? 4 : Number(options.concurrency);
   const concurrency = Math.max(1, Math.min(8, Number.isFinite(rawConcurrency) && rawConcurrency > 0 ? rawConcurrency : 4));
   const tasks = [];
@@ -67,6 +84,7 @@ export async function runResearchBatch(spec, options = {}) {
         repliesPerTopic: options.replies ?? 10,
         verifyCounts: Boolean(options.verifyCounts),
         mode: options.mode || 'spread',
+        keyword: options.keyword,
         previewChars: options.previewChars,
         concurrency: Math.min(3, concurrency),
         useCache: options.useCache !== false,
@@ -90,6 +108,7 @@ export async function runResearchBatch(spec, options = {}) {
         sort: options.sort === 'created' ? 'date' : options.sort === 'date' ? 'date' : 'relevance',
         comments: options.comments ?? 6,
         mode: options.mode || 'spread',
+        keyword: options.keyword,
         previewChars: options.previewChars,
         concurrency: Math.min(4, concurrency),
         useCache: options.useCache !== false,
@@ -136,7 +155,8 @@ export async function runResearchBatch(spec, options = {}) {
         cacheDir: options.cacheDir,
         outline: Boolean(options.outline),
         tables: Boolean(options.tables),
-        match: options.match || null,
+        match,
+        context: options.context ?? 1,
         timeoutMs: options.timeoutMs,
       }),
     );
@@ -197,13 +217,38 @@ export async function runResearchBatch(spec, options = {}) {
   return { ...out, queryStats, coverage };
 }
 
-function formatPageBlock(page) {
-  const head = `=== [PAGE ${page.status ?? 'ERR'}] ${page.title || page.source || ''} ===\nURL: ${page.url || page.source || ''}`;
+function formatPageBlock(page, spans) {
+  const head = `=== [PAGE ${page.status ?? 'ERR'} #${page.id}] ${page.title || page.source || ''} ===\nURL: ${page.url || page.source || ''}`;
   if (page.sameUrlAs) return `${head}\n[sameUrlAs #${page.sameUrlAs}]`;
   if (page.sameContentAs) return `${head}\n[sameContentAs #${page.sameContentAs}]`;
   if (page.error) return `${head}\nError: ${page.error}`;
   const note = page.similarTo ? ` | similarTo=#${page.similarTo}` : '';
-  return `${head}\nCache: ${page.fromCache ? 'HIT' : 'MISS'} | Chars: ${page.selectedChars ?? page.text?.length ?? 0}${note}\n${page.text || ''}`;
+  const body = page.text || '';
+  const prefix = `${head}\nCache: ${page.fromCache ? 'HIT' : 'MISS'} | Fetched: ${body.length}/${page.selectedChars ?? body.length}${page.truncated ? ' [truncated]' : ''}${note}\n`;
+  if (body.trim()) spans.push({ bodyStart: prefix.length + body.length - body.trimStart().length,
+    bodyEnd: prefix.length + body.length, truncated: page.truncated });
+  return prefix + body;
+}
+
+// Give each page a readable excerpt only when its heading and body can fit.
+// Otherwise retain the ordered fallback and its omission count.
+function pageExcerpts(blocks, spans, limit, onVisible) {
+  if (blocks.length < 2) return;
+  const room = limit - 2 * (blocks.length - 1);
+  const needs = blocks.map(block => block.length);
+  if (needs.reduce((sum, n) => sum + n, 0) <= room) return;
+  const marker = '\n… [truncated]';
+  const partial = needs.map((n, i) => spans[i][0]?.truncated ? n : 0);
+  const available = room - needs.reduce((sum, n, i) => sum + n - partial[i], 0);
+  if (available <= 0) return;
+  const shares = allocateBudgets(partial, available);
+  if (partial.some((n, i) => n > shares[i] && shares[i] < spans[i][0].bodyStart + 120 + marker.length)) return;
+  return blocks.map((block, i) => {
+    const cut = shares[i] < partial[i];
+    const text = cut ? clipText(block, shares[i] - marker.length) : block;
+    onVisible(i, text.length);
+    return cut ? text + marker : text;
+  }).join('\n\n');
 }
 
 function formatWearesellersBlock(item) {
@@ -278,15 +323,18 @@ export function formatResearchBatchText(result, maxChars = 8000) {
   }
 
   const visible = {};
+  let displayedPages;
   const needs = {};
   const formattedByChannel = new Map();
   for (const ch of channels) {
     const forum = ch.key === 'v2ex' || ch.key === 'hn';
     const spans = ch.items.map(() => []);
     const blocks = ch.items.map((item, i) => ch.format(item, spans[i]));
-    if (forum) {
+    if (forum || ch.key === 'pages') {
       const max = spans.reduce((count, rows) => count + rows.length, 0);
-      const counts = visible[ch.key] = { full: max, fragments: max };
+      const counts = { full: max, fragments: max };
+      if (forum) visible[ch.key] = counts;
+      else { displayedPages = counts; ch.spans = spans; }
       ch.onVisible = (index, chars) => {
         for (const row of spans[index]) {
           if (chars <= row.bodyStart || row.bodyEnd <= row.bodyStart) continue;
@@ -306,11 +354,20 @@ export function formatResearchBatchText(result, maxChars = 8000) {
     needs[errorKey] = String(error).length;
   }
   // Reserve the widest possible counters before allocating the text budget.
+  // Keep the JSON contract intact. Omit only counters for unused channels in text.
+  const coverage = { ...result.coverage };
+  for (const key of Object.keys(coverage)) {
+    const source = key.match(/^(wearesellers|v2ex|hn|page)/)?.[0];
+    if (source && coverage[key] === 0 && result.coverage[source === 'page' ? 'pageInputs' : source + 'Queries'] === 0)
+      delete coverage[key];
+  }
   const renderFooter = () => '## Coverage\n' + JSON.stringify({
-    ...result.coverage, ...(result.queryStats && Object.keys(result.queryStats).length ? { queries: result.queryStats } : {}),
+    ...coverage, ...(result.queryStats && Object.keys(result.queryStats).length ? { queries: result.queryStats } : {}),
+    ...(displayedPages && { displayedPages }),
     ...(Object.keys(visible).length ? { displayedReplies: visible } : {}),
   }) + '\n';
   const footer = renderFooter();
+  if (displayedPages) displayedPages.full = displayedPages.fragments = 0;
   for (const counts of Object.values(visible)) counts.full = counts.fragments = 0;
   const overhead = channels.reduce((sum, ch) => sum + ch.header.length + 3, footer.length);
   if (overhead >= maxChars) {
@@ -324,7 +381,8 @@ export function formatResearchBatchText(result, maxChars = 8000) {
     const blocks = formattedByChannel.get(ch.key);
     const limit = alloc[ch.key];
     const body = !limit ? '' : ch.error != null ? clipText(ch.error, limit)
-      : formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, limit, ch.onVisible);
+      : (ch.spans && pageExcerpts(blocks, ch.spans, limit, ch.onVisible))
+        ?? formatBudgetedBlocks(ch.items, (_item, idx) => blocks[idx], ch.summarize, limit, ch.onVisible);
     return ch.header + '\n' + body;
   });
   return [...sections, renderFooter()].join('\n\n');
@@ -376,6 +434,8 @@ async function main() {
       outline: { type: 'boolean' },
       tables: { type: 'boolean' },
       match: { type: 'string' },
+      context: { type: 'string' },
+      keyword: { type: 'string' },
       'no-cache': { type: 'boolean' },
       refresh: { type: 'boolean' },
       'cache-dir': { type: 'string' },
@@ -389,9 +449,9 @@ async function main() {
         'Usage: node scripts/research-batch.mjs [targets] [options]',
         'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--url URL ...] [--stdin]',
         'WeAreSellers: browser only. Legacy --wearesellers-mode, --wearesellers-must, --wearesellers-terms do not grant access.',
-        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread] [--verify-counts]',
+        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread|first|last|author|keyword|all] [--keyword TEXT] [--verify-counts]',
         'Text budget includes coverage. Detail errors keep partial output and set exit code 1.',
-        'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
+        'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--context N] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
       ].join('\n'),
     );
     return;
@@ -428,6 +488,8 @@ async function main() {
     outline: Boolean(v.outline),
     tables: Boolean(v.tables),
     match: v.match,
+    context: parseNonNegativeIntFlag('context', v.context, 1),
+    keyword: v.keyword,
     useCache: !v['no-cache'],
     refresh: Boolean(v.refresh),
     cacheDir: v['cache-dir'],
