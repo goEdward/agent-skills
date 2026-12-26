@@ -67,6 +67,7 @@ file, for example:
 ```json
 {
   "mode": "plan",
+  "compact": true,
   "competitor_profiles": [{"tier":"A","brand":"","title":"Paper Stars","highlights":"For winter parties"}],
   "competitor_bullets": [["Fold the paper stars"]],
   "keyword_candidates": [{"term":"paper star","variants":["paper stars"]}]
@@ -87,8 +88,11 @@ final pipeline uses the same counting functions and recomputes the benchmark.
 Skip this calculation when there is no eligible comparison data, and for
 `title_highlights`; it is not an extra generation mode.
 
-Resolve any `brand_review` items before ranking. Inspect discovery by tier and
-field. Use `available_by_field` as the denominator
+Resolve any `brand_review` items before ranking. With `compact: true`, read
+`discovery.rows` using `discovery.columns` and the shared `eligible` and
+`available_by_field` counts. An empty list means no candidates. The benchmark
+is unchanged. Omit `compact` for the original per-row format. Inspect discovery
+by tier and field. Use `available_by_field` as the denominator
 for each field. Count distinct A/B listings, never a sum of fields. Common phrases are review suggestions. Reject
 unsupported or redundant terms and record why. Never promote a discovery-only
 hit to a required placement. Use explicit variants in both passes. Preserve

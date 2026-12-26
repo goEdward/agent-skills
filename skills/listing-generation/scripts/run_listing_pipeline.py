@@ -748,6 +748,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
 
     claims: list[dict[str, object]] = []
     unsupported_sources = []
+    anchor_cache = {}
     unresolved_fact_fields: list[str] = []
     unresolved_locations: set[str] = set()
     for field, raw in fact_by_field.items():
@@ -794,7 +795,8 @@ def compact_parts(data: dict[str, object]) -> tuple[
         evidence = str(decision["value"])
         if traced and raw["basis"] == "consensus":
             missing = [i + 1 for i in eligible if consensus.present(raw["competitors"][i])
-                       and not evidence_review.supported_by(decision["value"], profiles[i], records[i], marketplace)]
+                       and not evidence_review.supported_by(decision["value"], profiles[i], records[i],
+                                                            marketplace, anchor_cache=anchor_cache)]
             if missing:
                 unsupported_sources.extend(f"{field}: competitor {i}" for i in missing)
                 continue

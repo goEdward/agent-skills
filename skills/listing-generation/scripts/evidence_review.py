@@ -131,18 +131,42 @@ def _anchors(text):
             yield word
 
 
-def supported_by(value, profile, bullets, market="US"):
+_EXCLUDED_BEFORE = re.compile(
+    r"\b(?:no|without|ohne|kein\w*|nicht|not(?: contain| include)?) (?:led |aa |aaa )?$")
+_EXCLUDED_AFTER = re.compile(
+    r" (?:required |needed |benötigt |erforderlich |betrieben )?(?:not (?:included|supplied|provided)|"
+    r"(?:lieferumfang )?nicht (?:lieferumfang )?(?:enthalten|mitgeliefert|inbegriffen))\b")
+
+
+def _source_support(part, sources):
+    # Require one phrase in source order. A nearby count cannot supply a different unit.
+    phrase = " ".join(_anchors(part))
+    if not phrase:
+        return False
+    match = re.compile(r"(?<!\S)" + re.escape(phrase) + r"(?!\S)")
+    supported = False
+    for line, words in sources:
+        for hit in match.finditer(words):
+            if (_EXCLUDED_BEFORE.search(words[:hit.start()])
+                    or _EXCLUDED_AFTER.match(words, hit.end())):
+                return False  # A separate mention cannot override an explicit exclusion.
+            if not contradicts(str(part), line, compare_counts=False):
+                supported = True
+    return supported
+
+
+def supported_by(value, profile, bullets, market="US", *, anchor_cache=None):
     """Check a common value against each original listing, not its generated summary."""
     sources = [profile.get("title", ""), profile.get("highlights", ""), *bullets]
     if type(value) is int:
         sources = [vf._strip_latin_non_count_specs(line, market) for line in sources]
-    for part in value if isinstance(value, list) else [value]:
-        required = set(_anchors(part))
-        if not required or not any(required <= set(_anchors(line)) and
-                                   not contradicts(str(part), line, compare_counts=False)
-                                   for line in sources):
-            return False
-    return True
+    # Key by the actual text after count-specific masking. Never retain seller input across runs.
+    cache = {} if anchor_cache is None else anchor_cache
+    for line in sources:
+        if line not in cache:
+            cache[line] = " ".join(_anchors(line))
+    normalized = [(line, cache[line]) for line in sources]
+    return all(_source_support(part, normalized) for part in (value if isinstance(value, list) else [value]))
 
 
 def _key(text):

@@ -27,7 +27,7 @@ Generate non-media Amazon US and DE listings under the Title and Item Highlights
 - **Target/Competitor Mode（独立于 Scope，低优先级标记不覆盖显式模式）**：
   1. 显式模式优先：“竞品共识模式”/`consensus_only` 选 `consensus_only`；“目标模式”/`target_anchored` 选 `target_anchored`。显式 `target_anchored` 无可绑定完整目标块时停止澄清，绝不静默回退 `consensus_only`；显式 `consensus_only` 若带目标标记，保持 `consensus_only` 并将标记视为非绑定元数据。
   2. 否则，“子 ASIN”、“指定子体”、“待售子体”、“目标产品”或等效独立/结构标记绑定其后首个完整商品块并选 `target_anchored`（不得从商品 Title/Bullet/竞品文案提取；标记可独立成行或在更早消息，目标块无需含 ASIN）。
-  3. 无显式模式或目标标记时，多个商品块选 `consensus_only`（单独“产品1”不作目标标记）。
+  3. 无显式模式或目标标记时，多个商品块选 `consensus_only`（单独“产品1”不作目标标记）。仅一款且明确是待写商品或要迁移的原稿时选 `target_anchored`。仅有一个竞品不能建立共识，不推定为自有商品。身份不明时只问这款是否为目标，并合并询问尚缺的站点或资料。
   目标块绑定后其余未标记块为竞品；起草前记录已判定模式、目标块（如有）与竞品块。
 
 ## Workflow
@@ -45,7 +45,7 @@ Read each applicable reference completely once while available in context (rerea
 3. Draft only scope-selected fields directly in the target language (English for US; German for DE without an English intermediate draft). Complete competitor comparison, buyer review, fact/risk review and the native-copy gate before building Simplified Chinese translations and exact mappings; do not infer new facts while translating.
 4. Build the compact `schema_version: 2`, `traceable: true` payload from `core_generation.md` (omit defaults; run `scripts/run_listing_pipeline.py --help` only for uncommon optional fields) with non-empty Simplified Chinese translations for all selected fields, then run one complete pipeline.
 5. Repair per `core_generation.md` within at most three full runs per attempt. Never rerun unchanged input or bypass hard gates; stop and report unresolved blockers at the limit.
-6. Deliver compact output directly in chat. When a real Title/Item Highlights tradeoff remains, provide one recommended paired option and at most two paired backups, each independently validated and labeled by strategy (no mix-and-match or cosmetic paraphrases). Preserve the pipeline-rendered optimization conclusion, seller confirmation block (A claims, held B claims, pending P facts, copyable reply), compact audit, complete source fields, and all required Chinese translations without replacing them with a summary or an extra free-form optimization report. Do not create persistent files unless asked; clarify only for blocking conditions in `core_generation.md`.
+6. Deliver once in chat. For an explicit full audit, follow `full_audit.md` instead of appending a second report. Otherwise preserve the pipeline-rendered optimization conclusion, seller confirmation block (A claims, held B claims, pending P facts, copyable reply), compact audit, complete source fields and all required Chinese translations. When a real Title/Item Highlights tradeoff remains, provide one recommended pair and at most two backups, each independently validated and labeled by strategy. Do not mix pairs or add cosmetic variants. Do not create persistent files unless asked.
 
 ## Bundled Scripts
 

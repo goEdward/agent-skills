@@ -691,6 +691,18 @@ class KeywordTests(unittest.TestCase):
         self.assertEqual(validate_final.keyword_count("1-5 mm", spec), 1)
         self.assertEqual(validate_final.keyword_count("1.5mm", spec), 1)
 
+    def test_german_pack_counts_are_not_grades_or_dimensions(self):
+        for form in ("4er Set", "4er-Pack", "4er‑Set"):
+            title = form + " schwarze Haken"
+            self.assertEqual(validate_final.latin_counts_near_terms(title, ["Haken"], marketplace="DE"), [4])
+            for zh, valid in (("4个黑色挂钩", True), ("黑色挂钩，4件套", True),
+                              ("黑色挂钩", False), ("3个黑色挂钩", False)):
+                results = []
+                validate_final.translation_consistency(results, "Title", title, zh, [], "DE")
+                self.assertEqual(not any(r.level == "FAIL" for r in results), valid, (title, zh))
+        for text in ("304er Edelstahl Haken", "X4er-Set Haken", "4er Serie Haken"):
+            self.assertEqual(validate_final.latin_counts_near_terms(text, ["Haken"], marketplace="DE"), [])
+
     def test_blank_competitors_do_not_count_as_keyword_absence(self):
         originals = ["pitcher pitcher pitcher"] * 3
         expected = kwfreq.bullet_metrics(["pitcher"], originals)
@@ -3180,6 +3192,31 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(pipeline.evidence_review.supported_by(2, {}, ["2 cm wide"]))
         self.assertFalse(pipeline.evidence_review.supported_by("Machine washable", {}, ["Not machine washable"]))
 
+    def test_consensus_needs_local_support_and_respects_exclusions(self):
+        check = pipeline.evidence_review.supported_by
+        for market, text, valid, invalid in (
+            ("DE", "180 cm lang mit 70 Zweigen", "180 cm", "70 cm"),
+            ("DE", "12 LED-Lichter mit 6 Modi", "6 Modi", "6 LED-Lichter"),
+            ("DE", "Enthält keine LED-Lichter", "keine LED-Lichter", "LED-Lichter"),
+            ("DE", "Enthält keine AA-Batterien", "keine AA-Batterien", "Batterien"),
+            ("DE", "Batterien erforderlich (nicht mitgeliefert)", "nicht mitgeliefert", "Batterien"),
+            ("DE", "Ohne Bohren", "ohne Bohren", "Bohren"),
+            ("DE", "Lampe mit 2 AA-Batterien betrieben (nicht im Lieferumfang enthalten)", "Lampe", "AA-Batterien"),
+            ("US", "Does not contain lights", "does not contain lights", "lights"),
+            ("US", "Wood lid with plastic handle", "wood lid", "wood handle"),
+            ("US", "Two clips in four colors", "2 clips", "4 clips"),
+            ("US", "Stand included, batteries not included", "stand", "batteries"),
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(check(valid, {}, [text], market))
+                self.assertFalse(check(invalid, {}, [text], market))
+        self.assertFalse(check("Batterien", {"title": "Schont die Batterien"},
+                               ["Batterien nicht enthalten"], "DE"))
+        cache = {}
+        for value, line, valid in (("2 cm", "2 cm", True), (2, "2 cm", False),
+                                   ("lights", "lights included", True), ("lights", "no lights", False)):
+            self.assertEqual(check(value, {}, [line], anchor_cache=cache), valid)
+
     def test_competitor_copy_is_field_scoped(self):
         for key in ("title", "highlights"):
             d = self.traced_input()
@@ -3287,6 +3324,15 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(report["discovery"][2]["coverage"], 2)
         self.assertEqual(report["discovery"][2]["by_tier"], {"A": 1, "B": 1, "C": 1})
         self.assertEqual(report["benchmark"][2]["counts"], [0, 1])
+        compact = kwfreq.compact_discovery(report["discovery"])
+        self.assertEqual(kwfreq.compact_discovery([]), [])
+        self.assertEqual(len(compact["rows"]), len(report["discovery"]))
+        for row, original in zip(compact["rows"], report["discovery"]):
+            entry = dict(zip(compact["columns"], row))
+            self.assertEqual(dict(keyword=entry["keyword"], coverage=entry["coverage"],
+                                  eligible=compact["eligible"], available_by_field=compact["available_by_field"],
+                                  by_tier={t: entry["tier_" + t] for t in "ABC"},
+                                  by_field={f: entry[f] for f in ("title", "highlights", "bullets")}), original)
         result = pipeline.run(data)
         self.assertTrue(result["hard_pass"])
         self.assertEqual(result["keyword_benchmark"], report["benchmark"][:1])

@@ -161,9 +161,11 @@ fact a `basis` and record the normalized input separately from final prose:
   explicit empty set for a known absence under set_intersection. Do not
   shorten this array to supporting sources. In full scope use aligned
   `competitor_profiles` and `competitor_bullets` per full_listing_rules.md.
-  Keep each common value short and directly locatable within a title,
-  highlight or individual Bullet of every supporting listing. Split combined
-  claims and verify context, negation and variants against the original.
+  Use short phrases in source order within a title, highlight or individual
+  Bullet of every supporting listing. Keep counts with their nouns and units.
+  Split combined claims. Check exclusions across fields, the selected variant
+  against family options, and product dimensions against fit limits. A required
+  accessory may be sold separately. Never infer inclusion from a keyword hit.
   In title-only migration, use legacy target facts. For separate competitor
   evidence include original Title/Highlights profiles only, never Bullets.
 - `calculation`: supported for an estimated centered end drop only. Use

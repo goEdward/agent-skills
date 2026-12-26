@@ -565,6 +565,19 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
     return rows
 
 
+def compact_discovery(rows):
+    """Factor out shared denominators without dropping candidates or changing their order."""
+    if not rows:
+        return []
+    return {
+        "eligible": rows[0]["eligible"],
+        "available_by_field": rows[0]["available_by_field"],
+        "columns": ["keyword", "coverage", "tier_A", "tier_B", "tier_C", "title", "highlights", "bullets"],
+        "rows": [[r["keyword"], r["coverage"], *(r["by_tier"][t] for t in "ABC"),
+                  *(r["by_field"][f] for f in ("title", "highlights", "bullets"))] for r in rows],
+    }
+
+
 def bullet_metrics(keywords: list[str], competitors: list[str], variants=None, brand_re=None) -> list[dict[str, object]]:
     competitors = [text for text in competitors if text.strip()]
     if brand_re:
@@ -687,9 +700,10 @@ def main() -> None:
             selected = eligible_profiles(profiles, bullets)
             pattern = brand_pattern(p.get("brand", "") for p in profiles)
             specs = [s for s in specs if not branded_keyword(s, pattern)]
+            rows = discover(profiles, bullets, specs, brand_re=pattern)
             print(json.dumps({
                 "brand_review": dict(brand_leads(profiles)),
-                "discovery": discover(profiles, bullets, specs, brand_re=pattern),
+                "discovery": compact_discovery(rows) if data.get("compact") is True else rows,
                 "benchmark": bullet_metrics([s["term"] for s in specs],
                     [flatten_competitor(bullets[i]) for i in selected],
                     {s["term"]: s["variants"] for s in specs}, pattern)

@@ -594,9 +594,14 @@ def display_field(name: str) -> str:
     return "Item Highlights" if name == "Product Highlights" else name
 
 
+DE_PACK_RE = re.compile(r"(?<!\w)(?<!\d[.,])(\d+)er(?=[ \t‐‑-]+(?:set|pack)\b)", re.I)
+
+
 def _strip_latin_non_count_specs(text: str, marketplace: str = "US") -> str:
     """Remove measurements, alloy grades, model/series numbers, and power specs."""
     cleaned = PACKAGE_SPEC_RE.sub(" ", text)
+    if marketplace == "DE":
+        cleaned = DE_PACK_RE.sub(r"\1", cleaned)
     chars = list(cleaned)
     for match in extract_measurement_matches(cleaned, marketplace):
         for idx in range(*match.span()):
@@ -1193,6 +1198,8 @@ def translation_consistency(
     # cannot introduce a version, and adjacent capacities stay separate.
     versions = VERSION_RE.findall(_strip_translated_measurements(source, marketplace))
     pack_counts = PACK_MULTIPLIER_RE.findall(source)
+    if marketplace == "DE":
+        pack_counts.extend(DE_PACK_RE.findall(source))
     raw_source, raw_translation = source, translated
     source = expand_dimensions(source, marketplace)
     translated = expand_dimensions(translated, marketplace)
@@ -1248,6 +1255,7 @@ def translation_consistency(
                 break
     source, translated = raw_source, raw_translation
     source_counts = set(source_numbers)
+    source_counts.update(pack_counts)
     source_counts.update(str(COUNT_WORDS[token]) for token in tokens(source) if token in COUNT_WORDS)
     for count, unit in re.findall(r"(\d+(?:[.,]\d+)?|[二两三四五六七八九十])\s*(个月|个|件|套|组|只|年|小时|天|次|包|片)",
                                   unicodedata.normalize("NFKC", translated)):

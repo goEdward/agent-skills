@@ -45,6 +45,9 @@ checks, not idiomatic German. Keep factual and compliance gates authoritative.
   keep it as the recorded keyword and declare the natural German form as its
   variant when that form is allowed; do not claim an exact-form requirement was
   met by a different spelling.
+- For a verified pack of identical items put the count before the component
+  in both languages, e.g. `4er-Set schwarze Haken` and `4 个黑色挂钩`. A count
+  for an assorted set does not establish the quantity of each part.
 - Do not rotate among `Siebträger`, `Filterhalter`, and another product noun for
   variety. Use an alternate term only when its keyword plan explicitly requires it.
 - Treat malformed, truncated, or semantically unclear supplier terms as pending
