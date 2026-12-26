@@ -674,6 +674,60 @@
           "note": "Hard-ban all browser and static fetch access to xiaohongshu; search snippets only",
           "status": "fixed",
           "target": "D5"
+        },
+        "script-block:scripts/search-api.mjs:L146-163": {
+          "anchor": "7d5d3f63a3bd",
+          "auditedAt": "2026-12-26",
+          "files": [
+            "skills/web-access/scripts/search-api.mjs"
+          ],
+          "hash": "f27c4a783d0b",
+          "kind": "script-block",
+          "lines": "146-163",
+          "note": "Report invalid response reason on explicit provider CLI errors.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 163,
+              "hash": "26966a16008b",
+              "name": "main",
+              "start": 146
+            }
+          ],
+          "target": "scripts/search-api.mjs:L146-163"
+        },
+        "script-block:scripts/search-api.mjs:L15-136": {
+          "anchor": "1e75fa081a3a",
+          "auditedAt": "2026-12-26",
+          "files": [
+            "skills/web-access/scripts/search-api.mjs"
+          ],
+          "hash": "715326a588c6",
+          "kind": "script-block",
+          "lines": "15-136",
+          "note": "Separate empty, filtered and invalid search responses and preserve distinct version URLs during deduplication.",
+          "status": "fixed",
+          "symbols": [
+            {
+              "end": 28,
+              "hash": "32e0e9d9d213",
+              "name": "cleanResult",
+              "start": 15
+            },
+            {
+              "end": 33,
+              "hash": "da0ee3e78c0e",
+              "name": "normalizeSearchResponse",
+              "start": 29
+            },
+            {
+              "end": 73,
+              "hash": "53ad0fbb26d6",
+              "name": "request",
+              "start": 34
+            }
+          ],
+          "target": "scripts/search-api.mjs:L15-136"
         }
       }
     }

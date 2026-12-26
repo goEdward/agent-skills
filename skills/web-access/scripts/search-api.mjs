@@ -14,7 +14,7 @@ function responseError(provider, response) {
 
 function cleanResult(item, provider) {
   const url = typeof item?.url === 'string' ? item.url : '';
-  if (!url || !/^https?:\/\//i.test(url)) return null;
+  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return null;
   const highlights = Array.isArray(item.highlights) ? item.highlights.join(' ') : '';
   const snippet = item.content || item.text || item.summary || highlights || '';
   return {
@@ -48,9 +48,16 @@ async function request(provider, query, key, { fetchImpl = fetch, timeoutMs = DE
   try {
     const response = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
     let payload;
-    try { payload = await response.json(); } catch { payload = {}; }
+    try { payload = await response.json(); } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+    }
     if (!response.ok) throw responseError(provider, response);
-    return normalizeSearchResponse(provider, payload, maxResults);
+    if (!Array.isArray(payload?.results)) {
+      throw Object.assign(new Error(`${provider} search returned invalid response`),
+        { status: response.status, reason: 'invalid_response' });
+    }
+    const results = normalizeSearchResponse(provider, payload, maxResults);
+    return { results, rawCount: payload.results.length };
   } catch (error) {
     if (error?.name === 'AbortError') {
       const timeout = new Error(`${provider} search timed out after ${timeoutMs} ms`);
@@ -72,57 +79,60 @@ export async function searchWeb(query, {
   if (query.length > 1000) throw new Error('Search query exceeds 1000 characters');
   if (!['auto', 'both', ...PROVIDERS].includes(provider)) throw new Error('Provider must be auto, both, exa, or tavily');
   const keys = { exa: exaKey.trim(), tavily: tavilyKey.trim() };
-  if (provider === 'both') {
-    const missing = PROVIDERS.filter(name => !keys[name]);
-    if (missing.length) throw new Error(`Parallel search needs configured providers: ${missing.join(', ')}`);
-    const settled = await Promise.allSettled(PROVIDERS.map(name =>
-      request(name, query.trim(), keys[name], { fetchImpl, timeoutMs, maxResults })));
-    const errors = settled.flatMap((item, index) => item.status === 'rejected'
-      ? [{ provider: PROVIDERS[index], status: item.reason?.status || 0 }] : []);
-    const rawResults = settled.flatMap(item => item.status === 'fulfilled' ? item.value : []);
-    const byUrl = new Map();
-    for (const item of rawResults) {
-      let key;
-      try {
-        const parsed = new URL(item.url);
-        parsed.hash = '';
-        for (const param of [...parsed.searchParams.keys()]) if (/^(utm_|ref$|source$)/i.test(param)) parsed.searchParams.delete(param);
-        key = parsed.toString().replace(/\/$/, '');
-      } catch { key = item.url; }
-      const existing = byUrl.get(key);
-      if (!existing) byUrl.set(key, { ...item, providers: [item.provider] });
-      else {
-        if (!existing.snippet && item.snippet) existing.snippet = item.snippet;
-        if (!existing.providers.includes(item.provider)) existing.providers.push(item.provider);
-      }
-    }
-    if (!byUrl.size && errors.length) {
-      const combined = new Error(`All configured search providers failed: ${errors.map(e => `${e.provider} (${e.status || 'network/timeout'})`).join(', ')}`);
-      combined.providers = errors;
-      throw combined;
-    }
-    return { provider: 'both', results: [...byUrl.values()], fallback: false, errors };
-  }
-  const order = provider === 'auto' ? ['exa', 'tavily'] : [provider];
+  const parallel = provider === 'both';
+  const order = parallel || provider === 'auto' ? PROVIDERS : [provider];
   const available = order.filter(name => keys[name]);
+  if (parallel && available.length !== PROVIDERS.length) {
+    throw new Error(`Parallel search needs configured providers: ${order.filter(name => !keys[name]).join(', ')}`);
+  }
   if (!available.length) throw new Error('No search API key configured. Set EXA_API_KEY or TAVILY_API_KEY in ~/.web-access/config.env');
 
-  const errors = [];
-  for (const name of available) {
+  const run = async name => {
     try {
-      const results = await request(name, query.trim(), keys[name], { fetchImpl, timeoutMs, maxResults });
-      if (!results.length) throw Object.assign(new Error(`${name} search returned no results`), { provider: name, status: 200 });
-      return { provider: name, results, fallback: errors.length > 0,
-        priorErrors: errors.map(error => ({ provider: error.provider, status: error.status || 0 })) };
+      return { provider: name, ...await request(name, query.trim(), keys[name], { fetchImpl, timeoutMs, maxResults }) };
     } catch (error) {
-      errors.push(error);
-      if (provider !== 'auto') throw error;
+      if (!parallel && provider !== 'auto') throw error;
+      return { provider: name, status: error?.status || 0, ...(error?.reason === 'invalid_response' && { reason: 'invalid_response' }) };
+    }
+  };
+  const attempts = parallel ? await Promise.all(available.map(run)) : [];
+  if (!parallel) {
+    for (const name of available) {
+      const attempt = await run(name);
+      attempts.push(attempt);
+      if (attempt.results?.length) break;
     }
   }
-  const summary = errors.map(error => `${error.provider} (${error.status || 'network/timeout'})`).join(', ');
-  const combined = new Error(`All configured search providers failed: ${summary}`);
-  combined.providers = errors.map(error => ({ provider: error.provider, status: error.status || 0 }));
-  throw combined;
+  const errors = attempts.filter(a => !a.results);
+  if (errors.length === attempts.length) {
+    const summary = errors.map(e => `${e.provider} (${e.reason || e.status || 'network/timeout'})`).join(', ');
+    throw Object.assign(new Error(`All configured search providers failed: ${summary}`), { providers: errors });
+  }
+  const noResults = {};
+  const byUrl = new Map();
+  for (const attempt of attempts) {
+    if (!attempt.results) continue;
+    if (!attempt.results.length) noResults[attempt.provider] = attempt.rawCount ? 'filtered' : 'empty';
+    for (const item of attempt.results) {
+      const parsed = new URL(item.url);
+      // ref, source and fragments can select different versions or routes.
+      for (const param of [...parsed.searchParams.keys()]) if (/^utm_/i.test(param)) parsed.searchParams.delete(param);
+      const key = parsed.href;
+      const existing = byUrl.get(key);
+      if (!existing) byUrl.set(key, parallel ? { ...item, providers: [item.provider] } : item);
+      else {
+        if (!existing.snippet && item.snippet) existing.snippet = item.snippet;
+        if (parallel && !existing.providers.includes(item.provider)) existing.providers.push(item.provider);
+      }
+    }
+  }
+  return {
+    provider: parallel ? 'both' : attempts.findLast(a => a.results).provider,
+    results: [...byUrl.values()],
+    fallback: !parallel && attempts.length > 1,
+    ...(parallel ? { errors } : { priorErrors: errors }),
+    ...(Object.keys(noResults).length && { noResults }),
+  };
 }
 
 export function searchConfig(home) {
@@ -146,6 +156,7 @@ async function main() {
 if (isDirectRun(import.meta.url)) {
   main().catch(error => {
     const safe = { error: error.message, providers: error.providers };
+    if (error.reason === 'invalid_response') safe.reason = error.reason;
     process.stderr.write(JSON.stringify(safe) + '\n');
     process.exitCode = 1;
   });

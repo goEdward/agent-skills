@@ -74,3 +74,51 @@ test('reads provider keys and preference from external config.env', t => {
     'WEB_ACCESS_SEARCH_PROVIDER=auto\nEXA_API_KEY=exa-test-key\nTAVILY_API_KEY=tavily-test-key\n', { mode: 0o600 });
   assert.deepEqual(searchConfig(home), { exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key', preference: 'auto' });
 });
+
+function replay(provider, ...responses) {
+  return searchWeb('topic', { provider, exaKey: 'test', tavilyKey: 'test', fetchImpl: async () => {
+    const body = responses.shift();
+    const status = typeof body === 'number' ? body : 200;
+    return { ok: status === 200, status, json: async () => {
+      if (body === null) throw new SyntaxError('private body');
+      return body;
+    } };
+  } });
+}
+
+test('empty searches are successful, distinct from filtered hits and invalid payloads', async () => {
+  const empty = { results: [] };
+  const filtered = { results: [{ url: 'https://' }] };
+  assert.deepEqual((await replay('exa', empty)).noResults, { exa: 'empty' });
+  for (const provider of ['auto', 'both']) {
+    const output = await replay(provider, empty, filtered);
+    assert.deepEqual(output.results, []);
+    assert.deepEqual(output.noResults, { exa: 'empty', tavily: 'filtered' });
+    const partial = await replay(provider, empty, 503);
+    assert.deepEqual(partial.noResults, { exa: 'empty' });
+    assert.equal((partial.errors ?? partial.priorErrors)[0].status, 503);
+    await assert.rejects(replay(provider, 429, 503), /All configured/);
+  }
+  for (const body of [null, { error: 'private body' }]) {
+    await assert.rejects(replay('exa', body), /^Error: exa search returned invalid response$/);
+    const recovered = await replay('auto', body, { results: [{ url: 'https://example.org/' }] });
+    assert.equal(recovered.priorErrors[0].reason, 'invalid_response');
+  }
+  const fallback = await replay('auto', filtered, { results: [{ url: 'https://example.org/' }] });
+  assert.equal(fallback.fallback, true);
+  assert.deepEqual(fallback.noResults, { exa: 'filtered' });
+  assert.deepEqual(fallback.priorErrors, []);
+});
+
+test('deduplicate tracking variants without dropping versions, routes or useful text', async () => {
+  const url = 'https://example.org/doc?ref=v1';
+  const first = { results: [{ url }, { url: url + '&utm_medium=link', content: 'Passage' },
+    { url: url + '#/details' }, { url: url + '&source=code' }] };
+  const other = { results: [{ url: 'https://example.org/doc?ref=v2' }] };
+  for (const provider of ['exa', 'both']) {
+    const output = await replay(provider, first, other);
+    assert.equal(output.results.length, provider === 'exa' ? 3 : 4);
+    assert.equal(output.results[0].snippet, 'Passage');
+    assert.equal(output.results[0].url, url);
+  }
+});
