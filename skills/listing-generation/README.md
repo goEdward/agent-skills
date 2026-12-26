@@ -14,6 +14,11 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.5.0 事实复核与搜索词明细
+
+- 复核常见型号、功能、护理限制和后置套装数量。同品牌对照须有目标品牌依据。起草时优先用新信息回答前两条购买问题。
+- 读取标错有效范围的 XLSX，检查拼接报表表头。仅在确认同款明细互不重叠后，按[选词说明](references/traffic_keyword_selection.md)启用单表点击和订单汇总。
+
 ## 1.4.0 关键词筛选与位置校验
 
 - 脚本按站点、来源和周期分别排序，标记小样本和低覆盖高购买率或高转化率候选。单表报错时保留其他有效表。AI 复核相关性、分级和位置。

@@ -265,8 +265,8 @@ METRICS = {
     "conversion": ("转化率", "conversion rate", "cvr", "conversion-rate"),
     "share": ("流量占比", "流量贡献", "流量贡献占比", "traffic share", "traffic contribution"),
     "organic_rank": ("自然排名", "自然搜索排名", "organic rank", "organic ranking", "organischer rang"),
-    "clicks": ("点击量", "点击次数", "clicks", "klicks"),
-    "orders": ("订单量", "订单数", "orders", "bestellungen"),
+    "clicks": ("点击量", "点击次数", "广告点击量", "clicks", "klicks"),
+    "orders": ("订单量", "订单数", "本广告产品订单量", "orders", "bestellungen"),
 }
 RATES = {"conversion", "purchase_rate", "share"}
 
@@ -329,9 +329,12 @@ def export_rows(source):
         else:
             if "sheet" not in source and len(table.sheetnames) != 1:
                 raise ValueError("select the keyword sheet explicitly")
-            rows = table[source.get("sheet", table.sheetnames[0])].values
+            sheet = table[source.get("sheet", table.sheetnames[0])]
+            # Some exporters declare A1 as the entire worksheet. Stream the actual rows.
+            sheet.reset_dimensions()
+            rows = sheet.values
         headers = {source["column"]} if "column" in source else {
-            "关键词", "搜索词", "买家搜索词", "keyword", "keywords", "search term", "suchbegriff"}
+            "关键词", "搜索词", "买家搜索词", "用户搜索词", "keyword", "keywords", "search term", "suchbegriff"}
         # Prefer a real table over a one-cell report heading with the same name.
         from itertools import chain, islice
         preview = list(islice(rows, 50))
@@ -349,14 +352,19 @@ def export_rows(source):
             raise ValueError("ambiguous headers, normalize the source columns first")
         index = hits[0]
         unnamed = [i for i, label in enumerate(labels) if not label]
+        header = {label.casefold() for label in labels if label}
         keyword_label = labels[index].casefold()
         for number, row in enumerate(chain(preview[1-offset:], rows), 2-offset):
             if ((len(row) > len(labels) and any(v not in (None, "") for v in row[len(labels):]))
                     or (unnamed and any(i < len(row) and row[i] not in (None, "") for i in unnamed))):
                 raise ValueError(f"row {number}: data outside named columns")
+            value = str(row[index]).strip().casefold() if index < len(row) else ""
+            if value != keyword_label and value in header and any(
+                    isinstance(v, str) and v.strip().casefold() == keyword_label for v in row):
+                raise ValueError(f"row {number}: repeated header moved keyword column")
             if index >= len(row) or row[index] in (None, ""):
                 continue
-            if str(row[index]).strip().casefold() == keyword_label:
+            if value == keyword_label:
                 # A real query can itself be "keyword". Numeric observations
                 # distinguish that case from another header in a joined export.
                 if not any(re.fullmatch(r"[\d., ]+%?", str(v).strip()) for j, v in enumerate(row) if j != index):
@@ -370,13 +378,21 @@ def export_rows(source):
         table.close()
 
 
-def rank_pool(queries, limit, min_clicks):
+def rank_pool(queries, limit, min_clicks, sum_sources=()):
     """Rank independent signals within comparable sources. Never score product relevance."""
     windows = {}
     picks = {}
     for q in queries:
         term, market = q["term"], q["marketplace"]
         selected = picks.setdefault(market, {})
+        # Aggregate only verified disjoint target rows within one export. Keep
+        # original observations and unrelated metrics intact for the audit.
+        totals = {}
+        for obs in q["observations"] if sum_sources else ():
+            if obs.get("source") in sum_sources:
+                pair = totals.setdefault(obs["source"], [0, 0])
+                pair[0] += obs["signals"]["clicks"]
+                pair[1] += obs["signals"]["orders"]
         for obs in q["observations"]:
             kind, period, listing = obs["kind"], obs["period"], obs["listing"]
             if kind in ("focus", "manual"):
@@ -392,6 +408,14 @@ def rank_pool(queries, limit, min_clicks):
                 seen.add(listing)
                 window["listings"].add(listing)
             scores = obs["signals"]
+            if obs.get("source") in sum_sources:
+                scores = {k: v for k, v in scores.items() if k not in ("clicks", "orders", "conversion")}
+                pair = totals.pop(obs["source"], None)
+                if pair:
+                    clicks, orders = pair
+                    scores.update(clicks=clicks, orders=orders)
+                    if clicks:
+                        scores["conversion"] = orders / clicks
             for field, value in scores.items():
                 row = dict(term=term, value=value, listing=listing)
                 if field in ("conversion", "purchase_rate", "orders"):
@@ -439,6 +463,7 @@ def keyword_pool(sources, limit=20, min_clicks=20):
         raise ValueError("limit and min_clicks must be positive integers")
     groups, errors, warnings = {}, [], []
     raw = 0
+    sum_sources = set()
     for i, source in enumerate(sources, 1):
         try:
             if not isinstance(source, dict) or ("terms" in source) == ("path" in source):
@@ -459,6 +484,15 @@ def keyword_pool(sources, limit=20, min_clicks=20):
                 raise ValueError("no usable queries")
             labels = {k for _, m in rows for k in m}
             columns = metric_columns(labels, source.get("metric_columns", {}))
+            combine = source.get("sum_target_rows", False)
+            if type(combine) is not bool or (combine and kind != "target"):
+                raise ValueError("sum_target_rows requires a boolean and a target export")
+            if combine:
+                counts = {v: k for k, v in columns.items() if v in ("clicks", "orders")}
+                if len(counts) != 2 or any(metric_value(f, row.get(k)) is None
+                                           for _, row in rows for f, k in counts.items()):
+                    raise ValueError("sum_target_rows requires complete clicks and orders")
+                sum_sources.add(i)
         except (KeyError, TypeError, ValueError) as exc:
             errors.append(dict(source=i, error=str(exc)))
             continue
@@ -498,7 +532,7 @@ def keyword_pool(sources, limit=20, min_clicks=20):
     queries = list(groups.values())
     for q in queries:
         del q["_seen"]
-    windows, shortlist = rank_pool(queries, limit, min_clicks)
+    windows, shortlist = rank_pool(queries, limit, min_clicks, sum_sources)
     return dict(raw=raw, unique=len(groups), errors=errors, warnings=warnings,
                 windows=windows, shortlist=shortlist, queries=queries)
 

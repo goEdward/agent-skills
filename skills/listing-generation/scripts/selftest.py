@@ -595,7 +595,8 @@ class KeywordTests(unittest.TestCase):
             path = Path(directory) / "sample.csv"
             header = "Keyword,Search volume,Purchase rate\n"
             source = dict(marketplace="US", path=str(path))
-            for bad in ("jar,5,000,18%", "Keyword,Purchase rate,Search volume"):
+            for bad in ("jar,5,000,18%", "Keyword,Purchase rate,Search volume",
+                        "Search volume,Keyword,Purchase rate"):
                 path.write_text(header + "box,20,10%\n" + bad, encoding="utf-8")
                 result = kwfreq.keyword_pool([source, dict(terms=["tray"], marketplace="US")])
                 self.assertIn("row 3", result["errors"][0]["error"])
@@ -639,6 +640,45 @@ class KeywordTests(unittest.TestCase):
             self.assertEqual(window["coverage"]["rare"], 1)
             self.assertEqual([r["term"] for r in window["low_coverage"]], ["rare"])
             self.assertEqual(result["shortlist"]["US"]["rare"], ["low_coverage"])
+
+    def test_xlsx_incorrect_used_range_does_not_truncate_data(self):
+        try:
+            import openpyxl
+        except ImportError:
+            self.skipTest("optional XLSX reader unavailable")
+        from zipfile import ZipFile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "export.xlsx"
+            book = openpyxl.Workbook()
+            book.active.append(["Day", "Keyword", "Clicks"])
+            book.active.append([1, "jar", 20])
+            book.save(path)
+            with ZipFile(path) as src:
+                files = {name: src.read(name) for name in src.namelist()}
+            with ZipFile(path, "w") as dest:
+                for name, content in files.items():
+                    dest.writestr(name, content.replace(b'ref="A1:C2"', b'ref="A1"'))
+            result = kwfreq.keyword_pool([dict(path=str(path), marketplace="US")])
+            self.assertEqual(result["shortlist"]["US"], {"jar": ["clicks"]})
+
+    def test_target_totals_are_explicit_and_local_to_one_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "daily.csv"
+            path.write_text("日期,用户搜索词,广告点击量,本广告产品订单量,广告订单量\n"
+                            "1,jar,12,1,3\n2,Jar,10,2,4\n", encoding="utf-8")
+            src = dict(marketplace="US", path=str(path), kind="target", period="P1")
+            self.assertNotIn("orders", kwfreq.keyword_pool([src])["shortlist"]["US"]["jar"])
+            src.update(sum_target_rows=True)
+            result = kwfreq.keyword_pool([src, src])
+            self.assertEqual([r["value"] for r in result["windows"][0]["rankings"]["conversion"]],
+                             [3 / 22, 3 / 22])
+            self.assertIn("orders", result["shortlist"]["US"]["jar"])
+            for bad in (dict(src, kind="competitor"), dict(src, sum_target_rows="false")):
+                with self.assertRaisesRegex(ValueError, "sum_target_rows"):
+                    kwfreq.keyword_pool([bad])
+            path.write_text("Keyword,Clicks,Orders\njar,30,\njar,2,1\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "complete clicks"):
+                kwfreq.keyword_pool([src])
 
     def test_pool_flags_small_samples_and_keeps_rank_direction(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -725,6 +765,13 @@ class KeywordTests(unittest.TestCase):
                 self.assertEqual(not any(r.level == "FAIL" for r in results), valid, (title, zh))
         for text in ("304er Edelstahl Haken", "X4er-Set Haken", "4er Serie Haken"):
             self.assertEqual(validate_final.latin_counts_near_terms(text, ["Haken"], marketplace="DE"), [])
+
+    def test_suffix_pack_counts_cannot_hide_behind_a_correct_bullet(self):
+        for suffix in ("2 Pack", "2-Pack", "Pack of 2", "im 2er-Set"):
+            text = f"Clips, {suffix}, black\nFour clips"
+            self.assertEqual(validate_final.latin_counts_near_terms(text, ["clips"], marketplace="DE"), [2, 4])
+        self.assertEqual(validate_final.chinese_counts_near_terms("夹子，2件装\n4个夹子", ["夹子"]), [2, 4])
+        self.assertEqual(validate_final.latin_counts_near_terms("Clips, 2 pack straps", ["clips"]), [])
 
     def test_blank_competitors_do_not_count_as_keyword_absence(self):
         originals = ["pitcher pitcher pitcher"] * 3
@@ -3131,6 +3178,16 @@ class PipelineTests(unittest.TestCase):
         d["keyword_candidates"].append(dict(term="pitcher", variants=["FlintMoonWren"]))
         self.assertIn("BRAND_KEYWORD", pipeline.render_listing_markdown(pipeline.run(d)))
 
+    def test_shared_brand_needs_explicit_target_evidence_and_stays_out_of_keywords(self):
+        data = self.traced_input()
+        data["competitor_profiles"][0]["brand"] = "Kavora"
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+        data["keyword_candidates"] = ["Kavora"]
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        data["keyword_candidates"] = []
+        data["facts"][0]["target"] = "64 oz Blender Pitcher"
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+
     def test_repeated_brand_does_not_create_keywords_or_inflate_counts(self):
         d = self.traced_input()
         for p in d["competitor_profiles"]:
@@ -3174,6 +3231,20 @@ class PipelineTests(unittest.TestCase):
             ("Black", "Black", "红色", False), ("One pocket", "Two pockets", "两个口袋", False),
             ("Non-adjustable", "Adjustable", "可调节", False),
             ("Not machine washable", "Machine washable", "可机洗", False),
+            ("Not recommended for machine wash", "Machine wash", "机洗", False),
+            ("Not suitable for a machine wash", "Machine wash", "机洗", False),
+            ("Nicht waschbar", "Waschbar", "可水洗", False),
+            ("Nicht waschbar", "Nicht waschbar", "不可水洗", True),
+            ("Nicht für Handwäsche geeignet", "Handwäsche", "手洗", False),
+            ("USB receiver", "Bluetooth", "蓝牙", False),
+            ("USB receiver", "USB receiver", "蓝牙接收器", False),
+            ("Bluetooth", "Bluetooth", "蓝牙", True),
+            ("Model T120", "Model T125", "型号 T125", False),
+            ("Model T120", "Model T120", "型号 T125", False),
+            ("Model T120", "Model T120", "型号 T120", True),
+            ("Wireless", "Silent", "静音", False),
+            ("Windows", "Windows and iPadOS", "Windows 和 iPadOS", False),
+            ("Massivholz", "Buchenholz", "榉木", False),
             ("Nicht maschinenwaschbar", "Maschinenwaschbar", "可机洗", False),
             ("Not machine washable", "Not machine washable", "不可机洗", True),
             ("Machine washable", "Machine washable", "不可机洗", False),

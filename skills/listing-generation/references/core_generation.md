@@ -43,7 +43,10 @@ Set each profile's `brand` to the full confirmed or likely competitor brand,
 or `""` after checking and finding none. Resolve `brand_review` in context.
 Exclude whole names from keywords, variants, copy and translations. Preserve
 independent ordinary uses of their parts. Add other spellings as
-`competitor_brand` exclusions. Separate own-brand and verified OEM references.
+`competitor_brand` exclusions. For same-brand comparisons, set `draft.own_brand`
+only for a verified own brand and map the target brand at the start of its
+Title evidence. Keep it out of keyword candidates. OEM compatibility alone
+does not establish ownership.
 
 For each shortlisted keyword, track its source, evidence, priority, exactness or allowed
 variants, field, position and grammar constraints outside the payload. After

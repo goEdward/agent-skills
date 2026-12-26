@@ -100,8 +100,14 @@ CLAIMS = [
     r"\b(?:non[- ]?shedding|shed[- ]?free|won['’]t shed|does not shed|fusselt nicht)\b|不掉[粉毛]",
     r"\b(?:wrinkle[- ]?(?:free|resistant)|knitterfrei\w*)\b|抗皱|免熨",
     r"\b(?:fade[- ]?resistant|fadeproof|colorfast|farbecht\w*)\b|不褪色|抗褪色",
-    r"\b(?:machine washable|machine wash|maschinenwaschbar\w*)\b|机洗",
-    r"\b(?:hand wash|handwäsche)\b|手洗",
+    r"\b(?:machine[ -]wash(?:able|ing)?|maschinenwaschbar\w*|maschinenwäsche)\b|机洗",
+    r"\b(?<!machine[ -])(?<!hand[ -])(?:washable|waschbar\w*)\b|水洗",
+    r"(?a:\bbluetooth(?![a-z]))|蓝牙",
+    *(rf"(?a:\b{system}\b)" for system in
+      (r"chrome[ -]?os", r"mac[ -]?os", "ipados", "ios", "android", "linux")),
+    r"\b(?:silent|geräuschlos\w*)\b|静音",
+    r"\b(?:beech(?:wood)?|buchenholz\w*)\b|榉木",
+    r"\b(?:hand[ -]wash(?:able|ing)?|handwäsche)\b|手洗",
     r"\b(?:(?:stitched|hemmed|sewn) edges?|(?:genäht|gesäumt)\w* Kanten?)\b|缝制包边|缝边|锁边",
     r"\b(?:reusable|wiederverwendbar\w*)\b|可重复使用",
     r"\b(?:nylon\w*)\b|锦纶|尼龙",
@@ -189,8 +195,15 @@ COLORS = [re.compile(r"\b(?:" + en + "|(?:" + de + r")(?:e[nrms]?)?)\b|" + zh, r
               ("blue", "blau", "蓝"), ("green", "grün", "绿"),
               ("yellow", "gelb", "黄"), ("gr[ae]y", "grau", "灰"),
               ("brown", "braun", "棕|褐"), ("purple", "lila|violett", "紫"))]
-NEGATED = re.compile(r"(?:\b(?:no|not|non|never|without|nicht|kein\w*|ohne)[\s-]+(?:(?:suitable for|designed for|have|include|support|for)\s+)?|"
+NEGATED = re.compile(r"(?:\b(?:no|not|non|never|without|nicht|kein\w*|ohne)[\s-]+"
+                     r"(?:(?:(?:suitable|designed|recommended) for|have|include|support|for|für)\s+)?"
+                     r"(?:(?:a|an|the|die|das|den)\s+)?|"
                      r"(?:不|无|非|禁止|不可|不支持|不能|请勿|勿)\s*)$", re.I)
+
+
+# Compare compact model codes across the whole field so overlapping mappings
+# (e.g. brand and color in the same title) do not require duplicate evidence.
+MODEL_CODE = re.compile(r"\b[a-z]{1,6}\d{2,}[a-z]?\b", re.ASCII)
 
 
 def _polarities(pattern, text):
@@ -243,8 +256,7 @@ def contradicts(source, rendering, market="US", *, compare_counts=True):
         if count is not None and count_value(rendering, market) not in (None, count):
             return True
     for pattern in POLAR_FEATURES:
-        known = _polarities(pattern, source)
-        if known and _polarities(pattern, rendering) - known:
+        if pattern.search(source) and _polarities(pattern, rendering) - _polarities(pattern, source):
             return True
     return False
 
@@ -276,6 +288,12 @@ def review_fields(final, claims):
         if any(not any(q[:2] == value[:2] for value in supported)
                for q in quantities(text, market)):
             yield field, "unmapped measurement"
+        codes = set(MODEL_CODE.findall((text + " " + zh.get(field, "")).casefold()))
+        if codes:
+            supported_codes = {code for c in mapped for code in
+                               MODEL_CODE.findall(c.get("evidence_text", c.get("claim", "")).casefold())}
+            for code in sorted(codes - supported_codes):
+                yield field, f"verify model code {code} against the source"
         for pattern in PATTERNS:
             for content, key in ((text, "location_matches"), (zh.get(field, ""), "translation_location_matches")):
                 for hit in pattern.finditer(content):

@@ -290,6 +290,12 @@ def normalize_competitor_bullets(value: object, field: str) -> list[list[str]]:
     return result
 
 
+def keyword_brand_pattern(brands, profiles):
+    # Also mask shared brands in comparison text and keyword candidates.
+    names = brands + [p["brand"] for p in profiles or [] if p.get("brand")]
+    return kwfreq.brand_pattern(dict.fromkeys(names))
+
+
 def benchmark(keywords: object, competitors: list[list[str]], variants=None, brand_re=None) -> list[dict[str, object]]:
     if keywords is None:
         return []
@@ -886,8 +892,19 @@ def compact_parts(data: dict[str, object]) -> tuple[
                 if term and term not in derived_competitor_brands:
                     derived_competitor_brands.append(term)
 
+    # Only the explicit, target-backed brand may also appear on comparison models.
+    own = draft.get("own_brand", "")
+    if not isinstance(own, str):
+        raise ValueError("draft.own_brand must be a string")
+    own = own.strip()
+    shared = traced and own and any(
+        f.get("basis") == "target" and "Title" in f["listing_matches"]
+        and re.match(re.escape(own) + r"(?!\w)", str(f["target"]).strip(), re.I)
+        for f in fact_by_field.values())
     for profile in profiles or []:
         name = profile.get("brand", "").strip()
+        if shared and name.casefold() == own.casefold():
+            continue
         if name and name.casefold() not in {v.casefold() for v in derived_competitor_brands}:
             derived_competitor_brands.append(name)
             automatic_exclusions.append(dict(display="[竞争品牌词已排除]", term=name,
@@ -976,8 +993,8 @@ def compact_parts(data: dict[str, object]) -> tuple[
         data.get("priority_keywords", draft.get("priority_keywords", [])),
         "priority_keywords",
     )
-    if brands:
-        pattern = kwfreq.brand_pattern(brands)
+    pattern = keyword_brand_pattern(brands, profiles)
+    if pattern:
         if any(kwfreq.branded_keyword(s, pattern) for s in keyword_candidates + priority_keywords):
             raise StructuredPipelineFailure("BRAND_KEYWORD", "Remove competitor names from keywords and variants")
     if scope == "title_highlights":
@@ -1216,7 +1233,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
     final["blocked_terms"] = dedupe_blocked(blocked)
     final["field_claim_ids"] = derive_field_claim_ids(final["claim_audit"], scope)
 
-    brand_re = kwfreq.brand_pattern(final["competitor_brands"]) if compact else None
+    brand_re = keyword_brand_pattern(final["competitor_brands"], data.get("competitor_profiles")) if compact else None
     review = review_keywords(data.get("keyword_review", []), final, brand_re) if compact else []
     advisory = {tuple(kwfreq.tokens(form)) for spec in review for form in keyword_phrases(spec)}
     keyword_metrics = (

@@ -39,6 +39,11 @@ Never run macros, formulas or external links. XLSX needs optional openpyxl.
 Set `column` for unusual query headers, `delimiter` and `encoding` for CSV,
 and e.g. `"metric_columns":{"volume":"搜索次数"}` for nonstandard metrics.
 
+- For a single target SKU export with verified non-overlapping daily or
+  campaign rows, set `"sum_target_rows":true` on that source. Keep date and
+  row identifiers. Use clicks and the advertised product's orders only.
+  This ranks totals per query within that file and recomputes conversion.
+  Leave it off for overlapping periods, duplicates, subtotals or uncertain scope.
 - Compare original `metrics` with normalized `signals`. Check units before use.
   Rates accept fractions through 1, percentages or bare values above 1 as
   percent. Counts accept grouped thousands. Resolve ambiguity before ranking.

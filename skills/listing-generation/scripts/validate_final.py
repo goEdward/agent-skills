@@ -652,6 +652,12 @@ def latin_counts_near_terms(
                 for start in term_positions(segment, term)
             ]
             for term in terms:
+                # A trailing pack size belongs to the preceding item, not to a later accessory.
+                if term:
+                    suffix = (rf"(?<!\w){re.escape(term)}(?!\w)[ \t,]*(?:im\s+)?"
+                              r"(?:(\d+)[ \t‐‑-]*(?:pack|set)|(?:pack|set) of (\d+))(?=\s*[,.:()]|\s*$)")
+                    for match in re.finditer(suffix, segment, re.I):
+                        found.append(int(match[1] or match[2]))
                 for start in term_positions(segment, term):
                     window_start = max(0, start - 4, *(end for end in component_ends if end <= start))
                     for index in range(start - 1, window_start - 1, -1):
@@ -683,6 +689,8 @@ def chinese_counts_near_terms(text: str, terms: list[str], marketplace: str = "U
             if not term:
                 continue
             escaped = re.escape(term)
+            for match in re.finditer(rf"{escaped}[，, \t]*(\d+)\s*(?:件套|[件个只枚]装)", segment, re.I):
+                found.append(int(match[1]))
             pattern = (
                 ZH_NUMBER_LEFT
                 + rf"(?P<count>\d+(?:[.,]\d+)?|[{ZH_NUMERAL_CHARS}]+"

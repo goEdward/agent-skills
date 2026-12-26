@@ -105,7 +105,9 @@ Bullet 3. For every perceived gap choose one action:
 - Add a missed fact with its original evidence and update all mappings.
 - Omit or hold an unsupported suggestion. Never borrow it to match a competitor.
 
-Cut repeated answers that add no buying value. Before validation, check each
+Before translating, read Title, Highlights and Bullets 1–2 in order. Replace
+repeated answers with the strongest unused buying detail, such as a fit or
+care restriction, unless repetition prevents a purchase error. Check each
 factual clause in both languages. Map pack counts and measurements separately
 in both languages, even in one title (e.g. `Pack of 4` and `4.2 Inch`).
 Could the source be true while
