@@ -51,7 +51,7 @@ export async function runResearchBatch(spec, options = {}) {
 
   // Validate shared options before any channel starts network work.
   if (v2exQueries.length || hnQueries.length) {
-    if (!['first', 'last', 'spread', 'author', 'keyword', 'all'].includes(options.mode ?? 'spread'))
+    if (!['first', 'last', 'spread', 'mixed', 'author', 'keyword', 'all'].includes(options.mode ?? 'spread'))
       throw Error('Invalid --mode');
     if (options.mode === 'keyword' && (typeof options.keyword !== 'string' || !options.keyword.trim()))
       throw Error('Expected --keyword TEXT');
@@ -222,10 +222,11 @@ function formatPageBlock(page, spans) {
   if (page.sameUrlAs) return `${head}\n[sameUrlAs #${page.sameUrlAs}]`;
   if (page.sameContentAs) return `${head}\n[sameContentAs #${page.sameContentAs}]`;
   if (page.error) return `${head}\nError: ${page.error}`;
+  if (page.warnings?.includes('no_match')) return head + '\n[no_match: check outline or relax --match]';
   const note = page.similarTo ? ` | similarTo=#${page.similarTo}` : '';
   const body = page.text || '';
   const prefix = `${head}\nCache: ${page.fromCache ? 'HIT' : 'MISS'} | Fetched: ${body.length}/${page.selectedChars ?? body.length}${page.truncated ? ' [truncated]' : ''}${note}\n`;
-  if (body.trim()) spans.push({ bodyStart: prefix.length + body.length - body.trimStart().length,
+  if (body.trim()) spans.push({ offsetBase: prefix.length, bodyStart: prefix.length + body.length - body.trimStart().length,
     bodyEnd: prefix.length + body.length, truncated: page.truncated });
   return prefix + body;
 }
@@ -324,6 +325,7 @@ export function formatResearchBatchText(result, maxChars = 8000) {
 
   const visible = {};
   let displayedPages;
+  let resumeOffsets;
   const needs = {};
   const formattedByChannel = new Map();
   for (const ch of channels) {
@@ -334,12 +336,19 @@ export function formatResearchBatchText(result, maxChars = 8000) {
       const max = spans.reduce((count, rows) => count + rows.length, 0);
       const counts = { full: max, fragments: max };
       if (forum) visible[ch.key] = counts;
-      else { displayedPages = counts; ch.spans = spans; }
+      else {
+        displayedPages = counts;
+        ch.spans = spans;
+        // Reserve space for offsets before the final output budget is applied.
+        resumeOffsets = Object.fromEntries(ch.items.filter(p => p.text).map(p => [p.id, p.text.length]));
+      }
       ch.onVisible = (index, chars) => {
         for (const row of spans[index]) {
           if (chars <= row.bodyStart || row.bodyEnd <= row.bodyStart) continue;
-          if (row.truncated || chars < row.bodyEnd) counts.fragments++;
-          else counts.full++;
+          if (row.truncated || chars < row.bodyEnd) {
+            counts.fragments++;
+            if (!forum) resumeOffsets[ch.items[index].id] = chars - row.offsetBase;
+          } else counts.full++;
         }
       };
     }
@@ -364,10 +373,14 @@ export function formatResearchBatchText(result, maxChars = 8000) {
   const renderFooter = () => '## Coverage\n' + JSON.stringify({
     ...coverage, ...(result.queryStats && Object.keys(result.queryStats).length ? { queries: result.queryStats } : {}),
     ...(displayedPages && { displayedPages }),
+    ...(resumeOffsets && Object.keys(resumeOffsets).length && { resumeOffsets }),
     ...(Object.keys(visible).length ? { displayedReplies: visible } : {}),
   }) + '\n';
   const footer = renderFooter();
-  if (displayedPages) displayedPages.full = displayedPages.fragments = 0;
+  if (displayedPages) {
+    displayedPages.full = displayedPages.fragments = 0;
+    resumeOffsets = {};
+  }
   for (const counts of Object.values(visible)) counts.full = counts.fragments = 0;
   const overhead = channels.reduce((sum, ch) => sum + ch.header.length + 3, footer.length);
   if (overhead >= maxChars) {
@@ -449,7 +462,7 @@ async function main() {
         'Usage: node scripts/research-batch.mjs [targets] [options]',
         'Targets: [--v2ex QUERY ...] [--hn QUERY ...] [--url URL ...] [--stdin]',
         'WeAreSellers: browser only. Legacy --wearesellers-mode, --wearesellers-must, --wearesellers-terms do not grant access.',
-        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread|first|last|author|keyword|all] [--keyword TEXT] [--verify-counts]',
+        'Discussion: [--limit N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--timezone local|Asia/Shanghai] [--sort relevance|date|sumup|created] [--min-replies N] [--replies 10] [--comments 6] [--preview-chars N] [--mode spread|first|last|author|keyword|mixed|all] [--keyword TEXT] [--verify-counts]',
         'Text budget includes coverage. Detail errors keep partial output and set exit code 1.',
         'Pages & Output: [--concurrency 4] [--max-chars 8000] [--page-max-chars 3000] [--outline] [--tables] [--match REGEX] [--context N] [--no-cache] [--refresh] [--cache-dir DIR] [--json] [--help]',
       ].join('\n'),

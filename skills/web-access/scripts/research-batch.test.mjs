@@ -299,3 +299,21 @@ test('text preserves complete selections and distinguishes visible page previews
     assert.equal(result.coverage.hnQueries, 0);
   }
 });
+
+test('empty matches offer a retry and offsets resume after visible text, not fetched text', async t => {
+  const body = 'start ' + '正文😀'.repeat(800) + ' limit';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(body));
+  const spec = { urls: ['https://docs.example.org/policy'] };
+  const empty = await runResearchBatch(spec, { useCache: false, match: 'absent' });
+  assert.equal(empty.coverage.pagesReturned, 0);
+  assert.match(formatResearchBatchText(empty), /no_match/);
+  const result = await runResearchBatch(spec, { useCache: false, pageMaxChars: 1200 });
+  for (const budget of [850, 2400]) {
+    const text = formatResearchBatchText(result, budget);
+    const offset = JSON.parse(text.split('## Coverage\n').at(-1)).resumeOffsets[1];
+    assert.ok(text.length <= budget && offset > 0 && offset <= 1200);
+    assert.ok(text.includes(body.slice(0, offset)));
+    assert.ok(!text.includes(body.slice(0, offset + 1)));
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+});

@@ -368,3 +368,20 @@ test('V2EX excludes confirmed out-of-window topics even if the reply endpoint fa
   assert.equal(result.topics.length,0);
   assert.match(result.queryErrors[0].error,/504/);
 });
+
+test('mixed uses existing rows for concrete cases, counterexamples, OP updates and spread', async () => {
+  const { selectReplies } = await import('./lib/discussion.mjs');
+  for (const key of ['content', 'text']) {
+    const rows = Array.from({ length: 122 }, (_, i) => ({
+      id: i + 1, [key === 'content' ? 'member' : 'author']: [6, 97].includes(i) ? 'op' : 'reader',
+      [key]: ({ 3: '维修需要多久？', 17: '我用了两周，维修更换了配件', 41: '安装失败，已回滚', 63: 'Specific Signal' })[i] || 'ok',
+    }));
+    const pick = opts => selectReplies(rows, rows.length, 6, 'op', { mode: 'mixed', ...opts }, key)
+      .selected.map(r => r.id);
+    const ids = pick({ keyword: 'signal' });
+    assert.deepEqual(new Set(ids), new Set([64, 18, 42, 98, 1, 122]));
+    assert.ok(pick({}).includes(18));
+    assert.deepEqual(pick({ replyId: 5 }), [5]);
+    assert.equal(new Set(pick({ keyword: '维修' })).size, 6);
+  }
+});

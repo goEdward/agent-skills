@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.3.3）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.3.4）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -19,6 +19,10 @@
 | `agents/antigravity/` | **Antigravity 专属层**：优先 `search_web` + `browsermcp` → 本地外部 CDP（默认不自动调用内置 `browser` subagent），含自动挂载的 `rules/web-access-routing.md` |
 | `agents/codex/` | **Codex 专属层**：知无不言全程只用本地浏览器（Browser MCP 优先，不可用时本地 CDP）。其他网站优先 Codex 原生搜索与内置浏览器 → 回退本地外部 CDP，含 `openai.yaml`。普通和维护者模式均将 `rules/web-access-routing.md` 写入全局 AGENTS.md 受管区，联网前加载，纯离线任务跳过 |
 | `SKILL.md` | 通用基线入口（供其他兼容 Agent 使用） |
+
+## 3.3.4 证据补读和讨论筛选
+
+批量文字输出标出截断后的续读位置，关键词未命中会提示放宽筛选。V2EX/HN 可用 `--mode mixed` 从已有回复中混合抽样。知无不言保留标题弱相关帖的正文预筛，最终仅推荐正分候选。详见[提取速查](references/reading.md)。
 
 ## 3.1 网页整理与并发批抓
 

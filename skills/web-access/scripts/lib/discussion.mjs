@@ -212,12 +212,30 @@ export function preview(key, raw, size, options) {
   return { [key]: value.slice(0, limit), originalChars: value.length, truncated: value.length > limit };
 }
 
+// Reserve one slot per signal, then sample the rest across the whole thread.
+function mixedReplies(rows, budget, author, keyword, key) {
+  if (!budget || rows.length <= budget) return rows;
+  const term = keyword?.trim().toLowerCase();
+  const picks = new Set([
+    term && rows.find(r => r[key].toLowerCase().includes(term)),
+    rows.find(r => /亲测|实测|我用|用了|我试|我买|我换|\bi (?:used|tried|tested)\b/i.test(r[key])),
+    rows.findLast(r => author && (r.member ?? r.author) === author),
+    rows.find(r => /失败|失效|回滚|退货|不推荐|\b(?:failed|broken|reverted|returned)\b/i.test(r[key])),
+  ].filter(Boolean));
+  const rest = rows.filter(r => !picks.has(r));
+  const slots = budget - picks.size;
+  for (let i = 0; i < slots; i++)
+    picks.add(rest[Math.round(i * (rest.length - 1) / Math.max(1, slots - 1))]);
+  return [...picks];
+}
+
 export function selectReplies(rows, reported, budget, author, options, key) {
   const filter = options.since || options.until;
   const eligible = filter ? rows.filter(row => inWindow(row.createdAt, options)) : rows;
   let chosen = eligible;
   const mode = options.mode || 'first';
   if (options.replyId) chosen = eligible.filter((r) => r.id != null && String(r.id) === String(options.replyId));
+  else if (mode === 'mixed') chosen = mixedReplies(eligible, budget, author, options.keyword, key);
   else if (mode === 'author') chosen = eligible.filter((r) => author && (r.member ?? r.author) === author);
   else if (mode === 'keyword') {
     if (!options.keyword) throw Error('Expected --keyword');

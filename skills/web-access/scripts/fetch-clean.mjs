@@ -261,7 +261,7 @@ function printUsage() {
       '  node fetch-clean.mjs hn-item <id> [--comments 6]',
       '  node fetch-clean.mjs file <local.html> [--base URL] (offline)',
       '  Page: --outline | [--section N] [--tables] [--match REGEX] [--context 1] [--whole] [--offset N]',
-      '  Discussion: --mode first|last|spread|author|keyword|all [--keyword TEXT] [--reply-id ID] [--preview-chars N] [--full]',
+      '  Discussion: --mode first|last|spread|author|keyword|mixed|all [--keyword TEXT] [--reply-id ID] [--preview-chars N] [--full]',
       '  Sampling respects --replies or --comments. V2EX search: --verify-counts with --replies N.',
       '  Network: --timeout 15000 --max-bytes 8388608 --retries 1 --cache-dir DIR [--no-cache | --refresh]',
       '  Output: --json. Cache limits: public pages 2 hours, public topic details 30 minutes.',
@@ -298,7 +298,7 @@ async function main() {
 
   try {
     if (flags.refresh && flags['no-cache']) throw Error('Choose --refresh or --no-cache');
-    if (flags.mode && !['first', 'last', 'spread', 'author', 'keyword', 'all'].includes(flags.mode))
+    if (flags.mode && !['first', 'last', 'spread', 'mixed', 'author', 'keyword', 'all'].includes(flags.mode))
       throw Error('Invalid --mode');
     if (flags.mode === 'keyword' && typeof flags.keyword !== 'string') throw Error('Expected --keyword TEXT');
     if (flags['reply-id'] && !/^\d+$/.test(flags['reply-id'])) throw Error('Expected --reply-id ID');

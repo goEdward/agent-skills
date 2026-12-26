@@ -46,7 +46,7 @@ export function selectPage(record, options = {}) {
     title: record.title,
     fetchedAt: record.fetchedAt,
     issue: record.issue,
-    warnings: record.warnings,
+    warnings: match && !hits && !record.issue ? [...(record.warnings || []), 'no_match'] : record.warnings,
     scope: record.scope,
     totalLines: record.lines.length,
     sectionCount: sections.length,

@@ -283,7 +283,9 @@ export async function survey(options, get, parseIndex, parseBody) {
     const matched = source.filter(r => r.coreHit);
     if (matched.length) finalPool = matched;
   }
-  const selected = balanced(finalPool, top);
+  const relevant = finalPool.filter(r => r.score > 0);
+  if (relevant.length < finalPool.length) stats.nonPositive = finalPool.length - relevant.length;
+  const selected = balanced(relevant, top);
   const width = Math.max(32, Math.min(200, Math.floor(1320 / Math.max(1, selected.length))));
   const coverage = '去重候选 ' + stats.indexed + ' 篇 → 预筛正文 ' + stats.screened + ' 篇' + (stats.titleOnly ? '，另有仅标题 ' + stats.titleOnly + ' 篇' : '') + ' → 脚本推荐 ' + selected.length + ' 篇';
   const result = boundedReport({ ...stats, coverage, layer: stats.screened ? 'op' : 'index' },

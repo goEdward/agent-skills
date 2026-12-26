@@ -429,3 +429,17 @@ test('real WeAreSellers DOM extracts answer/op dates, strips comment action bar,
   assert.equal(exactRes.skippedLoose, 1);
   assert.deepEqual(exactRes.items.map(x => x.id), ['2']);
 });
+
+test('prescreen weak titles but never pad recommendations with irrelevant posts', async () => {
+  const opts = { ...plan({ queries: '协同', pages: 1, top: 4 }), delay: 0 };
+  const rows = ['1','2','3','4'].map(id => ({ id, title: '普通话题', replies: 2 }));
+  for (const hits of [0, 2]) {
+    const out = await survey(opts, async path => reply(path.startsWith('/question/') &&
+      Number(path.split('/').at(-1)) <= hits ? '团队协同' : '无关内容'), () => rows,
+      opBody => ({ ok: true, opBody }));
+    assert.equal(out.screened, 4);
+    assert.equal(out.items.length, hits);
+    assert.equal(out.nonPositive, 4 - hits);
+    assert.ok(out.items.every(r => r.score > 0));
+  }
+});
