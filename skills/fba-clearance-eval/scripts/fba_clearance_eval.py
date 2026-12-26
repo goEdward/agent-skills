@@ -1224,9 +1224,9 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             raise ValueError(f"第 {idx} 条站点字段冲突")
         if item.get("sku"):
             identity = tuple(str(item.get(k) or "").strip() for k in
-                             ("store","warehouse","sku","fnsku","period","lot"))
+                             ("store","warehouse","sku","fnsku","lot"))
             if (site_code, identity) in seen:
-                raise ValueError(f"第 {idx} 条 SKU 重复，需核实店铺、仓库、时段与批次")
+                raise ValueError(f"第 {idx} 条 SKU 重复，不可合并多期快照，请分期试算或核实店铺、仓库与独立批次")
             seen.add((site_code, identity))
         default_unit = normalize_vol_unit(item.get("unit"), SITES[site_code].vol_unit)
         vol_raw = item.get("vol") if item.get("vol") is not None else item.get("volume")
@@ -1267,6 +1267,16 @@ def evaluate_batch(items: list[dict[str, Any]], use_live_fx: bool = False) -> di
             fx_cache=fx_cache,
             age_buckets=item.get("age_buckets"),
         )
+        # A report is a snapshot, not evidence that stock remained unchanged.
+        observed = str(item.get("report_date") or item.get("period") or "").strip()
+        if item.get("report_date") or re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", observed):
+            try:
+                stamp = date(*map(int, observed.replace("/", "-").split("-")))
+            except (TypeError, ValueError):
+                raise ValueError(f"第 {idx} 条报表日期需为 YYYY-MM-DD") from None
+            if stamp.isoformat() != res["as_of"]:
+                raise ValueError(f"第 {idx} 条报表日期 {stamp} 与库龄基准日 {res['as_of']} 不一致，"
+                                 "请更新库存报表，或将 as_of 设为报表日期进行历史试算")
         res.update({k: item[k] for k in ("source_line", "sheet", "cost_basis", "store", "warehouse",
                                          "fnsku", "period", "lot", "defaults_used") if k in item})
         if item.get("average_only") and not item.get("qty"):
@@ -1810,7 +1820,7 @@ def table_to_batch_items(
                 dims = parse_volume_input(vol_field, unit_field)[2] if len(weights) > 1 else None
                 item["weight_g"] = _resolve_weights(weights, site_code, dims, size_raw or default_size_tier,
                                                     cat_raw or default_category)
-            for key in ("as_of", "exit_date"):
+            for key in ("as_of", "exit_date", "report_date"):
                 if norm.get(key):
                     item[key] = norm[key]
             for field, raw in (

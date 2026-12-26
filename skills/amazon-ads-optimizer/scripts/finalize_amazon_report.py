@@ -398,12 +398,25 @@ def validate_review(payload: dict[str, Any], review: dict[str, Any]) -> tuple[di
         _validate_verdict(payload, by_id[candidate_id], item)
 
     approved = _validated_engine_negatives(payload)
-    for candidate_id in [row["candidate_id"] for row in candidates]:
-        item = verdicts[candidate_id]
-        if item["verdict"] != "approve":
+    # A keyword negative applies to the ad group, across all source targets.
+    # This payload is already scoped to one marketplace.
+    actions = {}
+    for row in candidates:
+        identity = RENDERER._semantic_identity(row)
+        phrase = identity["candidate_kind"] == "root_cluster"
+        term = row.get("root") if phrase else identity["query"]
+        key = (identity["campaign"], identity["ad_group"], phrase, _normalized(term))
+        actions.setdefault(key, []).append(row["candidate_id"])
+    for ids in actions.values():
+        accepted = [cid for cid in ids if verdicts[cid]["verdict"] == "approve"]
+        if not accepted:
             continue
+        if len(accepted) != len(ids):
+            raise ReviewError("Conflicting reviews for one ad-group negative: " + ", ".join(ids))
+        candidate_id = accepted[0]
         row = by_id[candidate_id]
         identity = RENDERER._semantic_identity(row)
+        item = verdicts[candidate_id]
         approved.append({
             "negative_group": row.get("negative_group") or f"SEM-{candidate_id[4:12]}",
             "scope": "/".join((identity["campaign"], identity["ad_group"])),
@@ -412,6 +425,7 @@ def validate_review(payload: dict[str, Any], review: dict[str, Any]) -> tuple[di
             "negative_type": "否定词组" if identity["candidate_kind"] == "root_cluster" else "否定精准",
             "search_term": row.get("root") if identity["candidate_kind"] == "root_cluster" else identity["query"],
             "candidate_id": candidate_id,
+            **({"source_candidate_ids": ids} if len(ids) > 1 else {}),
             "reason": item["reason"],
             "factual_evidence": item["factual_evidence"],
         })

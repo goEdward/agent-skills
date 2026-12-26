@@ -25,6 +25,23 @@ class ReviewCases(unittest.TestCase):
             items = calc.table_to_batch_items(path, **kwargs)
             return calc.evaluate_batch(items)["items"][0]
 
+    def test_inventory_snapshots_are_not_independent_lots(self):
+        row = dict(site="US", sku="sample", vol=.5, qty=100, cost_rmb=20, age_days=180,
+                   as_of="2026-12-01", period="2026-12-01")
+        with self.assertRaisesRegex(ValueError, "SKU 重复"):
+            calc.evaluate_batch([row, dict(row, period="2026-11-01", as_of="2026-11-01")])
+        self.assertEqual(calc.evaluate_batch([dict(row, lot="a"), dict(row, lot="b")])
+                         ["summary"]["known_subtotal"]["qty"], 200)
+        with self.assertRaisesRegex(ValueError, "报表日期"):
+            self.evaluate(report_date="2026-09-01")
+        self.assertEqual(self.evaluate(report_date="2026/12/1")["as_of"], "2026-12-01")
+
+    def test_report_date_from_csv_requires_matching_age_basis(self):
+        header = "sku,cost,vol,report_date,as_of\n"
+        with self.assertRaisesRegex(ValueError, "报表日期"):
+            self.table(header + "A,5,.1,2026-09-01,2026-12-01")
+        self.assertEqual(self.table(header + "A,5,.1,2026-09-01,2026-09-01")["as_of"], "2026-09-01")
+
     def test_snapshot_and_unknown_schedules(self):
         first = self.evaluate(months=3)
         self.assertEqual(first["monthly_breakdown"][0]["age_days"], 274)

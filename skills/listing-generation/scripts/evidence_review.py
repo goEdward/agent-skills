@@ -189,7 +189,7 @@ COLORS = [re.compile(r"\b(?:" + en + "|(?:" + de + r")(?:e[nrms]?)?)\b|" + zh, r
               ("blue", "blau", "蓝"), ("green", "grün", "绿"),
               ("yellow", "gelb", "黄"), ("gr[ae]y", "grau", "灰"),
               ("brown", "braun", "棕|褐"), ("purple", "lila|violett", "紫"))]
-NEGATED = re.compile(r"(?:\b(?:no|not|non|never|without|nicht|kein\w*|ohne)[\s-]+(?:for\s+)?|"
+NEGATED = re.compile(r"(?:\b(?:no|not|non|never|without|nicht|kein\w*|ohne)[\s-]+(?:(?:suitable for|designed for|have|include|support|for)\s+)?|"
                      r"(?:不|无|非|禁止|不可|不支持|不能|请勿|勿)\s*)$", re.I)
 
 

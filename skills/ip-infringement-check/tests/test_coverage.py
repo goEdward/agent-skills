@@ -13,6 +13,32 @@ import ip_check as ip
 
 
 class CoverageTest(unittest.TestCase):
+    def test_incomplete_search_never_means_low_risk(self):
+        blank = {"hit": {"registration_number": "VA1"}}
+        text = {"hit": {"registration_number": "TX1", "titles": ["sample"]}}
+        for total, rows, expected in [(0, [], "LOW"), (1, [text], "LOW"),
+                                      (1, [blank], "UNVERIFIED"), (7, [text], "UNVERIFIED")]:
+            data = {"metadata": {"hit_count": total}, "data": rows}
+            with patch.object(ip, "http_request", return_value=(200, json.dumps(data), None)):
+                result = ip.search_us_copyright("sample")
+            self.assertTrue(result["ok"])
+            self.assertEqual(ip.compute_overall_risk({"copyrights": result})[0], expected)
+            if expected == "UNVERIFIED":
+                self.assertNotIn("未检出直接匹配", str(ip.format_copyrights_markdown(result)))
+        for scan in ({"meta": {"product": "sample"}, "trademarks": []}, {"meta": {"country": "DE"}}):
+            self.assertEqual(ip.compute_overall_risk(scan)[0], "UNVERIFIED")
+            scan["design_patents"] = {"total": 20, "ok": True}
+            self.assertEqual(ip.compute_overall_risk(scan)[0], "HIGH")
+
+    def test_invalid_market_inputs_stop_before_search(self):
+        with patch.object(ip, "cmd_scan") as scan, redirect_stderr(io.StringIO()):
+            for option, value in [("--listing-age-months", "nan"), ("--listing-age-months", "inf"),
+                                  ("--listing-age-months", "-1"), ("--fba-sellers", "-1")]:
+                with self.assertRaises(SystemExit) as exc:
+                    ip.main(["scan", "--product", "sample", option, value])
+                self.assertEqual(exc.exception.code, 2)
+            scan.assert_not_called()
+
     def test_invalid_service_data(self):
         for data in ({}, {"numResults": -1}, {"numResults": True}, {"numResults": "0"},
                      {"error": "not available", "numResults": 0}, []):

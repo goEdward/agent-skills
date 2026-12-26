@@ -29,6 +29,18 @@ PRODUCT_DB = load_module("amazon_ads_product_db_regressions", "scripts/product_d
 
 
 class UnitParsingRegressions(unittest.TestCase):
+    def test_attribution_revisions_are_not_additive(self):
+        headers = ["Search Term", "Orders", "Sales", "Clicks", "Spend", "Date",
+                   "Campaign", "Ad Group", "Targeting", "Match Type", "Store"]
+        def table(name, orders, group):
+            row = ["jar", orders, orders * 20, 20, 10, "2026-11-01",
+                   "Campaign A", group, "glass jar", "phrase", "sample shop"]
+            return PREPARE.rows_to_tables(name, [headers, row], "US")
+        first = table("first", 2, "US-1")
+        with self.assertRaisesRegex(PREPARE.ActionRequired, "重叠"):
+            PREPARE.aggregate_ad_data(first + table("revised", 3, "US-1"))
+        PREPARE.aggregate_ad_data(first + table("other", 3, "US-2"))
+
     def test_explicit_small_percentages_use_percent_units(self) -> None:
         self.assertEqual(INPUTS.parse_unit_value("0,125%", kind="rate"), (0.125, True))
         self.assertEqual(INPUTS.parse_unit_value("0,001%", kind="rate"), (0.001, True))

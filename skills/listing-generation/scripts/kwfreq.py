@@ -348,12 +348,24 @@ def export_rows(source):
         if len(hits) != 1 or len(set(filter(None, labels))) != width:
             raise ValueError("ambiguous headers, normalize the source columns first")
         index = hits[0]
-        for row in chain(preview[1-offset:], rows):
-            if width == 1 and any(v not in (None, "") for j, v in enumerate(row) if j != index):
-                raise ValueError("keyword-only header above multiple data columns")
-            if index < len(row) and row[index] not in (None, "", labels[index]):
-                yield str(row[index]), {k: v for k, v in zip(labels, row)
-                                        if k and k != labels[index] and v not in (None, "")}
+        unnamed = [i for i, label in enumerate(labels) if not label]
+        keyword_label = labels[index].casefold()
+        for number, row in enumerate(chain(preview[1-offset:], rows), 2-offset):
+            if ((len(row) > len(labels) and any(v not in (None, "") for v in row[len(labels):]))
+                    or (unnamed and any(i < len(row) and row[i] not in (None, "") for i in unnamed))):
+                raise ValueError(f"row {number}: data outside named columns")
+            if index >= len(row) or row[index] in (None, ""):
+                continue
+            if str(row[index]).strip().casefold() == keyword_label:
+                # A real query can itself be "keyword". Numeric observations
+                # distinguish that case from another header in a joined export.
+                if not any(re.fullmatch(r"[\d., ]+%?", str(v).strip()) for j, v in enumerate(row) if j != index):
+                    if any(label and (i >= len(row) or str(row[i]).strip().casefold() != label.casefold())
+                           for i, label in enumerate(labels)):
+                        raise ValueError(f"row {number}: repeated header changed columns")
+                    continue
+            yield str(row[index]), {k: v for k, v in zip(labels, row)
+                                    if k and k != labels[index] and v not in (None, "")}
     finally:
         table.close()
 

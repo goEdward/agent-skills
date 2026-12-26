@@ -255,6 +255,26 @@ def validate_cell(ws, addr, spec, key, value, warnings):
     return kind
 
 
+# Names from flat files and attribute-based templates. Match the field, not
+# the human-readable header or a value copied back through the same mapping.
+IDENTITY_FIELDS = {
+    'sku': {'sku', 'item_sku', 'seller_sku', 'contribution_sku'},
+    'action': {'action', 'update_delete', 'listing_action', 'record_action'},
+    'parent_sku': {'parent_sku', 'parent_item_sku'},
+}
+
+
+def check_machine_field(key, machine, site):
+    field = re.split(r'[\[.#]', machine.strip().lower().removeprefix('::'), 1)[0]
+    if field == 'child_parent_sku_relationship' and '.parent_sku' in machine.lower():
+        field = 'parent_sku'
+    for name, aliases in IDENTITY_FIELDS.items():
+        check((key == name) == (field in aliases), '关键机器字段不匹配 '+key+' / '+machine)
+    market = {'US': 'ATVPDKIKX0DER', 'DE': 'A1PA6795UKMFR9'}[site]
+    for found in re.findall(r'\bmarketplace_id\s*=\s*([A-Z0-9]+)', machine, re.I):
+        check(found.upper() == market, '站点与机器字段不匹配 '+machine)
+
+
 def plan(data, p, warnings=None):
     warnings = set() if warnings is None else warnings
     check(p['sha256']==digest(data) and p['site'] in ('US','DE') and p['product'], '模板不匹配')
@@ -283,6 +303,7 @@ def plan(data, p, warnings=None):
         col = spec['col']
         check(re.fullmatch('[A-Z]{1,3}',col) and spec['id'] and
               ws[col+str(h)].value==spec['id'], '表头不符 '+key)
+        check_machine_field(key, spec['id'], p['site'])
     edits, skus = {}, {}
     for i,row in enumerate(p['rows'],start):
         values = row['values']

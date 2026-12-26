@@ -582,6 +582,29 @@ class ConsensusTests(unittest.TestCase):
 
 
 class KeywordTests(unittest.TestCase):
+    def test_explicit_exclusions_with_intervening_words(self):
+        import evidence_review
+        for fact, claim in [("Not suitable for machine wash", "Machine wash"),
+                            ("Does not have stitched edges", "Stitched edges")]:
+            self.assertTrue(evidence_review.contradicts(fact, claim))
+            self.assertFalse(evidence_review.contradicts(fact, fact))
+        self.assertFalse(evidence_review.contradicts("Suitable for machine wash", "Machine wash"))
+
+    def test_malformed_table_cannot_contribute_to_rankings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.csv"
+            header = "Keyword,Search volume,Purchase rate\n"
+            source = dict(marketplace="US", path=str(path))
+            for bad in ("jar,5,000,18%", "Keyword,Purchase rate,Search volume"):
+                path.write_text(header + "box,20,10%\n" + bad, encoding="utf-8")
+                result = kwfreq.keyword_pool([source, dict(terms=["tray"], marketplace="US")])
+                self.assertIn("row 3", result["errors"][0]["error"])
+                self.assertEqual([q["term"] for q in result["queries"]], ["tray"])
+            path.write_text(header + header + 'jar,"5,000",18%,\nbox,3\n', encoding="utf-8")
+            self.assertEqual(kwfreq.keyword_pool([source])["unique"], 2)
+            path.write_text(header + "keyword,500,7%\n", encoding="utf-8")
+            self.assertEqual(kwfreq.keyword_pool([source])["queries"][0]["term"], "keyword")
+
     def test_pool_finds_header_normalizes_exports_and_isolates_bad_files(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "report.csv"

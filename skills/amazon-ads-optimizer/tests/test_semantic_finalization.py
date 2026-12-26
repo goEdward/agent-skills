@@ -97,6 +97,24 @@ def review_for(payload: dict, *, approve: set[str] | None = None) -> dict:
 
 
 class CandidateCoverageTests(unittest.TestCase):
+    def test_one_action_per_ad_group_across_targets(self):
+        a = candidate()
+        b = candidate(term="CACTUS  sink strainer", source_targeting="kitchen drain",
+                      source_match_type="broad", source_family="broad")
+        payload = payload_with([a, b])
+        for verdict in ("review", "reject"):
+            review = review_for(payload, approve={a["candidate_id"]})
+            review["verdicts"][1]["verdict"] = verdict
+            with self.assertRaisesRegex(FINALIZER.ReviewError, "Conflicting"):
+                FINALIZER.validate_review(payload, review)
+        for other, count in [(b, 1), (candidate(source_ad_group="Other"), 2)]:
+            payload = payload_with([a, other])
+            ids = {a["candidate_id"], other["candidate_id"]}
+            _, actions = FINALIZER.validate_review(payload, review_for(payload, approve=ids))
+            self.assertEqual(len(actions), count)
+            if count == 1:
+                self.assertEqual(set(actions[0]["source_candidate_ids"]), ids)
+
     def test_renderer_keeps_more_than_eighty_candidates_and_scoped_identities(self) -> None:
         diagnostics = [
             {

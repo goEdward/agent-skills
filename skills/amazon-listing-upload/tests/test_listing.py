@@ -25,6 +25,24 @@ class Test(unittest.TestCase):
         self.data = buf.getvalue()
         p['sha256'] = l.digest(self.data)
 
+    def test_field_identity_is_independent_of_plan(self):
+        from copy import deepcopy
+        for key in ('sku', 'action'):
+            plan = deepcopy(self.p)
+            cols = plan['columns']
+            cols[key], cols['title'] = cols['title'], cols[key]
+            with self.assertRaisesRegex(ValueError, '关键机器字段'):
+                l.plan(self.data, plan)
+        l.check_machine_field('sku', 'contribution_sku#1.value', 'US')
+        l.check_machine_field('action', '::record_action', 'US')
+        l.check_machine_field('sku', '::sku', 'DE')
+        l.check_machine_field('action', 'update_delete', 'DE')
+        l.check_machine_field('parent_sku', 'child_parent_sku_relationship#1.parent_sku', 'DE')
+        name = 'item_name[marketplace_id=ATVPDKIKX0DER]#1.value'
+        l.check_machine_field('title', name, 'US')
+        with self.assertRaisesRegex(ValueError, '站点'):
+            l.check_machine_field('title', name, 'DE')
+
     def test_streaming_reader_sees_every_sku_and_keeps_existing_extent(self):
         from copy import deepcopy
         from openpyxl import load_workbook

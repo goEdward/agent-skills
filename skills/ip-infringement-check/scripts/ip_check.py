@@ -1568,13 +1568,18 @@ def search_us_copyright(query: str, limit: int = 8) -> Dict[str, Any]:
             }
         )
 
-    items, skipped_blank = clean_and_rank_copyright_items(raw_items, query=query, limit=limit)
+    ranked, skipped_blank = clean_and_rank_copyright_items(raw_items, query=query, limit=len(raw_items))
+    items = ranked[:limit]
+    partial = len(raw_items) != total or bool(skipped_blank) or len(items) < len(ranked)
     return {
         "source": "US Copyright Office",
         "query": query,
         "ok": True,
         "error": None,
         "total": total,
+        "partial": partial,
+        "retrieved": len(raw_items),
+        "readable_unique": len(ranked),
         "filtered_blank": skipped_blank,
         "items": items,
     }
@@ -1638,7 +1643,7 @@ def search_us_copyright_multi(queries: List[str], limit: int = 10) -> Dict[str, 
         "source": "US Copyright Office",
         "query": " | ".join(clean_queries),
         "ok": ok_any,
-        "partial": bool(errors), "errors": errors,
+        "partial": bool(errors) or len(merged_items) > limit, "errors": errors,
         "error": "; ".join(errors) or None,
         "total": total_sum,
         "filtered_blank": filtered_sum,
@@ -1837,6 +1842,10 @@ def _incomplete(result):
 def coverage_gaps(scan):
     meta = scan.get("meta", {})
     gaps = []
+    if meta.get("product") and not scan.get("trademarks") and not scan.get("suspected_ip_trademarks"):
+        gaps.append("未检索商标候选词")
+    if str(meta.get("country") or "US").upper() != "US":
+        gaps.append("美国检索不覆盖全部目标地区的商标与版权")
     if meta.get("omitted_terms"):
         gaps.append("未查候选词 " + "、".join(meta["omitted_terms"]))
     if "时间信号失效" in (scan.get("marketplace_signal") or {}).get("level", ""):
@@ -2194,9 +2203,11 @@ def format_copyrights_markdown(cr: Dict[str, Any], heading: str = "5. 美国版�
     )
     if not cr.get("ok"):
         lines.append(f"- ⚠️ 查询异常：{cr.get('error')}")
+    elif cr.get("partial"):
+        lines.append("- ⚠️ 版权记录未核全，不能视为零命中，请核对原始记录。")
     elif not cr.get("items"):
         lines.append("- 未检出直接匹配的版权登记记录。")
-    else:
+    if cr.get("ok") and cr.get("items"):
         all_partial = all(it.get("partial_match") for it in cr["items"])
         if all_partial:
             lines.append("- ℹ️ 下列记录仅部分命中单个通用词（低相关性），可能与目标造型无关：")
@@ -2784,6 +2795,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error(str(exc))
     if args.limit < 1 or getattr(args, "max_tm_terms", 0) < 0:
         parser.error("limit must be positive and max-tm-terms nonnegative")
+    if args.command == "scan":
+        if args.listing_age_months is not None and (
+                not math.isfinite(args.listing_age_months) or args.listing_age_months < 0):
+            parser.error("--listing-age-months must be finite and nonnegative")
+        if args.fba_sellers is not None and args.fba_sellers < 0:
+            parser.error("--fba-sellers must be nonnegative")
     if args.command == "trademark":
         if not (args.term.strip() or args.owner.strip() or args.listing.strip()):
             parser.error("Expected --term, --owner or --listing")

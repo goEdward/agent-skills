@@ -3224,13 +3224,22 @@ def aggregate_ad_data(tables: list[dict[str, Any]]) -> dict[str, Any]:
 
     total_rows = 0
     seen_records = set()
-    for table in ad_tables:
+    # Only compare attribution revisions across reports with a full daily key.
+    # Preserve other source dimensions, even if we do not recognise the column.
+    snapshots = {}
+    daily_key = ("日期", "所在广告活动", "广告组", "投放", "匹配类型")
+    for table_index, table in enumerate(ad_tables):
         for record in table["records"]:
             term = clean_text(record.get("用户搜索词"))
             if not term:
                 continue
-            identity = tuple(sorted((canonical_header(key), clean_text(value)) for key, value in record.items()
+            identity = tuple(sorted((key, clean_text(value)) for key, value in record.items()
                                     if not key.startswith("__") and key == canonical_header(key)))
+            if len(ad_tables) > 1 and all(clean_text(record.get(k)) for k in daily_key):
+                snapshot = tuple(pair for pair in identity if pair[0] not in ("广告订单量", "广告销售额", "广告笔单价"))
+                if snapshots.setdefault(snapshot, table_index) != table_index:
+                    raise ActionRequired("fix_input_file", "搜索词明细重复或归因快照重叠，请保留同一日期的一个版本。",
+                                         {"sheet": table.get("sheet"), "row": record.get("__source_row")})
             if identity in seen_records:
                 raise ActionRequired("fix_input_file", "搜索词明细重复，请先核对工作表和导出范围。",
                                      {"sheet": table.get("sheet"), "row": record.get("__source_row")})
