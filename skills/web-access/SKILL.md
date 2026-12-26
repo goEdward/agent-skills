@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "3.3.2"
+  version: "3.3.3"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -31,7 +31,7 @@ metadata:
 - 已知权威原文直读。价格/政策/费用/额度按角色和操作核对官方条件、期限和例外，勿凭摘要定论。仅限指定来源不扩搜，必查须覆盖，优先可补源。先查指定链接/站内/API/RSS，无果才用 AI 搜索找候选并核原文。复杂或高风险读[来源指南](references/search-source-routing.md)。
 - 普通公开查询先看原生搜索是否可用；缺失或失败见来源指南「可选 AI 搜索 API 回退」。跨源核验才并发。
 - 登录评论用浏览器，预览不算精读。抽样与统计见[提取速查](references/reading.md)。
-- 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。Codex 与 Antigravity 各用独立 MCP 连接和标签组，同一 agent 的对话可能共享。无分组参数，归属不明就停。操作前同次调用按任务 ID 选页并核 URL；发现争用暂停。每页记录 ID，只关本任务页并核回执。不要关闭仍可能被其他对话使用的组。实测关闭一个页时组保留，关闭最后一页时空组消失；组级确认无法核实仅含本任务页面时停止。CDP 空白基础页单独说明。
+- 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。Codex 与 Antigravity 各用独立 MCP 连接和标签组，同一 agent 的对话可能共享。无权限或无组信息时跳过组检测，按建页回执核对实例和页面 ID。操作前同次调用按任务 ID 选页并核 URL；发现争用暂停。每页记录 ID，只关本任务页并核回执。不要关闭仍可能被其他对话使用的组。实测关闭一个页时组保留，关闭最后一页时空组消失；组级确认无法核实仅含本任务页面时停止。CDP 空白基础页单独说明。
 
 ## 减少重复与验证
 

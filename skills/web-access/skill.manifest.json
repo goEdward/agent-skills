@@ -1,6 +1,6 @@
 {
   "name": "web-access",
-  "version": "3.3.2",
+  "version": "3.3.3",
   "description": "Web research, fact-checking, static fetching, and authenticated external browser CDP automation for Antigravity, Codex, and Claude Code.",
   "agents": [
     "antigravity",
