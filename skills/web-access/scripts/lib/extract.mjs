@@ -207,6 +207,11 @@ export function pageIssue(status, doc) {
     )
   )
     return 'possible_access_wall';
+  // Require a missing-page title and heading, not a mention of HTTP 404 in documentation.
+  const missingPage = /^(?:404\s*[-:–—]?\s*)?(?:page not found|页面不存在|找不到页面)$/i;
+  if (missingPage.test(doc.title?.trim()) && doc.lines.slice(0, 10).some(line =>
+    line.startsWith('# ') && missingPage.test(line.slice(2).trim())))
+    return 'possible_not_found';
   // A title and a loading placeholder alone do not establish a login failure.
   if (doc.lines.length <= 3 && sample.length < 300) {
     const body = doc.lines.map(line => line.replace(/^#+\s*/, '').trim()).filter(Boolean);

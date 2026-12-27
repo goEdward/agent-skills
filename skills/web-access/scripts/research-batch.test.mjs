@@ -317,3 +317,19 @@ test('empty matches offer a retry and offsets resume after visible text, not fet
   }
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test('batch sort aliases use each forum’s native search order', async (t) => {
+  const urls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    urls.push(new URL(url));
+    return Response.json({ total: 0, hits: [] });
+  });
+  for (const sort of [undefined, 'relevance', 'sumup', 'date', 'created']) {
+    urls.length = 0;
+    const result = await runResearchBatch({ v2ex: ['sample'], hn: ['sample'] }, { sort, useCache: false });
+    assert.deepEqual(result.errors, {});
+    const byDate = sort === 'date' || sort === 'created';
+    assert.equal(urls.find(u => u.pathname === '/api/search').searchParams.get('sort'), byDate ? 'created' : 'sumup');
+    assert.equal(urls.find(u => u.hostname === 'hn.algolia.com').pathname, byDate ? '/api/v1/search_by_date' : '/api/v1/search');
+  }
+});

@@ -68,6 +68,7 @@ export async function runResearchBatch(spec, options = {}) {
   }
   const rawConcurrency = options.concurrency === undefined ? 4 : Number(options.concurrency);
   const concurrency = Math.max(1, Math.min(8, Number.isFinite(rawConcurrency) && rawConcurrency > 0 ? rawConcurrency : 4));
+  const byDate = options.sort === 'date' || options.sort === 'created';
   const tasks = [];
   const keys = [];
 
@@ -79,7 +80,7 @@ export async function runResearchBatch(spec, options = {}) {
         since: options.since ?? '',
         until: options.until ?? '',
         timezone: window.timezone,
-        sort: options.sort === 'date' ? 'created' : options.sort || 'sumup',
+        sort: byDate ? 'created' : 'sumup',
         minReplies: options.minReplies ?? 0,
         repliesPerTopic: options.replies ?? 10,
         verifyCounts: Boolean(options.verifyCounts),
@@ -105,7 +106,7 @@ export async function runResearchBatch(spec, options = {}) {
         since: options.since ?? '',
         until: options.until ?? '',
         timezone: window.timezone,
-        sort: options.sort === 'created' ? 'date' : options.sort === 'date' ? 'date' : 'relevance',
+        sort: byDate ? 'date' : 'relevance',
         comments: options.comments ?? 6,
         mode: options.mode || 'spread',
         keyword: options.keyword,

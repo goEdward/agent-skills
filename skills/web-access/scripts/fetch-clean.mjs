@@ -48,6 +48,7 @@ export async function fetchCleanPage(rawUrl, options = {}) {
   if (eligible && !options.refresh) {
     record = readCache(cacheFile, cacheTtlMs);
     if (!Array.isArray(record?.lines)) record = null;
+    else record.issue ??= pageIssue(record.status, record);
   }
   const fromCache = Boolean(record);
   let cached = fromCache;

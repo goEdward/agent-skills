@@ -71,3 +71,17 @@ test('a title-only shell is distinct from a login wall or a short factual answer
   assert.equal(check(['请先登录']), 'possible_access_wall');
   assert.equal(check(['# Product', 'Free']), null);
 });
+
+test('soft 404s are flagged without rejecting articles about missing pages', async (t) => {
+  const pages = [
+    '<title>Page Not Found</title><h1>Page Not Found</h1><p>This page might have moved or been deleted.</p>',
+    '<title>404 Not Found - HTTP</title><h1>404 Not Found</h1><p>This status indicates a missing resource.</p>',
+    '<title>Custom 404 pages</title><h1>Page Not Found</h1><p>Use this heading in your template.</p>',
+    '<title>Page Not Found</title><h1>Designing an error page</h1><p>Use a clear title.</p>',
+  ];
+  t.mock.method(globalThis, 'fetch', async () => new Response(pages.shift(), { headers: { 'Content-Type': 'text/html' } }));
+  for (const expected of ['possible_not_found', null, null, null]) {
+    const page = await fetchCleanPage('https://example.org/docs', { useCache: false });
+    assert.equal(page.issue, expected);
+  }
+});
