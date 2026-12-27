@@ -6,8 +6,9 @@ in the drafting context. Do not add a second report or a numerical quality score
 ## Source boundary
 
 Every phrase has to fit one of these levels, including keywords, explanations,
-instructions and translations. Audit each clause separately, even if it shares
-a sentence with a verified claim.
+instructions and translations. Express supported benefits in natural language.
+Keep each value, limit and exclusion attached to the right product or part.
+Audit each clause separately, even if it shares a sentence with a verified claim.
 
 1. **Direct**. Bind the subject, component, variation, scope and polarity to
    the user's product data. Use a legible label as text evidence. A photo can
@@ -110,7 +111,11 @@ repeated answers with the strongest unused buying detail, such as a fit or
 care restriction, unless repetition prevents a purchase error. Check each
 factual clause in both languages. Map pack counts and measurements separately
 in both languages, even in one title (e.g. `Pack of 4` and `4.2 Inch`).
-Could the source be true while
-the claim is false? If so, remove or hold it. A finish does not imply a
+
+What would a buyer reasonably infer from each field alone and from the fields
+together? In each language, check those inferences against the original
+evidence. Could the evidence be true while the buyer's conclusion is false?
+If so, correct the fact or restore its qualifier where the claim appears.
+Remove or hold only the unsupported part. A finish does not imply a
 manufacturing method or lasting performance. A PASS checks syntax and selected
 claims only. Review BUYER_VALUE warnings within the existing repair budget.
