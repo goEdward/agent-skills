@@ -125,7 +125,6 @@
 
 | Skill | 作用 | 默认安装 | 本地隐私配置文件（仓库外，更新永不覆盖） |
 | :--- | :--- | :---: | :--- |
-| [`amazon-listing-upload`](./skills/amazon-listing-upload/README.md) | 美国站、德国站上架表草稿生成与校验，须安装 `openpyxl` | ✅ | 可选本地配置，见技能说明 |
 | [`bookmarks-to-notion`](./skills/bookmarks-to-notion/README.md) | 选品链接整理、同款归并、Notion 同步与可选定价 | ✅ | `~/.config/agent-secrets/bookmarks-to-notion/config.json`（可选） |
 | [`amazon-seller-intel`](./skills/amazon-seller-intel/README.md) | 卖家背调、品牌及关联店铺调查 | ✅ | 无必填配置 |
 | [`fba-clearance-eval`](./skills/fba-clearance-eval/README.md) | 库存清理与移除费用比较 | ✅ | 无必填配置 |

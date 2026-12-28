@@ -117,7 +117,7 @@ class InstallModes(unittest.TestCase):
                                                         "python3 setup.py --browser-mcp-guide"})
         status = self.install("--status")
         expected_skills = preview["selectedSkills"]
-        self.assertIn("amazon-listing-upload", expected_skills)
+        self.assertNotIn("amazon-listing-upload", expected_skills)
         for client in clients:
             self.assertCountEqual(status[client]["mountedSkills"], expected_skills)
             self.assertEqual(status[client]["mountedCount"], len(expected_skills))
