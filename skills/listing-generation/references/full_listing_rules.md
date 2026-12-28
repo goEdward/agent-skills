@@ -182,10 +182,11 @@ Do not add a measurement method in any language.
 
 ## Copyable extras
 
-Supply plain Description text once. The pipeline escapes special characters,
-converts each newline to `<br>` and checks reversibility and the same 2,000
-character budget after conversion. Shorten supporting detail if needed.
-Keep plain text available for fields that do not accept markup.
+Supply plain Description text once. Start each section with a short standalone
+heading, followed by its lines. Leave one blank line between sections. The
+AMZ123 preview wraps escaped text in one paragraph with bold headings and
+inline breaks. Check reversibility and the 2,000-character budget including
+markup. Keep plain text for listing fields that do not support this HTML.
 
 Add top-level `st_candidates` (ordered list of reviewed phrases) and
 `st_source` (`paste`, `export`, `mixed` or `inferred`). Use the same shortlisted
@@ -197,6 +198,9 @@ promotional and regulated wording. Review the final joined line in context.
 Leave empty when no safe additions remain. The pipeline uses the sibling byte
 utility only, with a strict UTF-8 budget below 250 excluding spaces. Keep ST
 as a chat suggestion. Never write it to a card automatically.
+Supply top-level `st_zh` in final phrase order, e.g. `{"water jug":"水壶","kitchen":"厨房"}`.
+Translate natural phrases together. Check against the final filtered ST and
+place one Chinese line below its code block, before the source and byte counts.
 
 ## Full-Scope Native Copy Gate
 

@@ -3595,9 +3595,12 @@ class PipelineTests(unittest.TestCase):
 
     def test_description_markup_roundtrip_and_budget(self):
         code = pipeline.listing_extras.description_code
-        self.assertEqual(code("A & B\r\n\n2 < 3 > 1"), "A &amp; B<br><br>2 &lt; 3 &gt; 1")
-        self.assertEqual(len(code("a" * 1996 + "\n")), 2000)
-        for unsafe in ("<b>text</b>", "a<br>b", "&amp;", "a" * 1997 + "\n"):
+        self.assertEqual(code("A & B\r\n\n2 < 3 > 1"), "<p>A &amp; B<br><br>2 &lt; 3 &gt; 1</p>")
+        self.assertEqual(code("Setup\n1. Open.\n2. Close.\n\nHinweise\nA & B"),
+                         "<p><b>Setup</b><br>1. Open.<br>2. Close.<br><br><b>Hinweise</b><br>A &amp; B</p>")
+        self.assertEqual(code("Color: Blue\nSize: Small"), "<p>Color: Blue<br>Size: Small</p>")
+        self.assertEqual(len(code("a" * 1989 + "\n")), 2000)
+        for unsafe in ("<b>text</b>", "a<br>b", "&amp;", "a" * 1990 + "\n"):
             with self.assertRaises(ValueError):
                 code(unsafe)
 
@@ -3606,19 +3609,23 @@ class PipelineTests(unittest.TestCase):
         data = self.traced_input()
         data.update(st_source="paste", st_candidates=["pitcher", "pitchers", "jug", "JUG", "Rival-Brand", "no lid",
                     "for the kitchen", "Amazon", "best", "X123", "antibacterial", "green"])
+        data["st_zh"] = {"pitcher": "量壶", "jug": "水壶", "kitchen": "厨房", "green": "绿色"}
         data["draft"]["blocked_terms"] = ["green"]
         result = pipeline.run(data)
         self.assertTrue(result["hard_pass"])
         self.assertEqual(result["st"]["search_terms"], "jug kitchen")
         self.assertNotIn("st", result["final_payload"])
         md = pipeline.render_listing_markdown(result)
-        self.assertIn("手贴词", md)
+        self.assertIn("jug kitchen\n```\n\n**中文：** 水壶、厨房\n\n手贴词", md)
+        self.assertEqual(result["st"]["amazon_counted_bytes"], 10)
+        self.assertNotIn("zh", pipeline.run(dict(data, st_zh={"jug": "水壶"}))["st"])
         self.assertLess(md.index("### Description Code"), md.index("### Search Terms"))
         self.assertLess(md.index("### Search Terms"), md.index("## 自动审计摘要"))
         for source in ("export", "mixed", "inferred"):
             result = pipeline.run(dict(data, st_source=source, st_candidates=["Amazon"]))
             self.assertTrue(result["hard_pass"])
             self.assertEqual(result["st"]["search_terms"], "")
+            self.assertNotIn("zh", result["st"])
         short = pipeline.run(dict(self.title_highlights_input(), st_candidates=["jug"]))
         self.assertNotIn("st", short)
         self.assertNotIn("description_code", short)
@@ -3628,6 +3635,8 @@ class PipelineTests(unittest.TestCase):
         fit = pipeline.listing_extras.search_terms
         final = dict(title="Glas", marketplace="DE", own_brand="Blue Sky", compatibility_targets=["Nova"],
                      pending_blocked_terms=[dict(term="rot")])
+        self.assertEqual(fit(dict(st_candidates=["für die küche", "kalte getränke"],
+                                   st_zh={"kalte getränke": "冷饮", "küche": "厨房"}), final, [], [])["zh"], "厨房、冷饮")
         st = fit(dict(st_candidates=["Nova", "rot", "BlueSky", "küche", "ü" * 121, "extra", "topf"]), final, [], [])
         self.assertEqual(st["amazon_counted_bytes"], 248)
         self.assertEqual(st["raw_utf8_bytes"], 249)
@@ -3657,7 +3666,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("Kavora 64 oz 搅拌杯", markdown)
         translation_heading = markdown.index("### 五点中文翻译")
         block = markdown.split("### Bullet Points\n\n", 1)[1].split("### 五点中文翻译", 1)[0]
-        self.assertEqual(block.splitlines(), ["```text", *data["draft"]["bullets"], "```", ""])
+        self.assertEqual(block, "```text\n" + "\n\n".join(data["draft"]["bullets"]) + "\n```\n\n")
         self.assertGreater(markdown.find("检查容量：容量 64 oz", translation_heading), translation_heading)
         self.assertIn("**中文：**", markdown)
         self.assertIn("共聚酯杯体", markdown)
@@ -4266,7 +4275,7 @@ class PipelineTests(unittest.TestCase):
                         })
                     self.assertEqual(len(draft["description"]), length)
                     result = pipeline.run(data)
-                    fits = length + 3 * draft["description"].count("\n") <= 2000
+                    fits = length == 1800  # Near-limit fixtures exceed the budget with markup.
                     self.assertEqual(result["hard_pass"], fits)
                     if not fits and length <= 2000:
                         self.assertIn("DESCRIPTION_CODE", {r["code"] for r in result["validation"]})

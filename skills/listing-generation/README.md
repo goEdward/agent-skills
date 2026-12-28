@@ -14,6 +14,14 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.6.3 搜索词中文释义
+
+ST 复制框下方按最终保留的短语顺序显示中文释义。复制和字节统计仅包含原文。
+
+## 1.6.2 详情分组与五点间距
+
+AMZ123 排版代码保留分组空行并加粗独立小标题。五点仍可一次复制，条目之间留一行。上架字段不支持富文本时使用纯文本版。
+
 ## 1.6.1 五点一键复制
 
 五条原文合并为一个代码块，每行一条，保留小标题。中文翻译和字符统计单独展示。

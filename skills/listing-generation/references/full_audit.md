@@ -36,11 +36,11 @@ Provide source-language highlights, measured count, complete Chinese translation
 
 ## 4. Five Bullet Points (`full_listing` only)
 
-Keep all five source-language Bullets in one copyable text block, one per line without numbering. Put individual and combined Bullet 1 + 2 counts and all five Chinese translations outside the block.
+Keep all five source-language Bullets in one copyable text block, without numbering and with one blank line between Bullets. Put individual and combined Bullet 1 + 2 counts and all five Chinese translations outside the block.
 
 ## 5. Product Description (`full_listing` only)
 
-Provide localized feature points, supported Specifications/Package Includes sections, and the two fixed Warm Tips. Then provide a structurally matching complete Chinese translation. Preserve the pipeline’s separate Description Code and ST blocks with source and byte counts.
+Provide localized feature points, supported Specifications/Package Includes sections, and the two fixed Warm Tips. Then provide a structurally matching complete Chinese translation. Preserve the pipeline’s separate Description Code and ST blocks with the Chinese meaning directly below the ST block, followed by source and byte counts.
 
 ## 6. Title and Highlights Analysis
 

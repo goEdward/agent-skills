@@ -9,7 +9,8 @@ omit fields whose defaults are shown below:
   "marketplace": "US" | "DE",
   "mode": "target_anchored" | "consensus_only",
   "scope": "full_listing" | "title_highlights",
-  "st_candidates": ["reviewed phrase"],
+  "st_candidates": ["water jug"],
+  "st_zh": {"water jug": "水壶"},
   "st_source": "paste" | "export" | "mixed" | "inferred",
   "facts": [
     {
@@ -92,7 +93,7 @@ maps before calling the pipeline; do not replay old IDs in a rebuilt payload.
 Top-level ``package_components`` is mandatory; use ``[]`` only when no package
 component appears. Use ``count_field`` to link a target ``min_count`` fact.
 ``scope`` defaults to ``full_listing``. ``title_highlights`` accepts and renders
-only Title, Item Highlights, and their Chinese translations; omit both ST fields and
+only Title, Item Highlights, and their Chinese translations; omit all ST fields and
 ``keyword_candidates`` and pass at most two prefiltered ``priority_keywords``
 with explicit Title/Item Highlights locations. For consensus include original
 competitor profiles, omitting competitor Bullets in this scope.
@@ -1796,17 +1797,19 @@ def render_listing_markdown(result: dict[str, object]) -> str:
     ])
     if not full:
         return "\n".join(lines)
-    lines.extend(["### Bullet Points", "", *copy_block("\n".join(bullets))])
+    lines.extend(["### Bullet Points", "", *copy_block("\n\n".join(bullets))])
     lines.extend(["### 五点中文翻译", ""])
     for index, translated in enumerate(translated_bullets, start=1):
         lines.extend([f"{index}. {translated}", ""])
     lines.extend(["### Product Description", "", *copy_block(final.get("description", "")),
                   "**中文：**", "", *copy_block(translations.get("description", "")),
-                  "### Description Code", "", *copy_block(result["description_code"], "html"),
+                  "### Description Code（AMZ123 排版）", "", *copy_block(result["description_code"], "html"),
                   "### Search Terms (ST)", ""])
     st = result["st"]
     if st["search_terms"]:
         lines.extend(copy_block(st["search_terms"]))
+        if st.get("zh"):
+            lines.extend([f"**中文：** {st['zh']}", ""])
         lines.append(f"{st['source']} · UTF-8 不含空格 {st['amazon_counted_bytes']} 字节（<250），含空格 {st['raw_utf8_bytes']} 字节")
     else:
         lines.append(st["note"])

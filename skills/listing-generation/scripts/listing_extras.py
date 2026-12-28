@@ -22,10 +22,21 @@ def description_code(text):
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if re.search(r"</?[a-zA-Z][^>]*>|&(?:amp|lt|gt|quot|nbsp|#\w+);", text, re.I):
         raise ValueError("Provide plain text, without existing HTML or encoded entities")
-    code = html.escape(text, quote=False).replace("\n", "<br>")
+    # AMZ123 turns loose breaks into separate paragraphs and drops blank lines.
+    # Keep soft breaks inside a single paragraph. Only style standalone headings.
+    lines = text.split("\n")
+    markup = []
+    for i, line in enumerate(lines):
+        value = html.escape(line, quote=False)
+        if (not (i and lines[i - 1].strip()) and i + 1 < len(lines) and lines[i + 1].strip()
+                and re.fullmatch(r"[^\W\d_][\w &’'()/-]{0,59}:?", line)):
+            value = f"<b>{value}</b>"
+        markup.append(value)
+    code = "<p>" + "<br>".join(markup) + "</p>"
     if len(code) > checks.DESCRIPTION_LIMIT:
         raise ValueError(f"Description Code is {len(code)}/{checks.DESCRIPTION_LIMIT} characters")
-    if html.unescape(code.replace("<br>", "\n")) != text:
+    restored = re.sub(r"</?b>", "", code[3:-4]).replace("<br>", "\n")
+    if html.unescape(restored) != text:
         raise ValueError("Description Code failed round-trip verification")
     return code
 
@@ -79,4 +90,14 @@ def search_terms(data, final, leads, specs):
     # Recheck after joining, removing title words and fitting to the byte limit.
     if not fitted["search_terms"] or unsafe(fitted["search_terms"]):
         return dict(result, note="未找到可安全提交的补充词，留空")
+    # Translate complete retained phrases only. Never count Chinese in the byte budget.
+    translations = data.get("st_zh", {})
+    if isinstance(translations, dict):
+        kept = {k: v for k, v in translations.items()
+                if isinstance(k, str) and k.strip() and f" {k} " in f" {fitted['search_terms']} "}
+        order = sorted(kept, key=lambda k: f" {fitted['search_terms']} ".index(f" {k} "))
+        if (" ".join(order) == fitted["search_terms"] and
+                all(isinstance(v, str) and re.search(r"[\u3400-\u9fff]", v)
+                    and len(v.splitlines()) == 1 for v in kept.values())):
+            result["zh"] = "、".join(kept[k].strip() for k in order)
     return {**result, **fitted}
