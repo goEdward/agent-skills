@@ -17,11 +17,9 @@ checks, not idiomatic US English. Keep factual and compliance gates authoritativ
 - Prefer active, concrete verbs and ordinary buyer language. Avoid vague phrases
   such as `enhances the experience`, `allows you to`, and `perfect for` when a
   specific observable action is available.
-- Prefer a short natural lead over an all-caps instruction label. Do not make a
-  lead repeat the claim that follows it: `CHECK CAPACITY: Holds 64 oz` can be
-  reduced to `Capacity: 64 oz`, and `POUR CONTROL: Side handle supports pouring`
-  to `Use the side handle to pour`. Keep a colon only when the lead adds
-  useful buyer context.
+- Begin each Bullet with a concise Title Case heading and a colon. Prefer
+  `Pour Control: Use the side handle to guide the pitcher` over all-caps
+  labels or repeating the heading in the body.
 - Write Item Highlights as concise feature phrases. Use commas for related
   attributes and a period between independent functions, scenes, or purchase
   reasons when a comma would blur the meaning. Avoid a long explanatory

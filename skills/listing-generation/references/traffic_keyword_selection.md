@@ -26,12 +26,22 @@ temporary copies with available spreadsheet tools and retry.
 
 ```json
 {"mode":"pool","sources":[
+  {"kind":"competitor","marketplace":"US","text":"pitcher\nwater jug\n\nwater jug\nwide pitcher"},
   {"kind":"manual","marketplace":"US","terms":["wide mouth pitcher"]},
   {"kind":"competitor","marketplace":"US","listing":"L1","period":"P1","path":"<file.xlsx>","sheet":"Keywords"},
   {"kind":"competitor","marketplace":"US","listing":"L2","period":"P1","path":"<file.csv>","column":"关键词"}
 ]}
 ```
 
+For traffic-ordered pasted lists pass the original multiline text as one
+competitor source per batch. One query per line, trailing backslashes optional.
+Blank lines or standalone ASIN lines separate products. Use a manual terms
+array for hand picks or pool for unordered lists. Inspect paste_rankings
+(group count, best position, mean zero-based position divided by group size,
+top-ten hits). Lower relative position is better. Each known ASIN votes once.
+Unnamed groups signal repetition only. Order cannot establish traffic or sales.
+Keep table metrics separate from paste order. A unique keyword sheet including
+流量词 and a consistent US/DE ASIN in export names are detected automatically.
 Use supplied paths only. Pass one table per source. Use `focus`, `manual`,
 `pool`, `competitor` or `target`. Reuse a listing label for duplicate exports
 and variants. Omit unknown listing and period labels. Split mixed tables first.
@@ -51,8 +61,8 @@ and e.g. `"metric_columns":{"volume":"搜索次数"}` for nonstandard metrics.
   stay separate. Never add rates, ranks or duplicate volume. Flag conflicts.
 - Review `shortlist` with distinct intents from the full pool. It combines
   focus/manual terms and the top positive queries per metric (`limit` defaults
-  to 20) for volume, purchase_rate, conversion, share, organic_rank (lowest
-  first), clicks and orders. Target conversion uses orders/clicks if available.
+  to 20) for volume, purchases, weekly_impressions, purchase_rate, conversion, share, organic_rank (lowest
+  first), clicks and orders. Market purchases are separate from target orders. Target conversion uses orders/clicks if available.
   Below `min_clicks` (default 20), orders and conversion stay visible but do
   not nominate terms. Verify unknown samples separately.
 - `low_coverage` adds up to the same limit per rate among at least two known
@@ -99,7 +109,10 @@ Example row
 `{"term":"wide mouth pitcher","source":"手选＋反查","grade":"A","reason":"开口尺寸有实据，便于选购","variants":["wide mouth pitchers"]}`.
 Include significant omissions with concrete reasons. Exclude brand names.
 The pipeline reports complete phrases, declared variants, same-line split
-words or absence per field. Split words never meet an exact requirement.
+words, explicit semantic matches or absence per field. Put related phrases
+in the optional `related` array on a review row. Related and split matches
+never meet a requirement or earn repetitions. Pass only reviewed incremental
+phrases to ST in full scope.
 Check meaning separately. For bulk inputs add one compact line with verified
 raw, unique, eligible and selected counts where available. Never infer counts
 from a sample. Never send the whole pool to the listing pipeline.

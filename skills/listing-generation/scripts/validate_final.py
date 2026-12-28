@@ -16,7 +16,7 @@ Required keys:
 Optional keys:
   scope: "full_listing" (default) or "title_highlights". Full scope requires
          exactly five bullets and description; partial scope must omit them.
-  bullets: exactly five strings in full_listing
+  bullets: exactly five 'Heading: body' strings in full_listing
   description: source-language description string in full_listing
   keywords: [{"phrase": str, "target": int|"N-M", "reported_used": int,
               "source": "competitor"|"user_priority",
@@ -106,6 +106,7 @@ MODEL_CONTACT_RE = re.compile(
 END_PUNCTUATION = tuple(".!?;,:。！？；：")
 # Generic source-copy budget; category-specific requirements may be stricter.
 DESCRIPTION_LIMIT = 2000
+MOBILE_PREVIEW = 320
 PROHIBITED_TITLE_CHARS = set("!$?_{}^¬¦")
 PROHIBITED_BULLET_CHARS = set("™®€…†‡¢£¥©±~°*—")
 JOINED_BULLET_UNIT_RE = re.compile(
@@ -478,26 +479,7 @@ def strict_phrase_found(text: str, phrase: str) -> bool:
         return False
     if re.search(r"[\u3400-\u9fff]", phrase):
         return chinese_phrase_found(text, phrase)
-    normalized_text = JOINED_UNIT_RE.sub(" ", text or "")
-    # Share complete numeric/model tokens with keyword counting, including M2.5.
-    parts = kwfreq.tokens(phrase)
-    if not parts:
-        return phrase.casefold() in (text or "").casefold()
-    prefix = rf"(?<![{kwfreq.TOKEN_CLASS}])"
-    suffix = rf"(?![{kwfreq.TOKEN_CLASS}])"
-    if parts[0][0].isdigit():
-        prefix += r"(?<!\d[.,])"
-    if parts[-1][-1].isdigit():
-        suffix += r"(?![.,]\d)"
-    # Preserve internal apostrophes without letting a phrase cross clause boundaries.
-    spelling = JOINED_UNIT_RE.sub(" ", phrase)
-    spans = list(TOKEN_RE.finditer(spelling))
-    pattern = prefix + re.escape(parts[0])
-    for left, right in zip(spans, spans[1:]):
-        gap = spelling[left.end():right.start()]
-        pattern += (r"['’]" if gap in ("'", "’") else r"[\s-]+") + re.escape(right[0])
-    pattern += suffix
-    return bool(re.search(pattern, normalized_text, re.IGNORECASE))
+    return kwfreq.exact_count(text, phrase) > 0
 
 def string_list(value: object) -> list[str] | None:
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
@@ -1453,10 +1435,7 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
         "Bullet 5": 255,
         "Description": DESCRIPTION_LIMIT,
     }
-    mobile_preferred_limits = {"Bullet 1": 145, "Bullet 2": 165}
     working_ranges = {
-        "Bullet 1": (125, 140),
-        "Bullet 2": (140, 160),
         "Bullet 3": (150, 200),
         "Bullet 4": (150, 200),
         "Bullet 5": (150, 200),
@@ -1475,32 +1454,14 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
             add(results, "PASS", "CHAR_LIMIT", f"{label} is {length}/{limit} characters")
     if full_listing and len(bullets) >= 2:
         first_two = len(bullets[0]) + len(bullets[1])
+        visible = MOBILE_PREVIEW - len(bullets[0])
         add(
-            results,
-            "FAIL" if first_two > 320 else "PASS",
-            "MOBILE_FIRST_TWO",
-            f"Bullet 1 + 2 mobile total is {first_two}/320 characters",
+            results, "WARN" if first_two > MOBILE_PREVIEW else "PASS", "MOBILE_FIRST_TWO",
+            f"Bullet 1 + 2 total {first_two} characters. Keep key details within the first "
+            f"{MOBILE_PREVIEW} characters (Bullet 2 first {max(0, visible)}, including heading). "
+            "Supporting detail may follow.",
             location="Bullet 1 + 2",
         )
-        if not 270 <= first_two <= 300:
-            add(
-                results,
-                "WARN",
-                "WORKING_TARGET",
-                "Bullet 1 + 2 is outside the 270-300 working target",
-                location="Bullet 1 + 2",
-            )
-
-    for name, preferred in (mobile_preferred_limits.items() if full_listing else []):
-        length = len(fields.get(name, ""))
-        if length > preferred:
-            add(
-                results,
-                "WARN",
-                "MOBILE_DISTRIBUTION",
-                f"{name} is {length}; mobile preferred allocation is {preferred} or less",
-                location=name,
-            )
 
     for name, (lower, upper) in (working_ranges.items() if full_listing else []):
         length = len(fields.get(name, ""))
@@ -1539,6 +1500,13 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
             add(results, "FAIL", "BULLET_MIN_LENGTH", f"Bullet {index} is {len(bullet)}/10 characters", location=bullet_loc)
         if bullet.endswith(END_PUNCTUATION):
             add(results, "FAIL", "BULLET_END", f"Bullet {index} ends in punctuation", location=bullet_loc)
+        # Require both parts. A time or ratio in an unheaded sentence is not a heading.
+        for text, sep, form in ((bullet, r": ", "Heading: body"),
+                                (translated_fields_for_claims.get(bullet_loc, ""), r"：|: ", "小标题：正文")):
+            parts = re.split(sep, text, maxsplit=1)
+            if (len(parts) != 2 or not any(c.isalpha() for c in parts[0])
+                    or not any(c.isalnum() for c in parts[1])):
+                add(results, "FAIL", "BULLET_HEADING", f"{bullet_loc} requires {form}", location=bullet_loc)
         if bullet and ":" in bullet and bullet.index(":") > 40:
             add(results, "WARN", "READABILITY_LEAD", f"Bullet {index} has an overly long lead before the colon", location=bullet_loc)
         first_alpha = next((char for char in bullet if char.isalpha()), "")

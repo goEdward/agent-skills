@@ -15,7 +15,7 @@ Scope routing (`full_listing` default vs explicitly requested `title_highlights`
 - In `full_listing`, “complete” means Title, Item Highlights, all five Bullets,
   and Description each have a non-empty Chinese translation. Do not stop after
   the confirmation table or audit; the final response must include the source
-  fields and their translations.
+  fields and their translations. Keep the generated code and ST separate from the bilingual draft.
 - A successful compact result still includes the seller confirmation block:
   selected A facts, held B claims, pending P facts, and the copyable reply.
   Keep that block before the final source-language fields and translations.
@@ -275,7 +275,11 @@ Use at most 125 characters including spaces. Use concise feature phrases:
 separate related attributes with commas and use a period between independent
 function, scene, or purchase-reason clusters when a comma would blur the
 meaning. Do not write a long explanatory paragraph. Prioritize a natural
-secondary search phrase tied to the strongest new reason to buy. Show how
+secondary name or occasion left out of Title, tied to a concrete buying reason.
+Compare where A/B competitors use it and what they lead with. Use remaining
+space for the next valuable supported distinction that reads naturally. Before
+locking either field, try the highest-ranked omitted phrase in the remaining
+space. Keep it only if the result adds meaning and stays easy to read. Show how
 a feature affects fit, use or appearance. Keep props and incidental occasions
 out of keyword selection. Include material or size when it helps buyers choose,
 prevents mistakes, affects installation or display, or shows a clear advantage.

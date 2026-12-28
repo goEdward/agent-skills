@@ -28,7 +28,7 @@ On PACKAGE_LOCATION or PACKAGE_TRANSLATION, map every field containing the compo
 - `--format listing-markdown` (production default):
   - On failure: returns grouped repair issues and blocking clarification reasons, without repeating successful confirmation rows or emitting final copy.
   - On success: returns the deterministic conclusion, bilingual confirmation block, compact audit, selected source-language fields, and complete Chinese translations.
-  - In `full_listing`: groups all source Bullets before their translations and always includes the translated Description.
+  - In `full_listing`: groups all source Bullets before their translations, then includes both Description languages, Description Code, ST and the compact audit.
   - In `title_highlights`: emits only the selected Title and Item Highlights pair.
 - `--format markdown`: retains the complete compact audit; a user-requested detailed/full audit still follows `references/full_audit.md` and must be assembled by the model from the validated result.
 - JSON output is for script diagnosis only.

@@ -8,25 +8,33 @@ not apply when migrating only Title and Item Highlights.
 | Field | Amazon hard limit | Mobile handling | Working target |
 |---|---:|---:|---:|
 | Each Bullet | 10-255 | — | answer one buyer question |
-| Bullet 1 | 255 maximum | prefer 145 or less | 125-140 when evidence supports it |
-| Bullet 2 | 255 maximum | prefer 165 or less | 140-160 when evidence supports it |
-| Bullet 1 + 2 | — | hard maximum 320 | 270-300 |
+| Bullets 1-2 | 255 each | lead with the key answer | expand either as needed |
 | Bullets 3-5 | 255 maximum | — | normally 150-200 |
 
-The combined Bullet 1 + 2 limit protects two-point mobile visibility. The
-individual 145/165 values are preferred allocations, not Amazon hard limits;
-exceeding either may WARN when the combined total remains within 320. Across
-all five Bullets, work relevant core keywords and specific long-tail phrases
+Put the main selling points and essential qualifiers within the first 320
+characters of Bullets 1 and 2 combined, including their headings. Treat this
+as a conservative mobile preview estimate. Read that opening on its own.
+Either Bullet may continue with examples or supporting details. Never cut useful
+copy just to fit the preview.
+
+Across all five Bullets, work relevant core keywords and specific long-tail phrases
 into concrete use cases and supported selling points. Once those are covered
 and each buyer question is answered, keep Bullets concise even below the
 working targets. Never pad or repeat terms just to reach a count.
 
 ## Bullet Points
 
-Generate exactly five Bullets with natural lead phrases. No Bullet may end with
-punctuation; use semicolons between clauses.
+Write exactly five Bullets. Every Bullet must start with a short, distinct
+heading in `Heading: body` format. Translate both parts as `小标题：正文`.
+Compare A/B competitors’ heading wording, order, length and buyer benefits.
+Prefer a specific searchable feature or supported benefit over generic labels
+such as Size. Usually use 2–6 words within 40 characters. Avoid hype and
+copying a competitor’s phrasing. The body adds
+a concrete detail without restating the heading. Count the entire line toward
+all limits. Use semicolons between clauses. No Bullet may end with punctuation.
 
-Keep every Bullet between 10 and 255 characters. Start with a capitalized opening and use a short `Lead: description` only when the lead adds buyer context without repeating the clause. Spell out standalone numbers 1-9 except
+Keep every Bullet between 10 and 255 characters. Capitalize the opening.
+Spell out standalone numbers 1-9 except
 in names, models, and measurements; keep a space between a measurement number
 and unit when marketplace-native grammar permits it. Treat these style items
 as WARN-level review signals while keeping hard limits and prohibited content
@@ -66,7 +74,7 @@ file, for example:
 
 ```json
 {
-  "mode": "plan",
+  "mode": "plan", "marketplace": "US",
   "compact": true,
   "competitor_profiles": [{"tier":"A","brand":"","title":"Paper Stars","highlights":"For winter parties"}],
   "competitor_bullets": [["Fold the paper stars"]],
@@ -88,14 +96,16 @@ final pipeline uses the same counting functions and recomputes the benchmark.
 Skip this calculation when there is no eligible comparison data, and for
 `title_highlights`; it is not an extra generation mode.
 
-Resolve any `brand_review` items before ranking. With `compact: true`, read
+Set `marketplace` to the target site for inflections. Resolve `brand_review` and check `excluded_forms` for separate candidates before ranking. With `compact: true`, read
 `discovery.rows` using `discovery.columns` and the shared `eligible` and
 `available_by_field` counts. An empty list means no candidates. The benchmark
 is unchanged. Omit `compact` for the original per-row format. Inspect discovery
 by tier and field. Use `available_by_field` as the denominator
 for each field. Count distinct A/B listings, never a sum of fields. Common phrases are review suggestions. Reject
 unsupported or redundant terms and record why. Never promote a discovery-only
-hit to a required placement. Use explicit variants in both passes. Preserve
+hit to a required placement. Use exact_coverage and exact_counts for the phrase itself. Other totals
+include declared forms. Never put a synonym, scene or merely related phrase in
+variants. Use explicit variants in both passes. Preserve
 the declared forms of retained candidates. Count Title and Highlights separately
 from Bullet frequency. Competitor popularity does not establish search traffic.
 Benchmark competitor Bullet text only. A phrase is broadly supported when
@@ -169,6 +179,24 @@ US:
 
 Translate the second note as "2. 尺寸仅供参考，可能存在轻微偏差。"
 Do not add a measurement method in any language.
+
+## Copyable extras
+
+Supply plain Description text once. The pipeline escapes special characters,
+converts each newline to `<br>` and checks reversibility and the same 2,000
+character budget after conversion. Shorten supporting detail if needed.
+Keep plain text available for fields that do not accept markup.
+
+Add top-level `st_candidates` (ordered list of reviewed phrases) and
+`st_source` (`paste`, `export`, `mixed` or `inferred`). Use the same shortlisted
+queries as the front copy. Without data, infer only defensible local synonyms,
+alternate names and uses from the product and comparable copy. Never invent
+traffic. Prefer relevant new words over repeating front copy or inflections.
+Exclude all brands, ASINs, unverified attributes, incompatible intent, offensive,
+promotional and regulated wording. Review the final joined line in context.
+Leave empty when no safe additions remain. The pipeline uses the sibling byte
+utility only, with a strict UTF-8 budget below 250 excluding spaces. Keep ST
+as a chat suggestion. Never write it to a card automatically.
 
 ## Full-Scope Native Copy Gate
 

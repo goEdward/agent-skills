@@ -582,6 +582,72 @@ class ConsensusTests(unittest.TestCase):
 
 
 class KeywordTests(unittest.TestCase):
+    def test_paste_order_respects_product_groups_and_repeated_ids(self):
+        asin = "B" + "0" * 9
+        text = f"ASIN: {asin}\njar\\\ntray\n\n{asin}\njar\n\ntray\nJar\nbasketball"
+        src = dict(kind="competitor", marketplace="US", text=text)
+        report = kwfreq.keyword_pool([src, dict(marketplace="US", terms=["TRAY"], kind="manual")])
+        self.assertEqual((report["raw"], report["unique"]), (7, 3))
+        jar, tray, other = report["queries"]
+        self.assertEqual(jar["listings"], [asin])
+        self.assertEqual(other["term"], "basketball")
+        self.assertEqual([o["position"] for o in jar["observations"]], [1, 1, 2])
+        rows = report["paste_rankings"][0]["rows"]
+        self.assertEqual(rows[0], dict(term="jar", groups=2, best=1, mean_relative=0.1667, top10=2))
+        self.assertEqual(report["windows"][0]["listing_count"], 1)
+        self.assertEqual(report["shortlist"]["US"]["tray"], ["manual", "paste_order"])
+        self.assertEqual(kwfreq.keyword_pool([src, src])["paste_rankings"][1]["source"], 2)
+
+    def test_traffic_sheet_and_timestamps(self):
+        try:
+            import openpyxl
+        except ImportError:
+            self.skipTest("optional XLSX reader unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.xlsx"
+            book = openpyxl.Workbook()
+            book.active.title = "Note"
+            book.create_sheet("Unique Words").append(["词语", "出现频次"])
+            asin = "B" + "0" * 9
+            sheet = book.create_sheet("US-" + asin + "(2)")
+            sheet.append(["流量词", "自然排名", "更新时间", "广告排名", "更新时间", "购买量", "预估周曝光量", "流量占比"])
+            sheet.append(["jar", 12, "one", 20, "two", 3, 49, 0])
+            sheet.append(["tray", 8])
+            book.save(path)
+            src = dict(path=str(path), marketplace="US", kind="competitor")
+            res = kwfreq.keyword_pool([src])
+            self.assertEqual(res["paste_rankings"], [])
+            jar, tray = res["queries"]
+            self.assertEqual(jar["listings"], [asin])
+            obs, = jar["observations"]
+            self.assertEqual(obs["signals"], dict(organic_rank=12, purchases=3, weekly_impressions=49, share=0))
+            self.assertEqual((obs["metrics"]["更新时间_3"], obs["metrics"]["更新时间_5"]), ("one", "two"))
+            self.assertNotIn("share", tray["observations"][0]["signals"])
+            with self.assertRaises(ValueError):
+                kwfreq.keyword_pool([dict(src, marketplace="DE")])
+            book.create_sheet("Other").append(["流量词"])
+            book.save(path)
+            with self.assertRaises(ValueError):
+                kwfreq.keyword_pool([src])
+            self.assertEqual(kwfreq.keyword_pool([dict(src, sheet=sheet.title)])["unique"], 2)
+            sheet["H1"] = "购买量"
+            book.save(path)
+            with self.assertRaises(ValueError):
+                kwfreq.keyword_pool([dict(src, sheet=sheet.title)])
+
+    def test_literal_phrase_separate_from_declared_forms(self):
+        row, = kwfreq.bullet_metrics(["paper star"], ["paper stars", "paper, star", "paper-star"],
+                                     {"paper star": ["paper stars"]})
+        self.assertEqual(row["exact_counts"], [0, 0, 1])
+        self.assertEqual(row["counts"], [1, 1, 1])
+        specs = [dict(term="dessert table", variants=["cake table", "dessert tables"])]
+        self.assertEqual(kwfreq.screen_forms(specs, "US"), ["cake table"])
+        self.assertEqual(specs[0]["variants"], ["dessert tables"])
+        self.assertTrue(kwfreq.same_form("bodenloser Siebträger", "bodenlose Siebträger", "DE"))
+        self.assertEqual(kwfreq.exact_count("paper\nstar", "paper star"), 0)
+        self.assertEqual(kwfreq.exact_count("1.5mm", "5 mm"), 0)
+        self.assertEqual(kwfreq.exact_count("Founder's Day", "Founder’s Day"), 1)
+
     def test_explicit_exclusions_with_intervening_words(self):
         import evidence_review
         for fact, claim in [("Not suitable for machine wash", "Machine wash"),
@@ -1231,19 +1297,26 @@ class FinalValidationTests(unittest.TestCase):
         set_bullet_length(data, 2, 150)
         results = validate_final.validate(data)
         self.assertEqual({item.code for item in results if item.level == "FAIL"}, set())
-        self.assertIn("MOBILE_DISTRIBUTION", {item.code for item in results if item.level == "WARN"})
+        self.assertFalse([r for r in results if r.level == "WARN" and r.location == "Bullet 1"])
+        set_bullet_length(data, 1, 255)
+        self.assertFalse(failure_codes(data))
 
-    def test_mobile_total_of_320_passes(self):
-        data = valid_us_data()
-        set_bullet_length(data, 1, 160)
-        set_bullet_length(data, 2, 160)
-        self.assertEqual(failure_codes(data), set())
-
-    def test_mobile_total_over_320_fails(self):
-        data = valid_us_data()
-        set_bullet_length(data, 1, 161)
-        set_bullet_length(data, 2, 160)
-        self.assertIn("MOBILE_FIRST_TWO", failure_codes(data))
+    def test_mobile_preview_is_advisory_and_includes_both_headings(self):
+        for length, level in ((180, "PASS"), (181, "WARN"), (210, "WARN"), (255, "WARN")):
+            with self.subTest(length=length):
+                data = valid_us_data()
+                set_bullet_length(data, 1, 140)
+                set_bullet_length(data, 2, length)
+                results = validate_final.validate(data)
+                self.assertFalse([r for r in results if r.level == "FAIL"])
+                mobile, = [r for r in results if r.code == "MOBILE_FIRST_TWO"]
+                self.assertEqual(mobile.level, level)
+                self.assertIn("Bullet 2 first 180", mobile.message)
+                self.assertFalse([r for r in results if r.level == "WARN"
+                                  and r.code in {"WORKING_TARGET", "MOBILE_DISTRIBUTION"}
+                                  and r.location in {"Bullet 2", "Bullet 1 + 2"}])
+        set_bullet_length(data, 2, 256)
+        self.assertIn("CHAR_LIMIT", failure_codes(data))
 
     def test_amazon_bullet_limit_is_255(self):
         data = valid_us_data()
@@ -1992,7 +2065,7 @@ class PipelineTests(unittest.TestCase):
                 data = self.compact_input()
                 source, chinese = f"Measures {source_value}", f"尺寸为{chinese_value}"
                 data["draft"]["bullets"][0] = "SIZE: " + source
-                data["draft"]["translations"]["bullets"][0] = chinese
+                data["draft"]["translations"]["bullets"][0] = "规格：" + chinese
                 data["facts"][2].update(
                     claim=source, claim_zh=chinese, target=source,
                     listing_matches={"Bullet 1": source},
@@ -2019,7 +2092,7 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(source=source, chinese=chinese):
                 data = self.compact_input()
                 data["draft"]["bullets"][3] = "SET CONTENTS: " + source
-                data["draft"]["translations"]["bullets"][3] = chinese
+                data["draft"]["translations"]["bullets"][3] = "套装内容：" + chinese
                 data["facts"][5].update(
                     claim=source, claim_zh=chinese, target=source,
                     listing_matches={"Bullet 4": source},
@@ -2059,7 +2132,7 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(source=source, lid_count=lid_count):
                 data = self.compact_input()
                 data["draft"]["bullets"][3] = "SET CONTENTS: " + source
-                data["draft"]["translations"]["bullets"][3] = chinese
+                data["draft"]["translations"]["bullets"][3] = "套装内容：" + chinese
                 data["facts"][5].update(
                     claim=source, claim_zh=chinese, target=source,
                     listing_matches={"Bullet 4": source},
@@ -2083,7 +2156,7 @@ class PipelineTests(unittest.TestCase):
             data = self.compact_input()
             source, chinese = f"Measures {number} mm", f"尺寸为{number}毫米"
             data["draft"]["bullets"][0] = "SIZE: " + source
-            data["draft"]["translations"]["bullets"][0] = chinese
+            data["draft"]["translations"]["bullets"][0] = "规格：" + chinese
             data["facts"][2].update(
                 claim=source, claim_zh=chinese, target=source,
                 listing_matches={"Bullet 1": source},
@@ -2104,7 +2177,7 @@ class PipelineTests(unittest.TestCase):
             data = self.compact_input()
             source, chinese = f"Measures {wording}", f"尺寸为{wording}"
             data["draft"]["bullets"][0] = "SIZE: " + source
-            data["draft"]["translations"]["bullets"][0] = chinese
+            data["draft"]["translations"]["bullets"][0] = "规格：" + chinese
             data["facts"][2].update(
                 claim=source, claim_zh=chinese, target=source,
                 listing_matches={"Bullet 1": source},
@@ -3424,7 +3497,8 @@ class PipelineTests(unittest.TestCase):
         for row, original in zip(compact["rows"], report["discovery"]):
             entry = dict(zip(compact["columns"], row))
             self.assertEqual(dict(keyword=entry["keyword"], coverage=entry["coverage"],
-                                  eligible=compact["eligible"], available_by_field=compact["available_by_field"],
+                                  exact_coverage=entry["exact_coverage"], eligible=compact["eligible"],
+                                  available_by_field=compact["available_by_field"],
                                   by_tier={t: entry["tier_" + t] for t in "ABC"},
                                   by_field={f: entry[f] for f in ("title", "highlights", "bullets")}), original)
         result = pipeline.run(data)
@@ -3518,6 +3592,59 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(review.check_drop(raw, facts, "DE"))
         facts["size"]["target"] += " (36 Zoll lang)"
         self.assertFalse(review.check_drop(raw, facts, "DE"))
+
+    def test_description_markup_roundtrip_and_budget(self):
+        code = pipeline.listing_extras.description_code
+        self.assertEqual(code("A & B\r\n\n2 < 3 > 1"), "A &amp; B<br><br>2 &lt; 3 &gt; 1")
+        self.assertEqual(len(code("a" * 1996 + "\n")), 2000)
+        for unsafe in ("<b>text</b>", "a<br>b", "&amp;", "a" * 1997 + "\n"):
+            with self.assertRaises(ValueError):
+                code(unsafe)
+
+    @unittest.skipUnless(pipeline.listing_extras.FITTER.is_file(), "optional sibling byte fitter unavailable")
+    def test_backend_copy_filters_and_scopes(self):
+        data = self.traced_input()
+        data.update(st_source="paste", st_candidates=["pitcher", "pitchers", "jug", "JUG", "Rival-Brand", "no lid",
+                    "for the kitchen", "Amazon", "best", "X123", "antibacterial", "green"])
+        data["draft"]["blocked_terms"] = ["green"]
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"])
+        self.assertEqual(result["st"]["search_terms"], "jug kitchen")
+        self.assertNotIn("st", result["final_payload"])
+        md = pipeline.render_listing_markdown(result)
+        self.assertIn("手贴词", md)
+        self.assertLess(md.index("### Description Code"), md.index("### Search Terms"))
+        self.assertLess(md.index("### Search Terms"), md.index("## 自动审计摘要"))
+        for source in ("export", "mixed", "inferred"):
+            result = pipeline.run(dict(data, st_source=source, st_candidates=["Amazon"]))
+            self.assertTrue(result["hard_pass"])
+            self.assertEqual(result["st"]["search_terms"], "")
+        short = pipeline.run(dict(self.title_highlights_input(), st_candidates=["jug"]))
+        self.assertNotIn("st", short)
+        self.assertNotIn("description_code", short)
+
+    @unittest.skipUnless(pipeline.listing_extras.FITTER.is_file(), "optional sibling byte fitter unavailable")
+    def test_backend_bytes_and_recombined_exclusions(self):
+        fit = pipeline.listing_extras.search_terms
+        final = dict(title="Glas", marketplace="DE", own_brand="Blue Sky", compatibility_targets=["Nova"],
+                     pending_blocked_terms=[dict(term="rot")])
+        st = fit(dict(st_candidates=["Nova", "rot", "BlueSky", "küche", "ü" * 121, "extra", "topf"]), final, [], [])
+        self.assertEqual(st["amazon_counted_bytes"], 248)
+        self.assertEqual(st["raw_utf8_bytes"], 249)
+        self.assertEqual(st["removed_terms"], ["extra", "topf"])
+        self.assertFalse(fit(dict(st_candidates=["Blue", "Sky"]), final, [], [])["search_terms"])
+        self.assertEqual(fit(dict(st_candidates=["ä" * 125, "glas", "topf"]), final, [], [])["search_terms"], "topf")
+
+    def test_related_phrases_are_advisory_only(self):
+        data = self.traced_input()
+        row = dict(term="mixing jug", grade="A", source="手选", reason="近义词", related=["blender pitcher"])
+        data["keyword_review"] = [row]
+        self.assertEqual(pipeline.run(data)["keyword_review"][0]["hits"]["Title"], "语义相关")
+        data["priority_keywords"] = [dict(term=row["term"], required_locations=["Title"])]
+        self.assertFalse(pipeline.run(data)["hard_pass"])
+        row["related"] = ["Rival Brand"]
+        with self.assertRaises(ValueError):
+            pipeline.run(data)
 
     def test_listing_markdown_renders_final_copy_and_translations(self):
         markdown = pipeline.render_listing_markdown(pipeline.run(self.compact_input()))
@@ -3685,8 +3812,9 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("'保养：手洗搅拌杯'", markdown)
         self.assertIn("A7 的源文、中文及匹配片段", markdown)
         self.assertIn("包装映射 pitcher", markdown)
-        first_bullet_section = markdown.split("### Bullet 1", 1)[1].split("### Bullet 2", 1)[0]
-        self.assertNotIn("同步检查", first_bullet_section)
+        self.assertNotIn("### Bullet 1\n", markdown)
+        unaffected = markdown.split("### Bullet 3\n", 1)[1].split("\n### ", 1)[0]
+        self.assertNotIn("同步检查", unaffected)
         self.assertNotIn("has no verified match in the field", markdown)
         full = pipeline.render_markdown(result)
         self.assertIn("has no verified match in the field", full)
@@ -4075,6 +4203,19 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(result["hard_pass"], passes)
                 self.assertEqual(result["final_payload"]["keywords"][0]["eligible_locations"], [location])
 
+    def test_long_second_bullet_preserves_the_full_listing(self):
+        data = self.traced_input()
+        bullets = data["draft"]["bullets"]
+        bullets[0] = (bullets[0] + " ").ljust(140, "x")
+        bullets[1] = (bullets[1] + " ").ljust(210, "y")
+        result = pipeline.run(data)
+        markdown = pipeline.render_listing_markdown(result)
+        self.assertTrue(result["hard_pass"], markdown)
+        self.assertIn("B1+B2 350", markdown)
+        self.assertIn("WARN MOBILE_FIRST_TWO", markdown)
+        self.assertIn("## Final Listing", markdown)
+        self.assertIn(bullets[1], markdown)
+
     def test_production_markdown_omits_low_level_pass_traces(self):
         markdown = pipeline.render_markdown(pipeline.run(self.compact_input()))
         self.assertIn("## 竞品与优化结论", markdown)
@@ -4082,13 +4223,16 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("PASS FINAL", markdown)
         self.assertNotIn("PASS CHAR_LIMIT", markdown)
         self.assertIn("Title 28/75", markdown)
-        self.assertIn("B1 27/255（移动端建议≤145）", markdown)
+        self.assertIn("B1 27/255", markdown)
+        self.assertNotIn("≤145", markdown)
+        self.assertNotIn("/320", markdown)
+        self.assertIn("前 320 字符", markdown)
         self.assertIn("### 竞品提取关键词", markdown)
         self.assertNotIn("coverage 2/2", markdown)
 
     def test_description_length_boundaries_include_tips_and_block_delivery(self):
         for marketplace in ("US", "DE"):
-            for length in (1999, 2000, 2001):
+            for length in (1800, 1999, 2000, 2001):
                 with self.subTest(marketplace=marketplace, length=length):
                     data = self.compact_input() if marketplace == "US" else self.pipeline_input("DE")
                     draft = data["draft"] if marketplace == "US" else data["final"]
@@ -4120,9 +4264,12 @@ class PipelineTests(unittest.TestCase):
                         })
                     self.assertEqual(len(draft["description"]), length)
                     result = pipeline.run(data)
-                    self.assertEqual(result["hard_pass"], length <= 2000)
+                    fits = length + 3 * draft["description"].count("\n") <= 2000
+                    self.assertEqual(result["hard_pass"], fits)
+                    if not fits and length <= 2000:
+                        self.assertIn("DESCRIPTION_CODE", {r["code"] for r in result["validation"]})
                     self.assertEqual(result["measurements"]["Description"], length)
-                    self.assertEqual("## Final Listing" in pipeline.render_listing_markdown(result), length <= 2000)
+                    self.assertEqual("## Final Listing" in pipeline.render_listing_markdown(result), fits)
                     if length > 2000:
                         self.assertTrue(any(
                             row["code"] == "CHAR_LIMIT" and row["location"] == "Description"
@@ -5897,16 +6044,26 @@ class PlanBRegressionTests(unittest.TestCase):
                 )
                 self.assertNotIn("UNSUPPORTED_MARKETING_CLAIM", failure_codes(data))
 
-    def test_readability_lead_allows_natural_bullets_without_colon(self):
-        data = valid_us_data()
-        data["bullets"][1] = "Use the side handle to pour smoothly"
-        data["claim_audit"][3].update(
-            phrase="Use the side handle to pour smoothly",
-            locations={"Bullet 2": "Use the side handle to pour smoothly", "Description": "Side handle for pouring"},
-        )
-        warnings = [r for r in validate_final.validate(data) if r.code == "READABILITY_LEAD"]
-        self.assertEqual(warnings, [])
+    def test_every_bullet_requires_a_heading_and_body_in_both_languages(self):
+        for fixture in (valid_us_data, valid_de_data):
+            for i in range(5):
+                for translated in (False, True):
+                    data = fixture()
+                    bullets = (data["translations"] if translated else data)["bullets"]
+                    bullets[i] = bullets[i].split("：" if translated else ": ", 1)[1]
+                    with self.subTest(site=data["marketplace"], index=i, translated=translated):
+                        failures = [r.location for r in validate_final.validate(data)
+                                    if r.code == "BULLET_HEADING" and r.level == "FAIL"]
+                        self.assertEqual(failures, [f"Bullet {i + 1}"])
 
+    def test_empty_heading_body_and_time_do_not_pass(self):
+        data = valid_us_data()
+        for text in (": Side handle for pouring", "Pour Control: ", "Serve at 10:30", "2: Side handle"):
+            data["bullets"][1] = text
+            self.assertIn("BULLET_HEADING", failure_codes(data))
+
+    def test_overlong_heading_warns(self):
+        data = valid_us_data()
         data["bullets"][1] = "This excessively long introductory label before any colon: side handle pours"
         warnings = [r for r in validate_final.validate(data) if r.code == "READABILITY_LEAD"]
         self.assertEqual(len(warnings), 1)

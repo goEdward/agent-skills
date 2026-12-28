@@ -134,6 +134,31 @@ def phrase_count(text: str, phrase: str) -> int:
     return total
 
 
+def exact_count(text: str, phrase: str) -> int:
+    """Count the phrase itself without crossing punctuation or field boundaries."""
+    text, phrase = (unicodedata.normalize("NFC", x) for x in (text, phrase))
+    normalized_text = JOINED_UNIT_RE.sub(" ", text or "")
+    # Share complete numeric/model tokens with keyword counting, including M2.5.
+    parts = tokens(phrase)
+    if not parts:
+        return 0
+    prefix = rf"(?<![{TOKEN_CLASS}])"
+    suffix = rf"(?![{TOKEN_CLASS}])"
+    if parts[0][0].isdigit():
+        prefix += r"(?<!\d[.,])"
+    if parts[-1][-1].isdigit():
+        suffix += r"(?![.,]\d)"
+    # Preserve internal apostrophes without letting a phrase cross clause boundaries.
+    spelling = JOINED_UNIT_RE.sub(" ", phrase)
+    spans = list(TOKEN_RE.finditer(spelling))
+    pattern = prefix + re.escape(parts[0])
+    for left, right in zip(spans, spans[1:]):
+        gap = spelling[left.end():right.start()]
+        pattern += (r"['’]" if gap in ("'", "’") else r"(?:[^\S\r\n]|-)+") + re.escape(right[0])
+    pattern += suffix
+    return len(re.findall(pattern, normalized_text, re.IGNORECASE))
+
+
 def alternative_phrase_count(text: str, phrases: Iterable[str]) -> int:
     """Count alternative forms without double-counting overlapping tokens."""
     seen_needles: set[tuple[str, ...]] = set()
@@ -260,6 +285,8 @@ def eligible_profiles(profiles, bullets):
 
 
 METRICS = {
+    "purchases": ("购买量", "月购买量", "monthly purchases", "purchases"),
+    "weekly_impressions": ("预估周曝光量", "estimated weekly impressions"),
     "volume": ("月搜索量", "月搜索次数", "monthly search volume", "search volume", "suchvolumen"),
     "purchase_rate": ("购买率", "月购买率", "purchase rate", "kaufrate"),
     "conversion": ("转化率", "conversion rate", "cvr", "conversion-rate"),
@@ -324,31 +351,46 @@ def export_rows(source):
     else:
         raise ValueError("use CSV or XLSX")
     try:
-        if suffix == ".csv":
-            rows = csv.reader(table, delimiter=source.get("delimiter", ","))
-        else:
-            if "sheet" not in source and len(table.sheetnames) != 1:
-                raise ValueError("select the keyword sheet explicitly")
-            sheet = table[source.get("sheet", table.sheetnames[0])]
-            # Some exporters declare A1 as the entire worksheet. Stream the actual rows.
-            sheet.reset_dimensions()
-            rows = sheet.values
-        headers = {source["column"]} if "column" in source else {
-            "关键词", "搜索词", "买家搜索词", "用户搜索词", "keyword", "keywords", "search term", "suchbegriff"}
-        # Prefer a real table over a one-cell report heading with the same name.
         from itertools import chain, islice
-        preview = list(islice(rows, 50))
-        candidates = []
-        for n, row in enumerate(preview):
-            labels = [str(cell or "").strip() for cell in row]
-            hits = [i for i, label in enumerate(labels)
-                    if (label if "column" in source else label.casefold()) in headers]
-            if hits:
-                candidates.append((sum(map(bool, labels)), -n, labels, hits))
-        if not candidates:
+        headers = {source["column"]} if "column" in source else {
+            "流量词", "关键词", "搜索词", "买家搜索词", "用户搜索词", "keyword", "keywords", "search term", "suchbegriff"}
+        sheets = [None] if suffix == ".csv" else (
+            [table[source["sheet"]]] if "sheet" in source else table.worksheets)
+        found = []
+        for sheet in sheets:
+            if sheet is None:
+                rows = csv.reader(table, delimiter=source.get("delimiter", ","))
+            else:
+                sheet.reset_dimensions()
+                rows = sheet.values
+            preview = list(islice(rows, 50))
+            candidates = []
+            for n, row in enumerate(preview):
+                labels = [str(cell or "").strip() for cell in row]
+                hits = [i for i, label in enumerate(labels)
+                        if (label if "column" in source else label.casefold()) in headers]
+                if hits:
+                    candidates.append((sum(map(bool, labels)), -n, labels, hits))
+            if candidates:
+                found.append((sheet, rows, preview, max(candidates)))
+        if not found:
             raise ValueError("no keyword header found, inspect table and specify column")
-        width, offset, labels, hits = max(candidates)
-        if len(hits) != 1 or len(set(filter(None, labels))) != width:
+        if len(found) > 1:
+            raise ValueError("select the keyword sheet explicitly")
+        sheet, rows, preview, (width, offset, labels, hits) = found[0]
+        if source.get("kind") == "competitor":
+            ids = {pair for name in [path.stem, sheet.title if sheet else ""]
+                   for pair in re.findall(r"(?:^|[-_])(US|DE)[-_](B[A-Z0-9]{9})(?![A-Z0-9])", name.upper())
+                   if any(c.isdigit() for c in pair[1])}
+            if any(m != source["marketplace"] for m, _ in ids) or len(ids) > 1:
+                raise ValueError("conflicting marketplace or ASIN in filename and sheet")
+            if ids and not source.get("listing"):
+                source["listing"] = ids.pop()[1]
+        # SellerSprite exports separate organic and sponsored timestamps.
+        keys = labels
+        if labels.count("更新时间") == 2 and {"流量词", "自然排名", "广告排名"} <= set(labels):
+            keys = [f"{k}_{i}" if k == "更新时间" else k for i, k in enumerate(labels, 1)]
+        if len(hits) != 1 or len(set(filter(None, keys))) != width:
             raise ValueError("ambiguous headers, normalize the source columns first")
         index = hits[0]
         unnamed = [i for i, label in enumerate(labels) if not label]
@@ -372,7 +414,7 @@ def export_rows(source):
                            for i, label in enumerate(labels)):
                         raise ValueError(f"row {number}: repeated header changed columns")
                     continue
-            yield str(row[index]), {k: v for k, v in zip(labels, row)
+            yield str(row[index]), {k: v for k, v in zip(keys, row)
                                     if k and k != labels[index] and v not in (None, "")}
     finally:
         table.close()
@@ -455,6 +497,22 @@ def rank_pool(queries, limit, min_clicks, sum_sources=()):
     return list(windows.values()), {m: {k: sorted(v) for k, v in terms.items()} for m, terms in picks.items()}
 
 
+def pasted_groups(text):
+    """One line per query, optional standalone ASIN heading per block."""
+    asin, terms = None, []
+    for line in text.splitlines() + [""]:
+        line = line.strip().rstrip("\\").strip()
+        header = re.fullmatch(r"(?:ASIN\s*[:：]?\s*)?(B[A-Z0-9]{9})", line, re.I)
+        if line and (not header or not any(c.isdigit() for c in header[1])):
+            terms.append(line)
+            continue
+        if terms:
+            yield asin, terms
+            asin, terms = None, []
+        if header:
+            asin = header[1].upper()
+
+
 def keyword_pool(sources, limit=20, min_clicks=20):
     """Keep original observations. Failed tables never contribute partial rows."""
     if not isinstance(sources, list) or not sources:
@@ -464,10 +522,14 @@ def keyword_pool(sources, limit=20, min_clicks=20):
     groups, errors, warnings = {}, [], []
     raw = 0
     sum_sources = set()
+    positions = {}
     for i, source in enumerate(sources, 1):
         try:
-            if not isinstance(source, dict) or ("terms" in source) == ("path" in source):
+            if not isinstance(source, dict) or sum(k in source for k in ("terms", "text", "path")) != 1:
                 raise ValueError("supply terms or a file path")
+            source = source.copy()
+            if "text" in source:
+                source["terms"] = source.pop("text")
             kind = source.get("kind", "pool")
             market, period = source["marketplace"], source.get("period")
             listing = source.get("listing") if kind == "competitor" else None
@@ -476,7 +538,21 @@ def keyword_pool(sources, limit=20, min_clicks=20):
             if any(x is not None and (not isinstance(x, str) or not x.strip()) for x in (period, listing)):
                 raise ValueError("check period and listing labels")
             try:
-                rows = [(p, m) for p, m in export_rows(source) if p.strip()]
+                pasted = source.get("terms")
+                ranks = []
+                if isinstance(pasted, str):
+                    blocks = list(pasted_groups(pasted))
+                    rows = [(p, {}) for _, block in blocks for p in block]
+                    if kind == "competitor":
+                        if listing and len(blocks) > 1:
+                            raise ValueError("use one listing per pasted group")
+                        ranks = [(listing or asin, n, rank, len(block))
+                                 for n, (asin, block) in enumerate(blocks, 1)
+                                 for rank in range(1, len(block) + 1)]
+                else:
+                    rows = [(p, m) for p, m in export_rows(source) if p.strip()]
+                    if kind == "competitor":
+                        listing = source.get("listing")
             except Exception as exc:
                 # Workbook readers may raise backend-specific ZIP and XML errors.
                 raise ValueError(f"cannot read table ({type(exc).__name__}): {exc}") from exc
@@ -499,7 +575,11 @@ def keyword_pool(sources, limit=20, min_clicks=20):
         if "path" in source and not columns:
             warnings.append(dict(source=i, issue="no recognized metric data, check headers and mapping"))
         invalid = set()
-        for phrase, metrics in rows:
+        for j, (phrase, metrics) in enumerate(rows):
+            if ranks:
+                listing, block, rank, size = ranks[j]
+            if listing and re.fullmatch("B[A-Z0-9]{9}", listing, re.I):
+                listing = listing.upper()
             phrase = " ".join(unicodedata.normalize("NFC", phrase).split())
             raw += 1
             key = market, phrase.lower().replace("’", "'")
@@ -519,9 +599,17 @@ def keyword_pool(sources, limit=20, min_clicks=20):
             observation = dict(kind=kind, listing=listing, period=period, metrics=metrics, signals=scores)
             if not listing or period is None:
                 observation["source"] = i
+            if ranks:
+                observation.update(group=block, position=rank, group_size=size, source=i)
+                # Only compare positions within the same paste or a known period.
+                batch = (market, period, i if period is None else None)
+                by_group = positions.setdefault(batch, {}).setdefault(group["term"], {})
+                identity = listing or (i, block)
+                by_group[identity] = min(by_group.get(identity, (math.inf,)), (rank, (rank - 1) / size))
             # Compare normalized numeric columns but retain unrecognized evidence.
             other = {k: v for k, v in metrics.items() if columns.get(k) not in scores}
-            signature = (kind, observation.get("source", listing), period, tuple(sorted(scores.items())), tuple(sorted(other.items())))
+            signature = (kind, observation.get("source", listing), period, observation.get("group"),
+                         tuple(sorted(scores.items())), tuple(sorted(other.items())))
             if signature not in group.setdefault("_seen", set()):
                 group["_seen"].add(signature)
                 group["observations"].append(observation)
@@ -533,7 +621,16 @@ def keyword_pool(sources, limit=20, min_clicks=20):
     for q in queries:
         del q["_seen"]
     windows, shortlist = rank_pool(queries, limit, min_clicks, sum_sources)
-    return dict(raw=raw, unique=len(groups), errors=errors, warnings=warnings,
+    ordered = []
+    for (market, period, source_id), batch in positions.items():
+        rows = [dict(term=term, groups=len(hits), best=min(hits.values())[0],
+                     mean_relative=round(statistics.mean(v for _, v in hits.values()), 4),
+                     top10=sum(n <= 10 for n, _ in hits.values())) for term, hits in batch.items()]
+        rows.sort(key=lambda r: (-r["top10"], -r["groups"], r["mean_relative"], r["best"]))
+        ordered.append(dict(marketplace=market, period=period, source=source_id, rows=rows))
+        for row in rows[:limit]:
+            shortlist[market].setdefault(row["term"], []).append("paste_order")
+    return dict(raw=raw, unique=len(groups), errors=errors, warnings=warnings, paste_rankings=ordered,
                 windows=windows, shortlist=shortlist, queries=queries)
 
 
@@ -562,6 +659,35 @@ def brand_pattern(brands):
             names.append(r"[ \t'’&./‐‑–-]*".join(map(re.escape, parts)))
     if names:
         return re.compile(rf"(?<![{TOKEN_CLASS}])(?:{'|'.join(sorted(names, key=len, reverse=True))})(?![{TOKEN_CLASS}])", re.I)
+
+
+def same_form(term, alternative, market):
+    """Conservative comparison for suggested forms, never seller-approved aliases."""
+    def parts(value):
+        return tokens(value.replace("’", "").replace("'", ""))
+
+    def stems(word):
+        if word in ("ounce", "ounces", "oz"):
+            return {"oz"}
+        if market == "DE":
+            return {word, re.sub(r"(?<=\w{4})(?:e|en|er|em|es|n)$", "", word)}
+        return {word, re.sub(r"ies$", "y", word), re.sub(r"s$", "", word),
+                re.sub(r"(?<=[sxz])es$|(?<=[cs]h)es$", "", word)}
+
+    a, b = parts(term), parts(alternative)
+    return "".join(a) == "".join(b) or (len(a) == len(b) and
+            all(stems(x) & stems(y) for x, y in zip(a, b)))
+
+
+def screen_forms(specs, market):
+    """Separate nonliteral suggestions before benchmarking or awarding coverage."""
+    excluded = []
+    for spec in specs:
+        keep = []
+        for v in spec["variants"]:
+            (keep if same_form(spec["term"], v, market) else excluded).append(v)
+        spec["variants"] = keep
+    return excluded
 
 
 def branded_keyword(spec, pattern):
@@ -603,7 +729,8 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
                       if any(form in row[pos] for form in forms)}
                 for pos, key in enumerate(fields)}
         matched = set().union(*hits.values())
-        rows.append({"keyword": phrase, "coverage": len(matched.intersection(eligible)),
+        exact = sum(any(exact_count(field, phrase) for field in records[i]) for i in matched.intersection(eligible))
+        rows.append({"keyword": phrase, "coverage": len(matched.intersection(eligible)), "exact_coverage": exact,
                      "eligible": len(eligible), "available_by_field": available,
                      "by_tier": {tier: sum(profiles[i]["tier"] == tier for i in matched)
                                  for tier in "ABC"},
@@ -618,9 +745,9 @@ def compact_discovery(rows):
     return {
         "eligible": rows[0]["eligible"],
         "available_by_field": rows[0]["available_by_field"],
-        "columns": ["keyword", "coverage", "tier_A", "tier_B", "tier_C", "title", "highlights", "bullets"],
+        "columns": ["keyword", "coverage", "tier_A", "tier_B", "tier_C", "title", "highlights", "bullets", "exact_coverage"],
         "rows": [[r["keyword"], r["coverage"], *(r["by_tier"][t] for t in "ABC"),
-                  *(r["by_field"][f] for f in ("title", "highlights", "bullets"))] for r in rows],
+                  *(r["by_field"][f] for f in ("title", "highlights", "bullets")), r["exact_coverage"]] for r in rows],
     }
 
 
@@ -636,6 +763,7 @@ def bullet_metrics(keywords: list[str], competitors: list[str], variants=None, b
         positive = [count for count in counts if count > 0]
         rows.append({
             "keyword": keyword,
+            "exact_counts": [exact_count(t, keyword) for t in competitors],
             "coverage": len(positive),
             "competitors": len(competitors),
             "counts": counts,
@@ -746,9 +874,11 @@ def main() -> None:
             selected = eligible_profiles(profiles, bullets)
             pattern = brand_pattern(p.get("brand", "") for p in profiles)
             specs = [s for s in specs if not branded_keyword(s, pattern)]
+            excluded = screen_forms(specs, data.get("marketplace", "US"))
             rows = discover(profiles, bullets, specs, brand_re=pattern)
             print(json.dumps({
                 "brand_review": dict(brand_leads(profiles)),
+                "excluded_forms": excluded,
                 "discovery": compact_discovery(rows) if data.get("compact") is True else rows,
                 "benchmark": bullet_metrics([s["term"] for s in specs],
                     [flatten_competitor(bullets[i]) for i in selected],

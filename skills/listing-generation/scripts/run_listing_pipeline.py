@@ -9,6 +9,8 @@ omit fields whose defaults are shown below:
   "marketplace": "US" | "DE",
   "mode": "target_anchored" | "consensus_only",
   "scope": "full_listing" | "title_highlights",
+  "st_candidates": ["reviewed phrase"],
+  "st_source": "paste" | "export" | "mixed" | "inferred",
   "facts": [
     {
       "field": "handle_material",
@@ -90,7 +92,7 @@ maps before calling the pipeline; do not replay old IDs in a rebuilt payload.
 Top-level ``package_components`` is mandatory; use ``[]`` only when no package
 component appears. Use ``count_field`` to link a target ``min_count`` fact.
 ``scope`` defaults to ``full_listing``. ``title_highlights`` accepts and renders
-only Title, Item Highlights, and their Chinese translations; omit
+only Title, Item Highlights, and their Chinese translations; omit both ST fields and
 ``keyword_candidates`` and pass at most two prefiltered ``priority_keywords``
 with explicit Title/Item Highlights locations. For consensus include original
 competitor profiles, omitting competitor Bullets in this scope.
@@ -126,6 +128,7 @@ import claim_review
 import consensus
 import evidence_review
 import kwfreq
+import listing_extras
 import validate_final
 from schema_validation import boolean_field, nonnegative_integer
 
@@ -145,10 +148,8 @@ MEASUREMENT_LIMITS = {
     "Bullet 3": 255,
     "Bullet 4": 255,
     "Bullet 5": 255,
-    "Bullet 1 + 2": 320,
     "Description": validate_final.DESCRIPTION_LIMIT,
 }
-MOBILE_PREFERRED_LIMITS = {"Bullet 1": 145, "Bullet 2": 165}
 
 
 class StructuredPipelineFailure(ValueError):
@@ -997,6 +998,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
     if pattern:
         if any(kwfreq.branded_keyword(s, pattern) for s in keyword_candidates + priority_keywords):
             raise StructuredPipelineFailure("BRAND_KEYWORD", "Remove competitor names from keywords and variants")
+    kwfreq.screen_forms(keyword_candidates, marketplace)
     if scope == "title_highlights":
         if keyword_candidates:
             raise ValueError(
@@ -1407,7 +1409,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
         target_words = {w for fact in data["facts"] if fact.get("basis") == "target"
                         for w in kwfreq.tokens(str(fact.get("target", "")))}
         target_words.update(kwfreq.tokens(str(final.get("own_brand", ""))))
-        leads = kwfreq.brand_leads(profiles, target_words)
+        leads = list(kwfreq.brand_leads(profiles, target_words))
     results = validate_final.validate(final, copy_sources=copy_sources, brand_leads=leads,
                                       all_fields=bool(data.get("traceable")))
     result_dicts = [result.__dict__ for result in results]
@@ -1417,6 +1419,9 @@ def run(data: dict[str, object]) -> dict[str, object]:
         discovery = kwfreq.discover(data["competitor_profiles"], data.get("competitor_bullets", []),
                                     specs, limit=0, brand_re=brand_re)
         for row, spec in zip(discovery, specs):
+            row["draft_exact_counts"] = {key: kwfreq.exact_count(text, spec["term"]) for key, text in (
+                ("title", final.get("title", "")), ("highlights", final.get("highlights", "")),
+                ("bullets", "\n".join(final.get("bullets", []))))}
             row["draft_counts"] = {
                 "title": keyword_count(final.get("title", ""), spec),
                 "highlights": keyword_count(final.get("highlights", ""), spec),
@@ -1429,6 +1434,15 @@ def run(data: dict[str, object]) -> dict[str, object]:
         for location, issue in evidence_review.overlap(claim_result):
             result_dicts.append({"level": "WARN", "code": "BUYER_VALUE",
                 "message": f"{location}: {issue}", "location": location, "claim_id": ""})
+    extras = {}
+    if scope == "full_listing" and not extra_failures and not any(r["level"] == "FAIL" for r in result_dicts):
+        try:
+            extras["description_code"] = listing_extras.description_code(final.get("description", ""))
+        except ValueError as exc:
+            extra_failures.append({"level": "FAIL", "code": "DESCRIPTION_CODE", "message": str(exc),
+                                   "location": "Description", "claim_id": ""})
+        else:
+            extras["st"] = listing_extras.search_terms(data, final, leads, keyword_specs + priority_specs)
     if extra_failures:
         result_dicts = [
             item for item in result_dicts
@@ -1448,6 +1462,7 @@ def run(data: dict[str, object]) -> dict[str, object]:
         "evidence": evidence_result,
         "claim_review": claim_result,
         "confirmation_markdown": claim_review.render_markdown(claim_result),
+        **extras,
         "keyword_benchmark": keyword_metrics,
         "keyword_discovery": discovery,
         "keyword_review": review,
@@ -1475,6 +1490,10 @@ def review_keywords(raw, final, brand_re):
         if kwfreq.branded_keyword(spec, brand_re) or any(
                 brand_re and brand_re.search(spec[k]) for k in ("source", "reason")):
             raise ValueError("omit competitor names from keyword_review")
+        related = validate_final.string_list(spec.get("related", []))
+        if related is None or (brand_re and any(brand_re.search(v) for v in related)):
+            raise ValueError("keyword_review.related must contain unbranded phrases")
+        related.extend(kwfreq.screen_forms([spec], final.get("marketplace", "US")))
         parts = Counter(kwfreq.tokens(term))
         # A number from one specification must not borrow another unit.
         units = validate_final.extract_measurement_matches(term, final.get("marketplace", "US"))
@@ -1490,6 +1509,8 @@ def review_keywords(raw, final, brand_re):
                     and all(validate_final.strict_phrase_found(line, m[0]) for m in units)
                     for line in text.splitlines()):
                 match = "拆分"
+            elif any(validate_final.strict_phrase_found(text, v) for v in related):
+                match = "语义相关"
             else:
                 continue
             hits[validate_final.display_field(label)] = match
@@ -1566,13 +1587,13 @@ def render_markdown(result: dict[str, object]) -> str:
         "Bullet 3": "B3",
         "Bullet 4": "B4",
         "Bullet 5": "B5",
-        "Bullet 1 + 2": "B1+B2",
     }
     measurement_parts = []
     for field, length in dict(result["measurements"]).items():
-        rendered = f"{labels.get(field, field)} {length}/{MEASUREMENT_LIMITS[field]}"
-        if field in MOBILE_PREFERRED_LIMITS:
-            rendered += f"（移动端建议≤{MOBILE_PREFERRED_LIMITS[field]}）"
+        if field == "Bullet 1 + 2":
+            rendered = f"B1+B2 {length}（移动端重点放在前 {validate_final.MOBILE_PREVIEW} 字符）"
+        else:
+            rendered = f"{labels.get(field, field)} {length}/{MEASUREMENT_LIMITS[field]}"
         measurement_parts.append(rendered)
     lines.append("**字符统计：** " + "｜".join(measurement_parts))
     final_keywords = [
@@ -1633,7 +1654,9 @@ def render_markdown(result: dict[str, object]) -> str:
                 phrase = str(item["keyword"])
                 spec = specs.get(tuple(kwfreq.tokens(phrase)), {"phrase": phrase})
                 actual = keyword_count(bullet_text, spec)
-                summary.append(f"{phrase}（建议{item['suggested']}，实际{actual}）")
+                exact = kwfreq.exact_count(bullet_text, phrase)
+                suffix = f"〔原词{exact}〕" if exact != actual else ""
+                summary.append(f"{phrase}（建议{item['suggested']}，实际{actual}）{suffix}")
             lines.append("- " + "，".join(summary))
         else:
             lines.append("- 无非零竞品Bullet频次基准；完整数据保留在JSON结果中")
@@ -1643,9 +1666,11 @@ def render_markdown(result: dict[str, object]) -> str:
         if discovery[0]["eligible"]:
             lines.append("- " + "，".join(
                 f"{claim_review.md_escape(row['keyword'])} {row['coverage']}/{row['eligible']}"
+                + (f"〔原词{row['exact_coverage']}〕" if row["coverage"] != row["exact_coverage"] else "")
                 for row in discovery))
             for field, label in (("title", "标题"), ("highlights", "亮点")):
-                hits = [claim_review.md_escape(row["keyword"]) for row in discovery
+                hits = [claim_review.md_escape(row["keyword"]) +
+                        ("" if row["draft_exact_counts"][field] else "（非原词）") for row in discovery
                         if row["draft_counts"][field]]
                 if hits:
                     lines.append(f"- 本稿{label}用词 " + "、".join(hits))
@@ -1744,6 +1769,11 @@ def render_repair_markdown(result: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def copy_block(value, language="text"):
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", str(value))), default=0))
+    return [fence + language, str(value), fence, ""]
+
+
 def render_listing_markdown(result: dict[str, object]) -> str:
     if not bool(result.get("hard_pass")) or bool(result.get("clarification_required")):
         return render_repair_markdown(result)
@@ -1755,24 +1785,34 @@ def render_listing_markdown(result: dict[str, object]) -> str:
         translations = {}
     bullets = [str(value) for value in final.get("bullets", [])]
     translated_bullets = [str(value) for value in translations.get("bullets", [])]
-    lines = [audit, "", "## Final Listing", "", "### Title", ""]
+    full = final.get("scope", "full_listing") == "full_listing"
+    if full:
+        audit, marker, tail = audit.partition("## 自动审计摘要")
+    lines = [audit.rstrip(), "", "## Final Listing", "", "### Title", ""]
     lines.extend([
-        str(final.get("title", "")), "", f"**中文：** {translations.get('title', '')}", "",
-        "### Item Highlights", "", str(final.get("highlights", "")), "",
+        *copy_block(final.get("title", "")), f"**中文：** {translations.get('title', '')}", "",
+        "### Item Highlights", "", *copy_block(final.get("highlights", "")),
         f"**中文：** {translations.get('highlights', '')}", "",
     ])
-    if str(final.get("scope", "full_listing")) == "title_highlights":
+    if not full:
         return "\n".join(lines)
     lines.extend(["### Bullet Points", ""])
     for index, bullet in enumerate(bullets, start=1):
-        lines.extend([f"{index}. {bullet}", ""])
+        lines.extend([f"**Bullet {index}**", "", *copy_block(bullet)])
     lines.extend(["### 五点中文翻译", ""])
     for index, translated in enumerate(translated_bullets, start=1):
         lines.extend([f"{index}. {translated}", ""])
-    lines.extend([
-        "### Product Description", "", "```text", str(final.get("description", "")), "```", "",
-        "**中文：**", "", "```text", str(translations.get("description", "")), "```",
-    ])
+    lines.extend(["### Product Description", "", *copy_block(final.get("description", "")),
+                  "**中文：**", "", *copy_block(translations.get("description", "")),
+                  "### Description Code", "", *copy_block(result["description_code"], "html"),
+                  "### Search Terms (ST)", ""])
+    st = result["st"]
+    if st["search_terms"]:
+        lines.extend(copy_block(st["search_terms"]))
+        lines.append(f"{st['source']} · UTF-8 不含空格 {st['amazon_counted_bytes']} 字节（<250），含空格 {st['raw_utf8_bytes']} 字节")
+    else:
+        lines.append(st["note"])
+    lines.extend(["", marker + tail])
     return "\n".join(lines)
 
 

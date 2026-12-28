@@ -12,7 +12,7 @@ Audit each clause separately, even if it shares a sentence with a verified claim
 
 1. **Direct**. Bind the subject, component, variation, scope and polarity to
    the user's product data. Use a legible label as text evidence. A photo can
-   show shape, pattern, apparent transparency and styling. A photo alone cannot
+   show shape, pattern, apparent transparency and styling. Sheerness alone cannot establish a specific weave or fabric type. A photo alone cannot
    establish fiber content, tactile quality, package count, manufacturing method,
    measurements, durability or what props ship. Separate raw material and finished
    goods, and distinguish a family page from the selected variation.

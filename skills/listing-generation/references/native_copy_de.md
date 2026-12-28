@@ -14,12 +14,9 @@ checks, not idiomatic German. Keep factual and compliance gates authoritative.
   in the same semantic lane: compatibility, function, material, package, or care.
 - Use one main product noun throughout. Introduce another noun only when it is
   a locked search term or names a genuinely different component.
-- Use concise lead phrases that the following clause actually answers. Remove
-  duplicated instructions such as `prüfen` followed by `abgleichen`.
-- Avoid label-plus-restatement constructions. For example, shorten
-  `Passform prüfen: Passend für Auron P58 mit 58-mm-Brühgruppe` to
-  `Passend für Auron P58 mit 58-mm-Brühgruppe`; the compatibility phrase itself
-  answers the buyer's fit question.
+- Begin each Bullet with a short heading and a colon. Use German capitalization
+  and avoid repeating the heading, e.g. `Kompatibilität: Passend für Auron P58
+  mit 58-mm-Brühgruppe`.
 - Prefer concrete verbs over abstract nominalizations. State what the buyer can
   see, do, check, remove, or clean.
 - Write Item Highlights as concise feature phrases. Use commas for related

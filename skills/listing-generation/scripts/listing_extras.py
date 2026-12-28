@@ -1,0 +1,82 @@
+"""Derive optional backend copy and reversible description markup locally."""
+from __future__ import annotations
+
+import html
+import re
+import runpy
+from pathlib import Path
+
+import kwfreq
+import policy_rules
+import validate_final as checks
+
+FITTER = Path(__file__).resolve().parents[2] / "amazon-st-search-terms" / "scripts" / "st_byte_fit.py"
+ST_SOURCES = {"export": "反查表", "paste": "手贴词", "mixed": "多来源", "inferred": "商品和竞品文案推导，无流量数据"}
+PROMO = re.compile(
+    r"\b(?:amazon|asin|best|cheapest|amazing|effective|fastest|popular|trending|new|latest|today|"
+    r"available now|limited time|discount\w*|sale|free|prime|bestseller|pesticide\w*|insecticide\w*|"
+    r"beste\w*|günstigste\w*|neu\w*|heute|rabatt\w*|angebot\w*|gratis|beliebt\w*|pestizid\w*)\b", re.I)
+
+
+def description_code(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if re.search(r"</?[a-zA-Z][^>]*>|&(?:amp|lt|gt|quot|nbsp|#\w+);", text, re.I):
+        raise ValueError("Provide plain text, without existing HTML or encoded entities")
+    code = html.escape(text, quote=False).replace("\n", "<br>")
+    if len(code) > checks.DESCRIPTION_LIMIT:
+        raise ValueError(f"Description Code is {len(code)}/{checks.DESCRIPTION_LIMIT} characters")
+    if html.unescape(code.replace("<br>", "\n")) != text:
+        raise ValueError("Description Code failed round-trip verification")
+    return code
+
+
+def search_terms(data, final, leads, specs):
+    source = data.get("st_source", "inferred")
+    candidates = data.get("st_candidates")
+    if candidates is None:
+        source = "inferred"
+        # Legacy payloads have no separate ST review. Keep only phrases used in the copy.
+        copy = "\n".join([final.get("highlights", ""), *final.get("bullets", [])])
+        candidates = [s["term"] for s in specs if checks.strict_phrase_found(copy, s["term"])]
+    if not isinstance(source, str) or source not in ST_SOURCES or checks.string_list(candidates) is None:
+        raise ValueError("check st_source and supply st_candidates as a list of strings")
+    result = dict(source=ST_SOURCES[source], search_terms="")
+    if not FITTER.is_file():
+        return dict(result, note="缺少同仓库 ST 字节校验脚本，暂不输出搜索词")
+    fit = runpy.run_path(str(FITTER))
+    names = [final.get("own_brand", ""), *final.get("competitor_brands", []),
+             *final.get("compatibility_targets", []), *(lead for _, lead in leads)]
+    brands = kwfreq.brand_pattern(n for n in names if isinstance(n, str))
+    blocked = [*final.get("blocked_terms", []), *final.get("pending_blocked_terms", [])]
+    patterns = (*policy_rules.HIGH_RISK_PATTERNS, *checks.UNSUPPORTED_MARKETING_PATTERNS,
+                *(p for _, p in checks.NONRECOVERABLE_PATTERNS.get(final.get("marketplace"), ())))
+
+    def unsafe(text):
+        if (brands and brands.search(text)) or PROMO.search(text) or re.search(r"\d", text):
+            return True
+        for b in blocked:
+            if isinstance(b, str):
+                b = {"term": b}
+            if b.get("term") and checks.phrase_found(text, b["term"], b.get("match", "phrase")):
+                return True
+        return any(re.search(p, text, re.I) for p in patterns)
+
+    title_words = set(kwfreq.tokens(final.get("title", "")))
+    excluded = kwfreq.STOP | title_words
+    words = []
+    for phrase in candidates:
+        if unsafe(phrase) or re.search(r"\b(?:not|without|no|kein\w*|ohne|nicht)\b", phrase, re.I):
+            continue
+        for word in fit["normalize_term"](phrase):
+            if not re.fullmatch(r"[a-zà-öø-ɏ]{2,}", word) or word in excluded:
+                continue
+            if final.get("marketplace") == "US" and any(
+                    kwfreq.same_form(word, old, "US") for old in title_words):
+                continue
+            excluded.add(word)
+            words.append(word)
+    fitted = fit["fit_terms"](words, 250)
+    # Recheck after joining, removing title words and fitting to the byte limit.
+    if not fitted["search_terms"] or unsafe(fitted["search_terms"]):
+        return dict(result, note="未找到可安全提交的补充词，留空")
+    return {**result, **fitted}

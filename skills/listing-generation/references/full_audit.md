@@ -40,7 +40,7 @@ Provide exactly five source-language Bullets and measured counts for every Bulle
 
 ## 5. Product Description (`full_listing` only)
 
-Provide localized feature points, supported Specifications/Package Includes sections, and the two fixed Warm Tips. Then provide a structurally matching complete Chinese translation.
+Provide localized feature points, supported Specifications/Package Includes sections, and the two fixed Warm Tips. Then provide a structurally matching complete Chinese translation. Preserve the pipeline’s separate Description Code and ST blocks with source and byte counts.
 
 ## 6. Title and Highlights Analysis
 
