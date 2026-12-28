@@ -2,11 +2,11 @@
 name: web-access
 license: MIT
 description: >
-  联网搜索、按领域选源、事实核查、网页读取与浏览器操作；搜知无不言必须用本地浏览器，
+  联网搜索、按领域选源、事实核查、网页读取与浏览器操作；需要浏览器时默认用 Codex 内置浏览器，
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "3.3.7"
+  version: "3.3.8"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -17,7 +17,7 @@ metadata:
 ## 访问例外优先
 
 1. 小红书（xiaohongshu.com、xhslink.com 及子域）严禁任何浏览器访问及 curl/Jina 等抓取。离线问限制零请求。仅公开搜索标“仅搜索摘要”，正文/评论请用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
-2. [知无不言](references/site-patterns/wearesellers.com.md)全程必须使用本地浏览器，先 Browser MCP，允许且能确认同一目标才回退本地 CDP。禁静态抓取。
+2. [知无不言](references/site-patterns/wearesellers.com.md)全程用浏览器，禁静态抓取。
 3. 指定浏览器不换。[Linux.do](references/site-patterns/linux.do.md)仅登录 JSON，CF/403 停；[V2EX](references/site-patterns/v2ex.com.md)、[Reddit](references/site-patterns/reddit.com.md)（禁裸 .json）、[1688](references/site-patterns/1688.com.md)按站点指南。
 4. X/Twitter（含子域及 t.co）仅公开搜索标“仅搜索摘要”，禁 MCP、浏览器、代理抓取及解短链。
 
@@ -29,7 +29,7 @@ metadata:
 - 简单事实且权威出处明确时直查原文。价格/费用/政策/额度/期限及易变步骤，按对象和操作核对官方原文、条件及例外，勿凭摘要定论。仅限指定来源不扩搜，必查须覆盖，优先可补源。先查指定链接/站内/API/RSS，无果才用 AI 搜索并核原文。来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。
 - 普通公开查询先检查本会话 Codex 原生搜索；不可用见来源指南的 AI 搜索回退。跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。长页读取用 `fetch-clean.mjs`。
 - 登录评论用浏览器，预览不计精读。见[抽样补读](references/reading.md)。
-- 交互/登录读[浏览器操作](references/access-details.md)。指定与个人规则优先，其余默认用 Codex 内置浏览器；未登录或不可用改本地 CDP（读[CDP](references/cdp-api.md)），有 Browser skill 先加载。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
+- 需浏览器时读[操作规则](references/access-details.md)。本次指定、个人站点、个人默认依次优先，其余默认用 Codex 内置浏览器，先加载 Browser skill。仅明确选本地时用 Browser MCP 或获准的[CDP](references/cdp-api.md)。未登录或工具缺失不自动切换，不绕限制。只用任务新页，用完关闭。
 - 缺正文且疑似动态加载，无等效原文须按浏览器规则补读一次核验，仍缺则说明且不计精读。
 
 ## 交付

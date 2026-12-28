@@ -384,7 +384,7 @@ export function parseCliArgs(argv) {
 }
 
 function printHelp() {
-  const text = `知无不言仅限本地浏览器，以下命令只生成同源 Browser MCP 代码，--cdp 输出表达式。
+  const text = `知无不言本地浏览器路径专用。以下命令只生成同源 Browser MCP 代码，--cdp 输出表达式。
   node wearesellers-scan.mjs survey-js --queries "词一,词二" [--terms "同义词"] [--must "维度A1|维度A2,维度B1|维度B2"] [--exact-any] [--mode quick|normal|deep|large]
   node wearesellers-scan.mjs expand-js [--cdp]
   node wearesellers-scan.mjs comments-js --slim [--max-chars 420] [--offset 0] [--limit 15]

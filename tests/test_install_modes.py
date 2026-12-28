@@ -34,6 +34,24 @@ class InstallModes(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
+    def test_codex_browser_preferences_survive_web_access_update(self):
+        opts = ("--agent", "codex", "--only", "web-access")
+        self.install(*opts)
+        rules = self.agents.read_text(encoding="utf-8")
+        self.assertIn("默认用 Codex 内置浏览器", rules)
+        self.assertNotIn("必须用本地浏览器", rules)
+        before = "仅 example.org 使用本地 Chrome。"
+        after = "其他站点使用内置浏览器。"
+        legacy = rules.replace("默认用 Codex 内置浏览器", "旧版浏览器规则")
+        self.agents.write_text(before + "\n" + legacy.rstrip() + "\n" + after + "\n", encoding="utf-8")
+        self.install("--agent", "codex", "--update", "web-access")
+        self.install(*opts, "--verify")
+        updated = self.agents.read_text(encoding="utf-8")
+        self.assertEqual(updated.split("<!-- agent-skills:start -->")[0].strip(), before)
+        self.assertEqual(updated.split("<!-- agent-skills:end -->")[-1].strip(), after)
+        self.assertNotIn("旧版浏览器规则", updated)
+        self.assertIn("默认用 Codex 内置浏览器", updated)
+
     def test_unmanaged_rule_conflict_fails_and_preserves_file(self):
         self.agy.parent.mkdir(parents=True)
         self.agy.write_bytes(b"personal")
@@ -218,7 +236,9 @@ class InstallModes(unittest.TestCase):
                     self.assertIn(term, entry)
                 self.assertLess(entry.index("小红书"), entry.index("普通公开查询"))
                 if key == "codexSkills":
-                    self.assertRegex(entry, r"知无不言.*必须使用本地浏览器.*Browser MCP.*本地 CDP")
+                    self.assertRegex(entry, r"知无不言.*全程用浏览器.*禁静态抓取")
+                    self.assertNotIn("未登录或不可用改本地 CDP", entry)
+                    self.assertNotIn("必须用本地浏览器", entry)
                     self.assertIn("默认用 Codex 内置浏览器", entry)
                 if key == "antigravitySkills":
                     self.assertRegex(entry, r"默认优先.*Browser MCP.*本地 CDP.*不用内置浏览器")
@@ -236,7 +256,8 @@ class InstallModes(unittest.TestCase):
                     self.assertNotIn("亦可用 curl", entry)
                     self.assertIn("--no-cache", entry)
                 if key == "codexSkills":
-                    self.assertIn("全程在本地浏览器", site)
+                    self.assertIn("默认用 Codex 内置浏览器", site)
+                    self.assertNotIn("必须使用本地浏览器", site)
                 details = (root / "references/access-details.md").read_text(encoding="utf-8")
                 for term in ("15 秒", "tab select", "tab close", "close-owned", "targets --owner", "retained=0",
                              "标签组标题、颜色块不等于页面 ID", "不枚举或关闭其他标签",
@@ -318,7 +339,7 @@ class InstallModes(unittest.TestCase):
             self.assertEqual(match("unrelated.invalid"), "")
             self.assertIn("browsermcp", text)
             if key == "codexSkills":
-                self.assertIn("必须使用本地浏览器", text)
+                self.assertIn("默认用 Codex 内置浏览器", text)
                 self.assertIn("tab close", text)
                 self.assertNotIn("wearesellers-scan.mjs search", text)
                 self.assertIn("Browser MCP", self.agents.read_text(encoding="utf-8"))

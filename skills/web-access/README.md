@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.3.7）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.3.8）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -17,8 +17,14 @@
 | `scripts/` | 共享底层 CDP、Profile 选择、SQLite 快照、网址脱敏、站点匹配与轻量网页/V2EX/HN 抓取脚本 `fetch-clean.mjs`（需 Node.js 22+） |
 | `templates/config.env.template` | 本地外部浏览器配置模板 |
 | `agents/antigravity/` | **Antigravity 专属层**：优先 `search_web` + `browsermcp` → 本地外部 CDP（默认不自动调用内置 `browser` subagent），含自动挂载的 `rules/web-access-routing.md` |
-| `agents/codex/` | **Codex 专属层**：知无不言全程只用本地浏览器（Browser MCP 优先，不可用时本地 CDP）。其他网站优先 Codex 原生搜索与内置浏览器 → 回退本地外部 CDP，含 `openai.yaml`。普通和维护者模式均将 `rules/web-access-routing.md` 写入全局 AGENTS.md 受管区，联网前加载，纯离线任务跳过 |
+| `agents/codex/` | **Codex 专属层**：公开页优先原生直读，需浏览器（含知无不言）默认使用内置浏览器，按个人偏好可选本地浏览器，含 `openai.yaml`。普通和维护者模式均将 `rules/web-access-routing.md` 写入全局 AGENTS.md 受管区，联网前加载，纯离线任务跳过 |
 | `SKILL.md` | 通用基线入口（供其他兼容 Agent 使用） |
+
+## 3.3.8 Codex 浏览器偏好
+
+普通用户无需配对 Chrome。访问限制始终优先。需要浏览器时，按本次指定、个人站点偏好、个人默认偏好、内置浏览器的顺序选择。已有 MCP 实例名只用于选定本地路径后的实例选择。未登录或内置能力不足时说明缺口，不自动连接个人浏览器。Antigravity 沿用原有路径。
+
+长期偏好写在 Codex 用户目录的 `AGENTS.md` 中，放在 `<!-- agent-skills:start -->` 与 `<!-- agent-skills:end -->` 受管区之外。可直接说「请把浏览器偏好保存到个人全局规则的非受管区。仅访问 example.org 时用本地 Chrome，其余用内置浏览器。」更新时保留个人段落，不要修改挂载的 Skill。已有个人全局默认仍生效，按需自行调整。
 
 ## 3.3.7 动态正文补读
 
@@ -84,7 +90,7 @@ V2EX 详情核验淘汰后有限补位。V2EX、HN 和 Linux.do 支持按用户�
 
 ## 知无不言检索
 
-Windows 和 macOS 使用同一套 Node.js 22+ 脚本。只读当前客户端挂载的[站点流程](references/site-patterns/wearesellers.com.md)。两端从发现到精读都在本地浏览器，用 `survey-js` 生成浏览器同源查询。两端使用 `comments-js` 压缩已加载回答。未引入子 Agent、浏览器新依赖或额外常驻全局规则。
+Windows 和 macOS 使用同一套 Node.js 22+ 脚本。只读当前客户端挂载的[站点流程](references/site-patterns/wearesellers.com.md)。内置浏览器通过站内搜索和可见链接阅读。本地浏览器路径用 `survey-js` 生成浏览器同源查询。两端使用 `comments-js` 压缩已加载回答。未引入子 Agent、浏览器新依赖或额外常驻全局规则。
 
 按标题与正文匹配、经验线索、日期、数字细节、互动与收藏、反例线索筛选，权重见[评分实现](scripts/seller-evidence.mjs)。广告线索降分，混合高低回复帖子，分值不代表真实性。默认返回精简 JSON，精选超出预算时附其余候选 ID。索引或 DOM 仅在当前执行中处理，未读楼层和被截断内容需要按原帖核实。站点结构变化时不要把空结果解释为没有讨论。
 
@@ -125,7 +131,7 @@ Browser MCP 无偏好时，单实例自动使用，多实例由 AI 列出名称�
 | 哪个工具更好用 | 按产品领域找可比的独立实测、长期体验与反例，排除同源推广 |
 | 某项治疗建议可靠吗 | 查医疗健康行，核对指南与独立证据，说明适用人群和不确定性 |
 | 比较两个版本的官方说明 | 合并独立读取，不重复打开同一原文 |
-| 搜知无不言卖家讨论 | 两端本地 Browser MCP 优先，区分主帖、回答和楼中楼 |
+| 搜知无不言卖家讨论 | Codex 默认内置浏览器，Antigravity 优先 Browser MCP，区分主帖、回答和楼中楼 |
 | 读取动态页或登录后的内容 | 验证目标字段、登录提示和清理结果，按客户端规则回退 |
 | 批量检索同站帖子 | 分开记录去重数、主帖数、实际精读数和时间，不重复探测连接 |
 
