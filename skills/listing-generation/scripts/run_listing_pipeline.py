@@ -1796,9 +1796,7 @@ def render_listing_markdown(result: dict[str, object]) -> str:
     ])
     if not full:
         return "\n".join(lines)
-    lines.extend(["### Bullet Points", ""])
-    for index, bullet in enumerate(bullets, start=1):
-        lines.extend([f"**Bullet {index}**", "", *copy_block(bullet)])
+    lines.extend(["### Bullet Points", "", *copy_block("\n".join(bullets))])
     lines.extend(["### 五点中文翻译", ""])
     for index, translated in enumerate(translated_bullets, start=1):
         lines.extend([f"{index}. {translated}", ""])

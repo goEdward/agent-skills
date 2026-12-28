@@ -36,7 +36,7 @@ Provide source-language highlights, measured count, complete Chinese translation
 
 ## 4. Five Bullet Points (`full_listing` only)
 
-Provide exactly five source-language Bullets and measured counts for every Bullet plus Bullet 1 + 2. Then provide five complete Chinese translations.
+Keep all five source-language Bullets in one copyable text block, one per line without numbering. Put individual and combined Bullet 1 + 2 counts and all five Chinese translations outside the block.
 
 ## 5. Product Description (`full_listing` only)
 

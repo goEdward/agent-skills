@@ -14,6 +14,10 @@ Amazon 美国站（US）与德国站（DE）Listing 生成与确定性校验 Ski
 - Antigravity / Claude Code：`/listing-generation` 或点名使用 `listing-generation` skill
 - Codex：`$listing-generation` 或点名使用 `listing-generation` skill
 
+## 1.6.1 五点一键复制
+
+五条原文合并为一个代码块，每行一条，保留小标题。中文翻译和字符统计单独展示。
+
 ## 1.6.0 关键词、搜索词与详情代码
 
 - 可混用卖家精灵反查表和按流量排序的手贴词，每行一词，不同产品用空行或独立 ASIN 行隔开。分别统计原词和扩展覆盖。

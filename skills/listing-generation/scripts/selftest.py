@@ -3647,7 +3647,8 @@ class PipelineTests(unittest.TestCase):
             pipeline.run(data)
 
     def test_listing_markdown_renders_final_copy_and_translations(self):
-        markdown = pipeline.render_listing_markdown(pipeline.run(self.compact_input()))
+        data = self.compact_input()
+        markdown = pipeline.render_listing_markdown(pipeline.run(data))
         self.assertIn("## ⚠️ 发布前确认区 Seller Confirmation", markdown)
         self.assertIn("### 可复制确认回复", markdown)
         self.assertIn("## Final Listing", markdown)
@@ -3655,7 +3656,8 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("Kavora 64 oz Blender Pitcher", markdown)
         self.assertIn("Kavora 64 oz 搅拌杯", markdown)
         translation_heading = markdown.index("### 五点中文翻译")
-        self.assertLess(markdown.index("CHECK CAPACITY: Holds 64 oz"), translation_heading)
+        block = markdown.split("### Bullet Points\n\n", 1)[1].split("### 五点中文翻译", 1)[0]
+        self.assertEqual(block.splitlines(), ["```text", *data["draft"]["bullets"], "```", ""])
         self.assertGreater(markdown.find("检查容量：容量 64 oz", translation_heading), translation_heading)
         self.assertIn("**中文：**", markdown)
         self.assertIn("共聚酯杯体", markdown)
