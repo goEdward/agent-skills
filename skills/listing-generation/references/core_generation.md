@@ -251,8 +251,14 @@ Rank eligible phrases by reliable SKU orders and conversion, user preferences,
 purchase intent and incremental demand. Check high-converting low-coverage
 terms before using competitor frequency as supporting evidence.
 
-Judge Title fit separately. Lead with the seller's own brand if supplied and
-the strongest intact product phrase. Protect critical fit and variant details.
+Judge Title fit separately. Lead with the seller's own brand if supplied.
+When the target is an occasion-specific or seasonal variation and the supplied
+target evidence establishes that theme as the defining variation, the occasion
+or theme may lead the Title, followed immediately by the strongest intact core
+product phrase. Keep seller-designated core keywords visible as complete
+phrases when supported and natural. Do not let a seasonal lead displace a
+purchase-critical fit or variant qualifier. A keyword phrase does not establish
+an unsupported product attribute or compatibility claim.
 Try a high-value secondary term here first if it identifies the product.
 Merge overlapping phrases naturally. A second common product name may share
 the Title only as a locked term in a phrase that adds a verified distinction
@@ -307,6 +313,13 @@ reviewed source. Confirm:
 - terminology changes occur only for a planned keyword, not artificial variety
 - ambiguous source wording and `pending_facts.blocked_renderings` are absent
 - selected source copy reads naturally aloud and Chinese reflects the revised meaning
+
+Before the first complete pipeline run, perform a short front-copy preflight.
+Check seller-designated core phrases against their planned fields, Title and
+Item Highlights character limits, required fit and package qualifiers, and
+number-unit pairs in both languages. Build claim, package and translation maps
+from the settled wording. This catches avoidable string-mapping repairs without
+weakening any evidence or validation gate.
 
 For `title_highlights`, apply this gate only to Title and Item Highlights.
 

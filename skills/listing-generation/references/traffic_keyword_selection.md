@@ -9,6 +9,7 @@ Do not ask the seller to label, sort, merge or score a list.
   Report any unfulfillable requirement. Never silently soften or drop it.
 - “重点/优先/尽量”, a short unlabelled list, or a hand-picked list signals
   preference. Review these first, including a long hand selection.
+- When the seller calls a hand-picked phrase a **core keyword / 核心词 / 核心关键词**, promote it to the top of the preference review. Before drafting, assign it an intended field and check the exact phrase against the final copy. Preserve the supplied phrase when it is fact-supported and reads naturally. A core label alone does not create a hard field requirement or establish product fit. If the phrase is unsupported, awkward, or omitted, explain the specific reason instead of silently replacing it with a broader term.
 - A bulk paste or export without priorities is a candidate pool. Infer from
   wording, source and structure together, without a fixed size cutoff.
   Keep marked terms separate when combined with files. Preserve order as a
@@ -116,3 +117,11 @@ phrases to ST in full scope.
 Check meaning separately. For bulk inputs add one compact line with verified
 raw, unique, eligible and selected counts where available. Never infer counts
 from a sample. Never send the whole pool to the listing pipeline.
+
+Before the first full pipeline run, do a compact front-copy preflight for every
+seller-designated core keyword. Record its intended field, verify the complete
+phrase or an explicitly accepted variant occurs there, and check that the
+placement describes the target accurately. If the phrase is absent, repair the
+draft or document why it cannot be used before building claim and translation
+maps. Do not wait for the pipeline's keyword report to discover that a core
+phrase was overlooked.
