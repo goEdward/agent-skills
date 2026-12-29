@@ -164,3 +164,63 @@ def ingest(root):
                 entry["assets"].append(record)
     save(path, data)
     return {"added": added, "skipped": skipped, "pages": data, "scan": scan(root)}
+
+
+def overview(urls, root=None):
+    """Read only gallery records. Never treat a local hit as a live variant check."""
+    pages, invalid = {}, []
+    for index, raw in enumerate(urls, 1):
+        try:
+            url = canonical(raw)
+        except ValueError:
+            invalid.append(index)
+            continue
+        pages.setdefault(url, {"inputs": [], "gallery": []})["inputs"].append(index)
+    if root:
+        root = root.resolve()
+        manifest = root / "analysis/browser_sources.json"
+        if manifest.is_file() and manifest.resolve() == manifest:
+            data = read(manifest)
+            checked = {}
+            for url, page in pages.items():
+                entry = data.get(url, {})
+                if entry.get("status") != "ok":
+                    continue
+                for row in entry.get("assets", []):
+                    if row.get("section") not in ("main", "gallery"):
+                        continue
+                    key = row.get("asset", "")
+                    if not re.fullmatch(
+                        r"competitor_refs/[a-f0-9]{64}\.(jpg|jpeg|webp|png)", key
+                    ):
+                        continue
+                    file = root / "input" / key
+                    if key not in checked:
+                        checked[key] = (
+                            sha(file)
+                            if file.is_file()
+                            and file.resolve() == file
+                            and file.stat().st_nlink == 1
+                            else None
+                        )
+                    if (
+                        checked[key]
+                        and checked[key] == row.get("sha256")
+                        and key not in page["gallery"]
+                    ):
+                        page["gallery"].append(key)
+    return {"pages": pages, "invalid_inputs": invalid}
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(
+        description="Preview gallery sources offline without writing a project"
+    )
+    parser.add_argument("urls", nargs="+")
+    parser.add_argument("--project", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(overview(args.urls, args.project)))

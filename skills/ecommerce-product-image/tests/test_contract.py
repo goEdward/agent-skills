@@ -25,6 +25,49 @@ from project import (
 
 
 class Contracts(unittest.TestCase):
+    def test_gallery_overview_no_setup(self):
+        from references_inbox import overview
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "missing"
+            result = overview(
+                [
+                    "EXAMPLE001",
+                    "https://amazon.com/dp/EXAMPLE001?track=one",
+                    "bad",
+                    "EXAMPLE002",
+                ],
+                root,
+            )
+            self.assertFalse(root.exists())
+            self.assertEqual(result["invalid_inputs"], [3])
+            self.assertEqual(
+                [p["inputs"] for p in result["pages"].values()], [[1, 2], [4]]
+            )
+            self.assertNotIn("track", str(result))
+
+    def test_gallery_overview_only_verified_listing(self):
+        from project import save, sha
+        from references_inbox import canonical, overview
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            key = "competitor_refs/" + "a" * 64 + ".png"
+            source = root / "input" / key
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"fixture")
+            url = canonical("EXAMPLE001")
+            row = {"section": "main", "asset": key, "sha256": sha(source)}
+            other = dict(row, section="brand", asset=key.replace("a" * 64, "b" * 64))
+            (root / "input" / other["asset"]).write_bytes(b"fixture")
+            save(
+                root / "analysis/browser_sources.json",
+                {url: {"status": "ok", "assets": [other, row, row]}},
+            )
+            self.assertEqual(overview([url], root)["pages"][url]["gallery"], [key])
+            source.write_bytes(b"changed")
+            self.assertEqual(overview([url], root)["pages"][url]["gallery"], [])
+
     def test_bundled_links(self):
         for f in SKILL.rglob("*.md"):
             for link in re.findall(r"\]\(([^)]+)\)", f.read_text(encoding="utf8")):
