@@ -10,6 +10,7 @@ Do not ask the seller to label, sort, merge or score a list.
 - “重点/优先/尽量”, a short unlabelled list, or a hand-picked list signals
   preference. Review these first, including a long hand selection.
 - When the seller calls a hand-picked phrase a **core keyword / 核心词 / 核心关键词**, promote it to the top of the preference review. Before drafting, assign it an intended field and check the exact phrase against the final copy. Preserve the supplied phrase when it is fact-supported and reads naturally. A core label alone does not create a hard field requirement or establish product fit. If the phrase is unsupported, awkward, or omitted, explain the specific reason instead of silently replacing it with a broader term.
+- When the seller asks for important terms to recur, consider a natural reuse across Title and Item Highlights. Let each field add a distinct role or buying detail. Do not interpret cross-field repetition alone as keyword stuffing, and do not repeat a phrase several times within one field.
 - A bulk paste or export without priorities is a candidate pool. Infer from
   wording, source and structure together, without a fixed size cutoff.
   Keep marked terms separate when combined with files. Preserve order as a

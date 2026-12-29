@@ -56,7 +56,8 @@ For US copy, put US customary units first for physical dimensions, lengths, and 
 Read every field as a complete unit. Rewrite it when any answer indicates a problem:
 
 1. Would a US seller naturally say the sentence aloud? If no, rewrite it.
-2. Does a clause exist only to repeat a keyword or model already stated nearby?
+2. Does a clause repeat a keyword or model without adding a distinct identity,
+   feature, use, or buying reason?
 3. Does the lead repeat the same instruction at the end?
 4. Does the Bullet switch buyer questions after the semicolon?
 5. Does the copy sound like search terms joined together rather than product copy?

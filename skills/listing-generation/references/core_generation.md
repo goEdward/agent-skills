@@ -292,11 +292,11 @@ prevents mistakes, affects installation or display, or shows a clear advantage.
 For US, capitalize the first alphabetic word and each new sentence; for DE,
 follow standard German capitalization. Keep Item Highlights free of the
 prohibited Title characters (`! $ ? _ { } ^ ¬ ¦`) and avoid substantially
-duplicating the Title wording. Use only one visible alias for a search
-concept. A selected phrase may appear in both Title and Item Highlights when
-those placements carry distinct truthful roles. A priority keyword may appear
-only when directly relevant and natural without displacing a stronger fact. The
-125-character hard limit remains.
+duplicating the Title's complete information. Use only one visible alias for a
+search concept. A selected phrase may appear in both Title and Item Highlights
+when those placements carry distinct truthful roles. A priority keyword may
+appear only when directly relevant and natural without displacing a stronger
+fact. The 125-character hard limit remains.
 
 ## Shared Native-Copy Gate
 
@@ -309,6 +309,10 @@ reviewed source. Confirm:
 - Count both fields including spaces. Try the strongest unused phrase in its
   proper field, replacing weaker wording first. Leave room if adding more
   would split a phrase, dilute relevance, repeat an idea or hurt readability.
+- Important supported terms may recur across Title and Item Highlights when
+  the repeated term reinforces product identity and the second field adds a
+  distinct feature, use, or buying reason. Review the role of the repeated
+  phrase before removing it for overlap.
 - one search concept is not shown as a stack of visible aliases
 - terminology changes occur only for a planned keyword, not artificial variety
 - ambiguous source wording and `pending_facts.blocked_renderings` are absent
