@@ -207,6 +207,7 @@ class Contracts(unittest.TestCase):
                     for row in cfg["providers"].values()
                 )
             )
-            self.assertEqual(
-                stat.S_IMODE((Path(base) / "config.env").stat().st_mode), 0o600
-            )
+            if sys.platform != "win32":
+                self.assertEqual(
+                    stat.S_IMODE((Path(base) / "config.env").stat().st_mode), 0o600
+                )

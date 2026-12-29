@@ -86,7 +86,8 @@ def configure(
         ):
             fd, name = tempfile.mkstemp(prefix=".provider-", dir=private, text=True)
             temp_files.append(name)
-            os.fchmod(fd, mode)
+            if os.name != "nt":
+                os.fchmod(fd, mode)
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.write(data)
                 f.flush()
