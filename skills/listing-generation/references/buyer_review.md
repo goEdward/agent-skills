@@ -44,9 +44,15 @@ to a fabricated distinction, target frequency or unsupported benefit.
 
 ## Decide which comparisons matter
 
-For links, default to `consensus_only`; link order does not establish product
-identity. Treat the first unmarked link as the main competitor for ordered
-comparison, then validate it against remaining distinct competitor listings.
+For links, use the Codex in-app browser as the default reader. Set a target-
+country delivery postcode first and verify it is reflected in the page header.
+Use the user's postcode when provided; otherwise use 10001 on amazon.com or
+10115 on amazon.de. Set the marketplace's native shopping language and verify
+that the content itself is in that language. If either setting cannot be
+verified, keep the field/page marked unverified. Default to `consensus_only`;
+link order does not establish product identity. Treat the first unmarked link
+as the main competitor for ordered comparison, then validate it against
+remaining distinct competitor listings.
 The main competitor remains one evidence record and supplies one vote. A lone
 competitor cannot establish consensus. Deduplicate identical canonical URLs and
 listings before reading; after reading, deduplicate by marketplace and confirmed
@@ -60,6 +66,9 @@ fields. Record Item Highlights as absent if the page does not expose them.
 Use product details or description as their own sources, never as missing-field
 substitutes. History titles only locate pages. Check negation in context.
 Translated pages cannot establish native keyword usage for the marketplace.
+Public direct reading supplements browser extraction when a required field is
+missing and must be reconciled with the correct marketplace, language and
+selected variation before use.
 
 Deduplicate repeated records of the same listing or variation. Classify by
 form and buyer intent before mining terms. Record one reason per tier choice.
