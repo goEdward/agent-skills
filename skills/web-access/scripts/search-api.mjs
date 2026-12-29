@@ -83,7 +83,7 @@ async function request(provider, query, key, { site, fetchImpl = fetch, timeoutM
       timeout.status = 0;
       throw timeout;
     }
-    if (error?.provider === provider || error?.reason === 'invalid_response') throw error;
+    if (error?.skipped || error?.provider === provider || error?.reason === 'invalid_response') throw error;
     throw new Error(provider + ' search request failed');
   } finally {
     clearTimeout(timer);
@@ -126,10 +126,7 @@ function merge(attempts, parallel) {
   return { noResults, results: [...byUrl.values()] };
 }
 
-export async function searchWeb(query, {
-  provider = 'parallel', keenableKey = '', exaKey = '', tavilyKey = '', site = '', fetchImpl = fetch,
-  timeoutMs = DEFAULT_TIMEOUT_MS, maxResults = 5,
-} = {}) {
+function validateQuery(query, site, provider) {
   if (typeof query !== 'string' || !query.trim()) throw new Error('Search query must be a non-empty string');
   if (query.length > 1000) throw new Error('Search query exceeds 1000 characters');
   if (!MODES.includes(provider)) throw new Error('Invalid search provider');
@@ -148,6 +145,18 @@ export async function searchWeb(query, {
     throw new Error('Use the dedicated site workflow');
   if (/(?:https?:\/\/|^\/\/)|^(?:site:)?[^\s/]+\.[^\s/]+\/\S*$/i.test(query))
     throw new Error('Use keywords instead of URLs');
+  return { query, site, provider };
+}
+
+export async function searchWeb(query, options = {}) {
+  const { site = '', provider = 'parallel' } = options;
+  return execute(validateQuery(query, site, provider), options);
+}
+
+async function execute({ query, site, provider }, {
+  keenableKey = '', exaKey = '', tavilyKey = '', fetchImpl = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS, maxResults = 5,
+}) {
   const keys = { keenable: keenableKey.trim(), exa: exaKey.trim(), tavily: tavilyKey.trim() };
   const parallel = ['both', 'parallel', 'deep'].includes(provider);
   const order = provider === 'deep' ? PROVIDERS : provider === 'parallel' ? ['keenable', 'exa']
@@ -165,6 +174,7 @@ export async function searchWeb(query, {
     } catch (error) {
       if (!parallel && provider !== 'auto') throw error;
       return { provider: name, ms: Date.now() - start, status: error?.status || 0,
+        ...(error?.skipped && { reason: 'skipped' }),
         ...(error?.reason === 'invalid_response' && { reason: 'invalid_response' }) };
     }
   };
@@ -212,14 +222,75 @@ export function searchConfig(home) {
   return { keenableKey, exaKey, tavilyKey, preference };
 }
 
+// Only accept search fields from stdin. Credentials and transport stay local.
+export async function runSearch(input, config = searchConfig()) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Expected search JSON');
+  if (input.site !== undefined && typeof input.site !== 'string') throw Error('Invalid site');
+  const provider = input.provider ?? config.preference ?? 'parallel';
+  if (!Object.hasOwn(input, 'queries'))
+    return searchWeb(input.query, { ...config, provider, site: input.site });
+
+  const { queries, concurrency = 2 } = input;
+  if (!Array.isArray(queries) || !queries.length || queries.length > 12 || 'query' in input)
+    throw Error('Use queries with 1–12 independent searches');
+  if (Object.keys(input).some(key => !['queries', 'site', 'provider', 'concurrency'].includes(key)))
+    throw Error('Unexpected batch field');
+  if (![1, 2, 3].includes(concurrency)) throw Error('Expected concurrency 1–3');
+  const ids = new Map(), jobs = [], order = [];
+  // Validate the entire batch before transmitting any query.
+  for (const entry of queries) {
+    const item = typeof entry === 'string' ? { query: entry } : entry;
+    if (!item || typeof item !== 'object' || Object.keys(item).some(k => !['query', 'site'].includes(k)))
+      throw Error('Use a string or {query, site} per entry and one provider mode per batch');
+    if (item.site !== undefined && typeof item.site !== 'string') throw Error('Invalid site');
+    if (input.site !== undefined && item.site !== undefined && item.site !== input.site)
+      throw Error('Cannot override the batch site');
+    const job = validateQuery(item.query, item.site ?? input.site ?? '', provider);
+    const key = JSON.stringify(job);
+    if (!ids.has(key)) {
+      jobs.push(job);
+      ids.set(key, jobs.length);
+    }
+    order.push(ids.get(key));
+  }
+  const searches = new Array(jobs.length);
+  const pending = jobs.entries();
+  const blocked = new Map();
+  const send = config.fetchImpl ?? fetch;
+  // A denial or quota response suspends only that API for remaining jobs.
+  async function fetchImpl(url, options) {
+    if (blocked.has(url)) throw Object.assign(Error('Skipped after API refusal'), {
+      skipped: true, status: blocked.get(url),
+    });
+    const response = await send(url, options);
+    if ([401, 402, 403, 429].includes(response.status)) blocked.set(url, response.status);
+    return response;
+  }
+  async function worker() {
+    for (const [i, job] of pending) {
+      const id = i + 1;
+      try {
+        const data = await execute(job, { ...config, fetchImpl });
+        searches[i] = { id, ...data };
+      } catch (error) {
+        searches[i] = { id, failed: true, results: [], errors: error.providers ??
+          [{ provider: job.provider, status: error.status || 0, reason: error.skipped ? 'skipped' : error.reason || 'request_failed' }] };
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
+  return { order, searches, failed: searches.filter(s => s.failed).length };
+}
+
 async function main() {
   let input = '';
+  process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) input += chunk;
   let requestBody;
   try { requestBody = JSON.parse(input); } catch { throw new Error('Invalid search JSON'); }
   const config = searchConfig();
-  const provider = requestBody.provider || config.preference;
-  const result = await searchWeb(requestBody.query, { ...config, provider, site: requestBody.site });
+  const result = await runSearch(requestBody, config);
+  if (result.failed) process.exitCode = 1;
   process.stdout.write(JSON.stringify(result) + '\n');
 }
 

@@ -98,6 +98,8 @@
 ## 可选 AI 搜索 API 回退
 
 - 已知原文和指定来源专用路径优先。原生搜索不可用、失败或深度交叉核验需要补源时，从 stdin 给 `node scripts/search-api.mjs` 传 JSON，例如 `{"query":"公开主题","site":"example.org"}`。可省略 `site`，限站时填单个域名。只发最少公开关键词，禁止账号、个人资料、内部信息和私密 URL。站点专用流程优先，禁止用搜索代替受限页面抓取。
+- 互不依赖的公开查询合并为 `{"queries":["主题甲",{"query":"主题乙","site":"example.org"}]}`。每批 1–12 项，`concurrency` 默认 2、可选 1–3，整批共用 `provider`。限定同一来源时用顶层 `site`。依赖上一步结果的查询分批。只合并相同词和域名，`order` 对应输入顺序中的搜索编号。保留各词的来源、错误和补查状态，限流时跳过该服务后续请求。遇部分失败也读成功项，`failed` 统计整项失败。
+- 多词或长结果优先[分页回读](reading.md#长结果分页)，按编号检查摘要、反例、不同说法。长任务保留简短的已核实来源、未决问题和下一步，复用已有结果，时效敏感时重新核实。
 - `provider` 优先于仓库外 `~/.web-access/config.env` 的 `WEB_ACCESS_SEARCH_PROVIDER`。默认 `parallel` 并发 Keenable 与 Exa，去重后非聚合页少于 3 条再补 Tavily。深度调查用 `deep` 三家并发。可单选 `keenable`、`exa`、`tavily`。旧 `auto` 保留 Exa → Tavily 顺序回退，`both` 保留这两家并发。
 - [Keenable](https://docs.keenable.ai/api-reference/search) 无 `KEENABLE_API_KEY` 时使用免密搜索，设置排除域避免 URL 自动转抓取。新模式跳过未配置 `EXA_API_KEY` 或 `TAVILY_API_KEY` 的服务。密钥只填仓库外配置，遇权限或限流不绕过。
 - `stats` 列各引擎耗时、命中和独有 URL 数。`pageType` 只是路径提示。`errors` 或 `priorErrors` 为失败，`noResults` 区分空结果和过滤后为空。多家命中同一出处只算一份证据。仅摘要要标明，关键结论核实原文。全部失败时依访问规则尝试可用的公开原文或浏览器，说明缺口。

@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.4.0）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.5.0）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -49,6 +49,12 @@
 流程为站点检查 → 有界下载与解码 → HTML 树解析 → 结构化缓存 → 选区和输出。Node.js 22+ 可直接运行，无需 npm 安装。随包提供 [parse5 和 entities 许可](scripts/lib/vendor/LICENSE.txt)。在空的临时目录用 npm 安装 parse5@7.3.0、entities@6.0.1、esbuild@0.25.12，创建 parser.mjs，内容为 `export {parse} from 'parse5'; export {decodeHTML} from 'entities';`。运行 `node_modules/.bin/esbuild parser.mjs --bundle --minify --format=esm --platform=node --outfile=html.mjs`，产物对应 scripts/lib/vendor/html.mjs。更新时复查依赖和许可。离线基准运行 `node scripts/benchmark-reading.mjs`。
 
 触发回归用“帮我查一下这篇官方文档中的费率表”验证联网选源，用“把下面这段文字改得简短些”验证离线跳过，用“只整理给定 HTML，不要联网”验证离线处理。
+
+## 3.5.0 批量搜索与按需回读
+
+`search-api.mjs` 兼容原有单查，独立关键词可一次传入 `queries`。长结果用 `research-session.mjs` 在当前进程中保留同一份搜索结果或公开网页选区，按编号、关键词和游标读取。无需安装依赖或另配密钥。见[批量调用](references/search-source-routing.md#可选-ai-搜索-api-回退)和[分页示例](references/reading.md#长结果分页)。
+
+回归场景「并行查这几个公开站点，核对条款及例外」应保留独立来源和反证。「仅整理所附文本，不要联网」跳过搜索。明确限定来源时不扩大站点范围。
 
 ## 3.4.0 多源搜索
 
