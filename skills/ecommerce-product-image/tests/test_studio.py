@@ -72,6 +72,154 @@ class Studio(unittest.TestCase):
         save(folder / "pages.json", [page])
         self.assertRaises(ValueError, ingest, self.root)
 
+    def test_grouped_capture_cache(self):
+        from references_inbox import cache_status, ingest, links
+
+        urls = links(self.root, ["EXAMPLE001"])
+        folder = self.root / "incoming"
+        name = "EXAMPLE001/listing/front.png"
+        row = {"section": "main", "file": name, "selected": True}
+        page = {
+            "url": urls[0],
+            "current": urls[0],
+            "status": "ok",
+            "variant_checked": True,
+            "assets": [row],
+        }
+        Image.new("RGB", (300, 300), "green").save(folder / name)
+        save(folder / "pages.json", [page])
+        file = ingest(self.root)["added"][0]
+        self.assertEqual(cache_status(self.root, urls)[urls[0]]["verified_files"], 1)
+        (self.root / "input/competitor_refs" / file).unlink()
+        self.assertEqual(cache_status(self.root, urls)[urls[0]]["verified_files"], 0)
+        for invalid in (
+            "EXAMPLE002/listing/front.png",
+            "EXAMPLE001/brand/front.png",
+            "../front.png",
+        ):
+            row["file"] = invalid
+            save(folder / "pages.json", [page])
+            self.assertRaises(ValueError, ingest, self.root)
+
+    def test_api_labels_and_main(self):
+        from product import api_plan
+
+        slot = self.bind()
+        api_plan(self.root, [slot])
+        self.assertIn("Pure white", prompt(self.root, slot, *job(self.root, slot)))
+        self.edit(slot, approved_labels=["Example"])
+        self.assertRaises(ValueError, prompt, self.root, slot, *job(self.root, slot))
+        slot = self.bind(
+            "dimensions", route="C", approved_labels=["12 in"], art_direction="side"
+        )
+        text = prompt(self.root, slot, *job(self.root, slot))
+        self.assertIn("12 in", text)
+        self.assertNotIn("No text", text)
+
+    def test_retry_only_before_post(self):
+        from unittest.mock import patch
+
+        from providers import live
+
+        spec = {
+            "api_key_env": "FIXTURE",
+            "base_url": "https://example.invalid",
+            "timeout_seconds": 300,
+        }
+        (self.root / "config.env").write_text("FIXTURE=test", encoding="utf8")
+        with (
+            patch.object(live, "PRIVATE", self.root),
+            patch.object(live.http.client, "HTTPSConnection") as client,
+        ):
+            conn = client.return_value
+            conn.connect.side_effect = [TimeoutError, None]
+            conn.getresponse.side_effect = TimeoutError
+            self.assertRaises(
+                TimeoutError, live.send, spec, "/v1beta/models/example", b"{}"
+            )
+            self.assertEqual(conn.connect.call_count, 2)
+            conn.request.assert_called_once()
+            conn.sock.settimeout.assert_called_once_with(300)
+            self.assertEqual(client.call_args.kwargs["timeout"], 10)
+
+    def test_approved_switch_with_reference(self):
+        import base64
+        from argparse import Namespace
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from product import api_series
+        from providers import live
+
+        origin = "https://example.invalid"
+        save(
+            self.root / "rights.json",
+            {OWN: {"sha256": sha(self.root / "input" / OWN), "upload_to": origin}},
+        )
+        cfg = read(self.root / "settings.json")
+        cfg["allow_upload"] = True
+        cfg["budget"]["max_images_per_task"] = 2
+        save(self.root / "settings.json", cfg)
+        slot = self.bind(route="C")
+        ledger = self.root / "logs/live.json"
+        save(ledger, {"prior": {"status": "unknown", "provider": "gemini"}})
+        args = Namespace(
+            command="series", slots=[slot], provider="gpt_image", submit=None
+        )
+        buf = BytesIO()
+        sample = Image.new("RGB", (1000, 1000), "white")
+        ImageDraw.Draw(sample).rectangle((50, 50, 950, 950), fill="blue")
+        sample.save(buf, "PNG")
+        response = {"data": [{"b64_json": base64.b64encode(buf.getvalue()).decode()}]}
+        with (
+            patch.object(
+                live,
+                "profile",
+                return_value=("gpt_image", {"model": "fixture", "base_url": origin}),
+            ),
+            patch.object(live, "send", return_value=response) as send,
+        ):
+            self.assertRaises(ValueError, api_series, self.root, args)
+            live.reserve_switch(self.root, ["prior"], "explicit test approval")
+            preview = api_series(self.root, args)
+            args.submit = preview["preview"]
+            approval = {
+                "scope": "wrong",
+                "identity": "fixture",
+                "storyboard": "one",
+                "consent": "test",
+            }
+            save(self.a / "approval.json", approval)
+            self.assertRaises(ValueError, api_series, self.root, args)
+            send.assert_not_called()
+            save(self.a / "approval.json", dict(approval, scope=preview["scope"]))
+            result = api_series(self.root, args)["results"][slot]
+            self.assertEqual(result["status"], "candidate")
+            self.assertEqual(send.call_args.args[1], "/v1/images/edits")
+            self.assertIn(b"image[]", send.call_args.args[2])
+            self.assertEqual(read(ledger)["prior"]["status"], "unknown")
+            self.assertEqual(len(read(ledger)), 2)
+            args.submit = None
+            self.assertTrue(api_series(self.root, args)["review_required"])
+            send.assert_called_once()
+            from product import board, deliver
+
+            live.choose(self.root, preview["requests"][0]["token"], "fixture")
+            self.assertRaises(ValueError, deliver, self.root)
+            report = self.root / "reports/collection" / board(self.root)["review"]
+            review = read(report)
+            review.update(scores=dict.fromkeys(review["scores"], 95), notes="checked")
+            review["items"][slot].update(
+                identity=True, facts=True, style=True, evidence="fixture"
+            )
+            save(report, review)
+            output = Path(deliver(self.root)["directory"]) / "MAIN.jpg"
+            self.assertEqual(
+                sha(output), sha(self.root / "candidates/selection/MAIN.jpg")
+            )
+            self.edit(slot, scene="changed")
+            self.assertRaises(ValueError, deliver, self.root)
+
     def test_independent_listing_designs(self):
         self.reference_plan(["lifestyle", "lifestyle", "detail"])
         self.assertEqual(plan(self.root), ["PT01", "PT02"])

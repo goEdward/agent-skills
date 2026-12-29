@@ -19,7 +19,7 @@
 
 ## 执行与校验
 
-- 每槽填写 source、scene、objective、layout、headline、body、alt 和 ready。默认 E 本地制作，使用真实同款细节。生成场景时按 [providers.md](providers.md) 改走 C/D 或独立空景 B。实拍与排版不计生成次数。先审首屏，再并发其余独立请求。同画面手机版只有在安全裁切仍完整时复用，否则单独构图，手机不机械截取桌面中央。
+- 每槽填写 source、scene、objective、layout、headline、body、alt 和 ready。按 [providers.md](providers.md) 使用 C/D 带同款实拍生成整图。先审首屏，再并发其余独立请求。同画面手机版只有在安全裁切仍完整时复用，否则单独构图，手机不机械截取桌面中央。
 - ratio 指原生请求比例，size 指交付尺寸。按目标画幅预留裁切空间，可用 focus 两个 0–1 的数指定水平和垂直裁切位置。保留原始画面，检查是否切掉关键部分、字号是否足够、两端产品事实是否一致。服务商不支持时停止对应请求，不自动切模型或拉伸。生成文字另交，优先原生字段。排查夸大声明、价格、促销、引导购买、无依据的保证和水印。
 - 按槽位把候选放在 candidates/selection，执行 `proof`。reports/aplus 内提供按设备分组的 JPEG、copy.json、desktop.html 与 mobile.html。连同图片子目录打开预览，逐屏检查主题、文字、焦点和轮播顺序。预览为版式模拟，实际平台折叠、叠字和换行以后台为准。proof 不代表审核通过，逐张与整套验收仍需执行。不要将未通过的预览当成成品。
 

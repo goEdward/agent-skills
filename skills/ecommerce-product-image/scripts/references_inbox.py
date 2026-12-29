@@ -34,6 +34,8 @@ SITES = {
 
 
 def canonical(url):
+    if re.fullmatch(r"[A-Za-z0-9]{10}", url):
+        url = "https://www.amazon.com/dp/" + url
     u = urlsplit(url)
     host = (u.hostname or "").removeprefix("www.")
     require(
@@ -49,18 +51,49 @@ def canonical(url):
 
 
 def links(root, urls):
+    root = root.resolve()
     path = root / "analysis/browser_sources.json"
     data = read(path) if path.exists() else {}
     for url in urls:
         clean = canonical(url)
         data.setdefault(clean, {"status": "pending", "assets": []})
     save(path, data)
-    (root / "incoming").mkdir(exist_ok=True)
+    for url in dict.fromkeys(map(canonical, urls)):
+        for group in ("listing", "aplus", "brand"):
+            folder = root / "incoming" / url.rsplit("/", 1)[1] / group
+            require(folder.resolve() == folder.absolute(), "linked capture directory")
+            folder.mkdir(parents=True, exist_ok=True)
     return list(dict.fromkeys(map(canonical, urls)))
+
+
+def cache_status(root, urls):
+    data = read(root / "analysis/browser_sources.json")
+    result = {}
+    for url in urls:
+        entry = data[url]
+        rows = entry["assets"]
+        valid = entry["status"] == "ok" and bool(rows)
+        for row in rows:
+            key = row["asset"]
+            if not re.fullmatch(
+                r"competitor_refs/[a-f0-9]{64}\.(jpg|jpeg|webp|png)", key
+            ):
+                valid = False
+                break
+            file = root / "input" / key
+            if not file.is_file() or file.is_symlink() or sha(file) != row["sha256"]:
+                valid = False
+                break
+        result[url] = {
+            "verified_files": len(rows) if valid else 0,
+            "status": entry["status"],
+        }
+    return result
 
 
 def ingest(root):
     """Only accept files already observed and saved by the host browser."""
+    root = root.resolve()
     path = root / "analysis/browser_sources.json"
     data = read(path)
     incoming = root / "incoming"
@@ -81,6 +114,8 @@ def ingest(root):
             entry["status"] = "check_variant"
             continue
         entry["status"] = page["status"]
+        if page["status"] == "ok":
+            entry["assets"] = []
         for row in page["assets"]:
             section, name = row["section"], row["file"]
             if (
@@ -89,15 +124,22 @@ def ingest(root):
             ):
                 skipped.append(section)
                 continue
+            group = {"main": "listing", "gallery": "listing", "brand": "brand"}.get(
+                section, "aplus"
+            )
+            prefix = url.rsplit("/", 1)[1] + "/" + group + "/"
+            filename = name.removeprefix(prefix)
             require(
                 re.fullmatch(
-                    r"[A-Za-z0-9_-]+\.(?:jpg|jpeg|webp|png)", name, re.IGNORECASE
+                    r"[A-Za-z0-9_-]+\.(?:jpg|jpeg|webp|png)", filename, re.IGNORECASE
                 ),
                 "invalid capture name",
             )
             source = incoming / name
             require(
-                source.is_file() and source.resolve().parent == incoming.resolve(),
+                source.is_file()
+                and source.absolute() == source.resolve()
+                and source.stat().st_nlink == 1,
                 "missing browser capture",
             )
             code = sha(source)
@@ -116,6 +158,8 @@ def ingest(root):
                 "section": section,
                 "sha256": code,
             }
+            if source.name != name:
+                record["capture"] = name
             if record not in entry["assets"]:
                 entry["assets"].append(record)
     save(path, data)

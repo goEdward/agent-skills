@@ -56,9 +56,18 @@ def send(spec, path, body, content_type="application/json"):
     key = values[spec["api_key_env"]].strip()
     require(key and key.isascii() and key.isprintable(), "missing or invalid key")
     conn = http.client.HTTPSConnection(
-        urlsplit(spec["base_url"]).netloc, timeout=spec["timeout_seconds"]
+        urlsplit(spec["base_url"]).netloc, timeout=min(10, spec["timeout_seconds"])
     )
     try:
+        # A second connection is safe only before handing any POST bytes to the socket.
+        try:
+            conn.connect()
+        except (ConnectionError, TimeoutError):
+            if not path.startswith("/v1beta/"):
+                raise
+            conn.close()
+            conn.connect()
+        conn.sock.settimeout(spec["timeout_seconds"])
         conn.request(
             "POST",
             path,
@@ -376,6 +385,31 @@ def execute(root, request):
     return result
 
 
+def settled(entry):
+    return entry["status"] == "candidate" or (
+        entry["status"] == "unknown"
+        and entry.get("reserved_for_switch") is True
+        and entry.get("provider") == "gemini"
+    )
+
+
+def reserve_switch(root, tokens, evidence):
+    """Explicitly count unresolved Gemini charges without claiming settlement."""
+    ledger = root / "logs/live.json"
+    entries = read(ledger)
+    require(
+        tokens and evidence.strip(), "record explicit approval for uncertain charges"
+    )
+    for token in tokens:
+        e = entries[token]
+        require(
+            e["provider"] == "gemini" and e["status"] == "unknown", "unexpected charge"
+        )
+        e.update(reserved_for_switch=True, approval=evidence.strip())
+    save(ledger, entries)
+    return {"reserved": len(tokens), "used": len(entries)}
+
+
 def dispatch(root, requests, entries, parallel):
     # One process holds the SKU lock. Only this coordinator ever writes the ledger.
     cfg = config(root)["budget"]
@@ -388,9 +422,14 @@ def dispatch(root, requests, entries, parallel):
         limit is None or len(entries) + len(requests) <= limit, "image budget exhausted"
     )
     require(
-        all(v["status"] == "candidate" for v in entries.values()),
+        all(settled(v) for v in entries.values()),
         "reconcile prior request first",
     )
+    if any(e.get("reserved_for_switch") for e in entries.values()):
+        require(
+            all(req[1]["provider"] == "gpt_image" for req in requests),
+            "reserved switch is GPT only",
+        )
     require(type(parallel) == int and parallel >= 1, "parallel limit")
     folder = root / "candidates" / "live"
     folder.mkdir(parents=True, exist_ok=True)
@@ -422,7 +461,7 @@ def generate(root, slot, provider=None, submit=None):
     if token in entries:
         return entries[token]
     if not submit:
-        return dict(info, preview=token, prompt=req[-1])
+        return dict(info, preview=token, prompt=req[6])
     require(submit == token, "preview changed")
     dispatch(root, [req], entries, 1)
     require(
@@ -496,8 +535,13 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     if waiting or not pending:
         require(not submit, "no matching pending preview")
         return {"completed": completed, "review_required": waiting}
+    if any(e.get("reserved_for_switch") for e in entries.values()):
+        require(
+            all(req[1]["provider"] == "gpt_image" for req in pending),
+            "reserved switch is GPT only",
+        )
     require(
-        all(e["status"] == "candidate" for e in entries.values()),
+        all(settled(e) for e in entries.values()),
         "reconcile prior request first",
     )
     reserve = cfg.get("reserve_images", 0)

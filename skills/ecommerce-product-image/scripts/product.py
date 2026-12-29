@@ -12,8 +12,8 @@ from aplus import module_plan, proof
 from collection_review import board
 from fidelity import compare
 from project import HOME, digest, init, job, plan, prompt, read, require, save, scan
-from providers.live import choose, generate, series
-from references_inbox import ingest, links
+from providers.live import choose, reserve_switch, series
+from references_inbox import cache_status, ingest, links
 from studio import check, render
 from workflow import best, export, repair, review_version, simulate
 
@@ -55,6 +55,98 @@ def locked(root):
         yield root
     finally:
         lock.unlink(missing_ok=True)
+
+
+def api_plan(root, slots):
+    path = root / "analysis/image_plan.json"
+    plan_data = read(path)
+    for slot in slots:
+        row = plan_data["shots"][slot]
+        if row["kind"] in ("main_scene", "main_effect", "effect"):
+            continue  # Evidence-only legacy formats cannot be synthesized.
+        row.update(
+            route="C",
+            priority="standard",
+            edit="Preserve the complete photographed product.",
+        )
+        if row["kind"] in ("main", "white"):
+            row["isolated"] = True
+        if row["kind"] == "lifestyle" and row["scene"].startswith("Create an empty"):
+            row["scene"] = (
+                "Show the actual product in use, with realistic support and scale."
+            )
+        if row["kind"] == "feature":
+            row["scene"] = "Show the verified feature in context."
+    save(path, plan_data)
+    return slots
+
+
+def api_series(root, args):
+    slots = args.slots if args.command == "series" else [args.slot]
+    design = read(root / "analysis/image_plan.json")
+    for slot in slots:
+        row = design["shots"][slot]
+        require(
+            not any(k.startswith("competitor_refs/") for k in row["roles"]),
+            "competitors are for local analysis only",
+        )
+        require(row["route"] in ("C", "D"), "whole images with product references only")
+    from providers.live import profile
+
+    name, spec = profile(args.provider)
+    budget = read(root / "settings.json")["budget"]
+    scope = digest(
+        [design, list(design["shots"]), name, spec["model"], spec["base_url"], budget]
+    )
+    if args.submit:
+        path = root / "analysis/approval.json"
+        require(path.is_file(), "record approval in analysis/approval.json")
+        approval = read(path)
+        require(
+            approval.get("scope") == scope
+            and all(
+                isinstance(approval.get(k), str) and approval[k].strip()
+                for k in ("identity", "storyboard", "consent")
+            ),
+            "confirm product, storyboard, uploads and budget for this scope",
+        )
+    result = series(root, slots, "smart", name, args.submit)
+    return dict(result, scope=scope)
+
+
+def deliver(root):
+    from project import sha
+    from providers.live import prepare
+
+    review = board(root)
+    require(review["status"] == "reviewed", "complete collection review")
+    ledger = read(root / "logs/live.json")
+    choices = {}
+    for path in (root / "reports").glob("choice-*.json"):
+        decision = read(path)
+        choices[(decision["slot"], decision["sha256"])] = decision["token"]
+    files = {}
+    for slot in read(root / "analysis/image_plan.json")["shots"]:
+        source = root / "candidates/selection" / (slot + ".jpg")
+        token = choices[(slot, sha(source))]
+        record = ledger[token]
+        require(
+            record["status"] == "candidate"
+            and record["references"]
+            and record["slot"].split("~")[0] == slot
+            and prepare(root, record["slot"], record["provider"])[0] == token,
+            "stale API selection",
+        )
+        files[source.name] = source
+    out = root / "output" / review["review"].split(".")[0]
+    out.mkdir(exist_ok=True)
+    for name, source in files.items():
+        target = out / name
+        if not target.exists():
+            with target.open("xb") as stream:
+                stream.write(source.read_bytes())
+        require(sha(target) == sha(source), "delivery changed")
+    return {"directory": str(out), "files": list(files)}
 
 
 def run(args):
@@ -108,23 +200,31 @@ def run(args):
             if cmd == "scan":
                 result = scan(root)
             elif cmd == "plan":
-                result = plan(root, args.kinds, args.sequence)
+                require(
+                    args.kinds
+                    or args.sequence
+                    or read(root / "analysis/competitor_analysis.json").get("designs"),
+                    "supply a storyboard or explicit shot types",
+                )
+                result = api_plan(root, plan(root, args.kinds, args.sequence))
             elif cmd == "links":
-                result = links(root, args.urls)
+                result = cache_status(root, links(root, args.urls))
             elif cmd == "ingest":
                 result = ingest(root)
             elif cmd == "aplus":
-                result = module_plan(root, args.modules, args.tier)
+                result = api_plan(root, module_plan(root, args.modules, args.tier))
             elif cmd == "proof":
                 result = proof(root)
             elif cmd == "choose":
                 result = choose(root, args.token, args.evidence)
+            elif cmd == "deliver":
+                result = deliver(root)
             elif cmd == "board":
                 result = board(root)
-            elif cmd == "series":
-                result = series(root, args.slots, args.mode, args.provider, args.submit)
-            elif cmd == "generate":
-                result = generate(root, args.slot, args.provider, args.submit)
+            elif cmd in ("series", "generate"):
+                result = api_series(root, args)
+            elif cmd == "reserve-switch":
+                result = reserve_switch(root, args.tokens, args.evidence)
             elif cmd == "prompt":
                 s, row = job(root, args.slot)
                 result = prompt(root, args.slot, s, row)
@@ -172,6 +272,7 @@ def run(args):
                     "simulated_reserved": sum(
                         float(r["quote"]) for r in rows if r["status"] != "offline"
                     ),
+                    "command_seconds": state.get("command_seconds", {}),
                     "api_calls": calls,
                     "api_cost": None if calls else 0,
                     "failed_api_cost": None if calls else 0,
@@ -184,7 +285,7 @@ def run(args):
             status = "done"
             if cmd in ("board", "review"):
                 status = result.get("status", status)
-            elif cmd == "series":
+            elif cmd in ("series", "generate"):
                 if any(
                     e["status"] != "candidate"
                     for e in result.get("results", {}).values()
@@ -207,7 +308,10 @@ def run(args):
             raise
         finally:
             if cmd != "status":
-                state["active_seconds"] += time.monotonic() - start
+                elapsed = time.monotonic() - start
+                state["active_seconds"] += elapsed
+                times = state.setdefault("command_seconds", {})
+                times[cmd] = times.get(cmd, 0) + elapsed
                 save(root / "state.json", state)
 
 
@@ -218,7 +322,6 @@ def main(argv=None):
     )
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd in (
-        "batch",
         "init",
         "scan",
         "status",
@@ -228,30 +331,32 @@ def main(argv=None):
         "aplus",
         "proof",
         "choose",
-        "render",
         "prompt",
         "generate",
         "series",
+        "reserve-switch",
+        "deliver",
         "board",
         "inspect",
         "compare",
         "review",
-        "export",
         "repair",
         "best",
-        "mock",
         "feedback",
     ):
         p = sub.add_parser(cmd)
         if cmd == "series":
             p.add_argument("slots", nargs="+")
-            p.add_argument("--mode", choices=["smart", "fast", "fine"], default="smart")
+            p.add_argument("--mode", choices=["smart"], default="smart")
+        if cmd == "reserve-switch":
+            p.add_argument("tokens", nargs="+")
+            p.add_argument("--evidence", required=True)
         if cmd in ("generate", "series"):
             p.add_argument("--provider", choices=("gemini", "gpt_image"))
             p.add_argument("--submit")
-        if cmd in ("render", "generate", "prompt", "mock", "best", "batch"):
+        if cmd in ("generate", "prompt", "best"):
             p.add_argument("slot")
-        if cmd in ("review", "export", "repair", "feedback"):
+        if cmd in ("review", "repair", "feedback"):
             p.add_argument("version")
         if cmd == "plan":
             p.add_argument("kinds", nargs="*")
@@ -282,31 +387,21 @@ def main(argv=None):
                 action="store_true",
                 help="same angle; without two masks, exact framing required",
             )
-        if cmd == "batch":
-            p.add_argument("projects", nargs="+")
-        if cmd == "render":
-            p.add_argument(
-                "--white",
-                action="store_true",
-                help="separate pure white alternate for a mixed hero",
-            )
-        if cmd in ("render", "batch"):
-            p.add_argument("--font", type=Path)
-        if cmd == "export":
-            p.add_argument("--format", choices=("png", "jpg"), default="png")
         if cmd == "repair":
             p.add_argument("issue")
             p.add_argument("--apply", action="store_true")
         if cmd == "feedback":
             p.add_argument("action", choices=("accept", "reject", "revoke", "suggest"))
             p.add_argument("reason")
-        if cmd == "mock":
-            p.add_argument("op")
-            p.add_argument("--strategy")
-            p.add_argument("--count", type=int, default=1)
-            p.add_argument("--fault", choices=("offline", "timeout"))
     args = parser.parse_args(argv)
     try:
+        require(
+            args.command not in ("render", "batch", "mock", "export")
+            and not (args.command == "repair" and args.apply),
+            "local creation and legacy export disabled",
+        )
+        if args.command == "choose":
+            require("-" not in args.token, "select an API candidate")
         batch_result = run(args)
         print(json.dumps(batch_result, ensure_ascii=False, indent=2))
         if (
@@ -315,7 +410,7 @@ def main(argv=None):
             and any(r["errors"] for r in batch_result)
         ):
             parser.exit(2)
-        if args.command == "series" and any(
+        if args.command in ("generate", "series") and any(
             e["status"] != "candidate" for e in batch_result.get("results", {}).values()
         ):
             parser.exit(2)

@@ -15,7 +15,7 @@
       "body_map": {},
       "response_map": {},
       "capabilities": {},
-      "timeout_seconds": 90,
+      "timeout_seconds": 300,
       "pricing": {},
       "idempotency": false
     },
@@ -33,7 +33,7 @@
       "body_map": {},
       "response_map": {},
       "capabilities": {},
-      "timeout_seconds": 90,
+      "timeout_seconds": 300,
       "pricing": {},
       "idempotency": false
     }

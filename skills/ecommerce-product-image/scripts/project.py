@@ -608,7 +608,10 @@ def job(root, slot):
     )
     require(row["route"] in ("A", "B", "C", "D", "E", "F"), "route")
     if row["kind"] in ("main", "white"):
-        require(row["mode"] == "Strict" and row["route"] == "A", "strict white only")
+        require(
+            row["mode"] == "Strict" and row["route"] in ("A", "C", "D"),
+            "strict white only",
+        )
     if row.get("requires_contact"):
         require(
             row.get("full_photo") or row.get("loaded_subject_verified") is True,
@@ -682,6 +685,22 @@ def job(root, slot):
 def prompt(root, slot, s, row):
     cfg = config(root)
     bg = row["route"] == "B"
+    labels = row.get("approved_labels", [])
+    require(
+        isinstance(labels, list)
+        and all(isinstance(x, str) and x.strip() for x in labels),
+        "invalid labels",
+    )
+    require(
+        not labels or (not bg and row["kind"] not in (*HERO, "white")),
+        "no labels on hero",
+    )
+    lettering = (
+        "Render only these exact labels, once each. No watermark. "
+        + json.dumps(labels, ensure_ascii=False)
+        if labels
+        else "No text, watermark or overlays."
+    )
     modules = {
         "Product identity": s["facts"]
         if not bg
@@ -713,7 +732,8 @@ def prompt(root, slot, s, row):
         "Editable": row["edit"],
         "Protected": "reserved negative space" if bg else s["constraints"]["protect"],
         "Originality": "Independent set, props, lighting and layout. No reference trade dress.",
-        "Avoid": "no generated text, claims, graphic overlays or extra items"
+        "Avoid": lettering
+        + " No extra items or claims."
         + (", no product" if bg else ""),
         "Output": [cfg["market"], cfg["language"], row["size"], slot],
         "Correction": row.get("repair", "none"),
@@ -737,6 +757,8 @@ def prompt(root, slot, s, row):
             "texture",
             "component_count",
             "print_direction",
+            "side_finishes",
+            "construction",
         )
         keys = dict.fromkeys(
             [
@@ -764,11 +786,15 @@ def prompt(root, slot, s, row):
             row["art_direction"],
             s["brief"].get("series_style", "") if not row.get("isolated") else "",
             row.get("repair", ""),
-            "No text, watermark or overlays.",
+            lettering,
         ]
         data = "\n".join(line.strip() for line in lines if line.strip())
     elif not row.get("isolated") and s["brief"].get("series_style"):
         data += "\nSeries style: " + s["brief"]["series_style"]
+    if row["route"] in ("C", "D"):
+        data += "\nDeliver one complete finished image with the actual product. Preserve construction, side-specific finishes, colors and relative scale."
+        if row["kind"] in ("main", "white"):
+            data += "\nPure white background. Show only included items, entirely visible. No props or added text."
     if row.get("variant_direction"):
         data += "\nShot direction: " + row["variant_direction"]
     if row.get("ratio"):
