@@ -375,6 +375,21 @@ def run(args):
                 result = preview(
                     root, args.keys, args.crop, args.repeat, args.detail, args.native
                 )
+            elif cmd == "image-note":
+                from image_notes import note_image
+
+                result = note_image(
+                    root,
+                    args.source,
+                    args.fact,
+                    args.uncertain,
+                    args.evidence,
+                    args.update,
+                )
+            elif cmd == "image-notes":
+                from image_notes import list_notes
+
+                result = list_notes(root)
             elif cmd == "feature":
                 from features import update
 
@@ -563,6 +578,8 @@ def main(argv=None):
         "resume",
         "restore",
         "preview",
+        "image-note",
+        "image-notes",
         "feature",
         "decide",
         "scan",
@@ -600,6 +617,12 @@ def main(argv=None):
             p.add_argument("--detail", action="store_true")
             p.add_argument("--native", action="store_true")
             p.add_argument("--repeat", action="store_true")
+        if cmd == "image-note":
+            p.add_argument("source", help="project image key or candidate token")
+            p.add_argument("--fact", action="append", default=[], metavar="FIELD=VALUE")
+            p.add_argument("--uncertain", action="append", default=[])
+            p.add_argument("--evidence", required=True)
+            p.add_argument("--update", action="store_true")
         if cmd == "feature":
             p.add_argument("key")
             p.add_argument("value")

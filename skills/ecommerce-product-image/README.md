@@ -14,7 +14,7 @@
 
 ## 断点续做
 
-在已有项目中先执行 `python scripts/product.py -p P resume --brief`。预览和恢复均不调用生图接口。完整记录保存在项目内。遇到会话或图片接口报错时见[恢复与轻量审阅](references/recovery.md)。
+在已有项目中先执行 `python scripts/product.py -p P resume --brief`。预览、恢复和 `image-notes` 均不调用生图接口。第一次读图可用 `image-note` 按哈希保存事实与未知项，后续从文字观察记录继续。完整记录保存在项目内。遇到会话或图片接口报错时见[恢复与轻量审阅](references/recovery.md)。
 
 ## 连续改图
 

@@ -55,6 +55,48 @@ class Studio(unittest.TestCase):
             },
         )
 
+    def test_image_notes_are_hash_bound_and_prevent_reanalysis(self):
+        import numpy as np
+        from image_notes import list_notes, note_image
+
+        path = self.root / "input" / OWN
+        manifest = {"files": {OWN: {"sha256": sha(path)}}}
+        save(self.a / "asset_manifest.json", manifest)
+        first = note_image(
+            self.root,
+            OWN,
+            ["shape=round shell", "print=front logo"],
+            ["underside"],
+            "front and side photos, both visible",
+        )
+        self.assertFalse(first["already_recorded"])
+        second = note_image(
+            self.root, OWN, ["shape=changed after repeat"], [], "duplicate read"
+        )
+        self.assertTrue(second["already_recorded"])
+        self.assertEqual(second["image"]["facts"]["shape"], "round shell")
+        self.assertEqual(list_notes(self.root)["current"], 1)
+        updated = note_image(
+            self.root,
+            OWN,
+            ["material=matte plastic"],
+            ["underside"],
+            "reviewed existing notes",
+            update=True,
+        )
+        self.assertEqual(updated["image"]["facts"]["material"], "matte plastic")
+        notes = read(self.a / "visual_observations.json")
+        self.assertNotIn("base64", str(notes).lower())
+        Image.fromarray(np.full((420, 500, 3), 11, dtype=np.uint8)).save(path)
+        manifest["files"][OWN]["sha256"] = sha(path)
+        save(self.a / "asset_manifest.json", manifest)
+        self.assertEqual(list_notes(self.root)["stale"], 1)
+        newer = note_image(self.root, OWN, ["shape=round shell"], [], "new bytes")
+        self.assertFalse(newer["already_recorded"])
+        summary = list_notes(self.root)
+        self.assertEqual(summary["current"], 1)
+        self.assertEqual(summary["stale"], 1)
+
     def test_explicit_unlimited_is_distinct_from_missing_budget(self):
         from providers.preflight import within_budget
 
