@@ -117,6 +117,10 @@ def encode(root, s, k, origin, adaptive=False, edge=None):
         ),
         "competitor image cannot be disguised as a product photo",
     )
+    return encode_image(path, adaptive, edge)
+
+
+def encode_image(path, adaptive, edge):
     buf = io.BytesIO()
     with Image.open(path) as im:
         clean = ImageOps.exif_transpose(im).convert("RGBA")
@@ -253,7 +257,67 @@ def directions(row):
     return values
 
 
-def prepare(root, slot, provider=None):
+def visual_anchor(root, slot, name, spec, cache):
+    """Return only a directly approved, unanchored pilot from this project."""
+    from project import valid_slot
+
+    path = root / "analysis/series_reviews.json"
+    if not path.exists():
+        return None
+    group = "aplus" if slot.startswith("A-PLUS") else "listing"
+    active = [
+        (token, review)
+        for token, review in read(path).items()
+        if review.get("anchor_for") == group
+    ]
+    if not active:
+        return None
+    require(len(active) == 1, "select exactly one approved visual anchor")
+    token, review = active[0]
+    require(re.fullmatch("[a-f0-9]{64}", token), "invalid pilot token")
+    entry = read(root / "logs/live.json")[token]
+    pilot = valid_slot(entry["slot"])
+    require(pilot.startswith("A-PLUS") == (group == "aplus"), "wrong pilot group")
+    if slot == pilot:
+        return None
+    require(
+        entry.get("status") == "candidate"
+        and entry.get("references")
+        and not entry.get("visual_anchor")
+        and review.get("approved") is True
+        and str(review.get("notes") or "").strip(),
+        "approve an original pilot with evidence",
+    )
+    require(
+        entry["provider"] == name
+        and entry["model"] == spec["model"]
+        and entry["origin"] == review.get("upload_to") == spec["base_url"],
+        "pilot model or upload consent mismatch",
+    )
+    key = (token, review["sha256"])
+    if key in cache:
+        return cache[key]
+    file = f"candidates/live/{pilot}-{token}.png"
+    candidate = root / file
+    require(
+        entry["file"] == file
+        and candidate.resolve() == root.resolve() / file
+        and candidate.is_file()
+        and candidate.stat().st_nlink == 1
+        and sha(candidate) == entry["sha256"] == review.get("sha256"),
+        "approved pilot changed",
+    )
+    original = prepare(root, pilot, name, original=True)
+    require(
+        original[0] == token and original[5] == entry["size"], "pilot design changed"
+    )
+    cache[key] = {"token": token, "sha256": entry["sha256"], "file": file}
+    return cache[key]
+
+
+def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
+    if anchor_cache is None:
+        anchor_cache = {}
     name, spec = profile(provider)
     base, sep, index = slot.partition("~")
     require(not sep or index in ("2", "3"), "invalid variant")
@@ -287,12 +351,27 @@ def prepare(root, slot, provider=None):
     )
     refs = [] if route == "B" else [row["source"], *row["roles"]]
     require(not refs or cfg["allow_upload"] is True, "uploads disabled")
+    anchor = (
+        None
+        if original or not refs
+        else visual_anchor(root, slot, name, spec, anchor_cache)
+    )
+    count = len(refs) + int(bool(anchor))
+    if anchor:
+        require(count <= 3, "choose one or two original photos plus the approved pilot")
+        row["_anchor_index"] = count
     text = prompt(root, slot, s, row)
-    per_ref = 14_500_000 // max(1, len(refs)) if row.get("art_direction") else 0
+    per_ref = 14_500_000 // max(1, count) if anchor or row.get("art_direction") else 0
     images = [
         encode(root, s, k, spec["base_url"], per_ref, row.get("reference_edge"))
         for k in refs
     ]
+    if anchor:
+        edge = row.get("reference_edge")
+        cache_key = (anchor["token"], per_ref, edge)
+        if cache_key not in anchor_cache:
+            anchor_cache[cache_key] = encode_image(root / anchor["file"], per_ref, edge)
+        images.append(anchor_cache[cache_key])
     path, params, content_type = (
         payload(name, spec["model"], text, images, ratio)
         if name == "gpt_image"
@@ -311,6 +390,8 @@ def prepare(root, slot, provider=None):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if anchor:
+        info["visual_anchor"] = anchor
     if ratio != "1:1" or row["size"][0] != row["size"][1]:
         info.update(ratio=ratio, focus=focus, target=row["size"])
     token_payload = (
@@ -499,9 +580,16 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     completed = {}
     tokens = []
     waiting = []
+    # One preview or submission only. Never reuse cached bytes across approvals.
+    options = {"anchor_cache": {}} if path.exists() else {}
     for slot in slots:
-        req = prepare(root, slot, provider)
+        req = prepare(root, slot, provider, **options)
         token = req[0]
+        if mode == "smart" and path.exists() and slot != slots[0]:
+            require(
+                req[1].get("visual_anchor", {}).get("token") == tokens[0],
+                "lock the approved first shot as visual anchor before continuing",
+            )
         tokens.append(token)
         if token in entries:
             e = entries[token]

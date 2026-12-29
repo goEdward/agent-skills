@@ -795,6 +795,8 @@ def prompt(root, slot, s, row):
         data += "\nDeliver one complete finished image with the actual product. Preserve construction, side-specific finishes, colors and relative scale."
         if row["kind"] in ("main", "white"):
             data += "\nPure white background. Show only included items, entirely visible. No props or added text."
+    if row.get("_anchor_index"):
+        data += f"\nImage {row['_anchor_index']} is the approved generated visual reference. Match its product color rendering, finish and photographic style closely. Earlier original photos control identity, geometry, material, count, connections, dimensions and every factual conflict. Follow this shot's own layout and lighting. Do not copy the reference background, props, framing, text or defects."
     if row.get("variant_direction"):
         data += "\nShot direction: " + row["variant_direction"]
     if row.get("ratio"):

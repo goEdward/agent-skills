@@ -142,6 +142,100 @@ class Studio(unittest.TestCase):
             conn.sock.settimeout.assert_called_once_with(300)
             self.assertEqual(client.call_args.kwargs["timeout"], 10)
 
+    def test_locked_pilot_on_both_providers(self):
+        import base64
+        import json
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from providers import live
+
+        origin = "https://example.invalid"
+        cfg = read(self.root / "settings.json")
+        cfg["allow_upload"] = True
+        cfg["budget"]["max_images_per_task"] = 8
+        save(self.root / "settings.json", cfg)
+        save(
+            self.root / "rights.json",
+            {OWN: {"sha256": sha(self.root / "input" / OWN), "upload_to": origin}},
+        )
+        pilot = self.bind("lifestyle", route="C", priority="standard")
+        design = read(self.file)
+        for slot in ("PT02", "PT03"):
+            design["shots"][slot] = dict(
+                design["shots"][pilot], scene="new scene " + slot
+            )
+        save(self.file, design)
+        slots = [pilot, "PT02", "PT03"]
+        path = self.a / "series_reviews.json"
+        buf = BytesIO()
+        Image.new("RGB", (500, 500), "cyan").save(buf, "PNG")
+        data = base64.b64encode(buf.getvalue()).decode()
+        for provider in ("gemini", "gpt_image"):
+            save(path, {})
+            spec = {"model": "fixture", "base_url": origin}
+            response = {
+                "data": [{"b64_json": data}],
+                "candidates": [
+                    {"content": {"parts": [{"inlineData": {"data": data}}]}}
+                ],
+            }
+            with (
+                patch.object(live, "profile", return_value=(provider, spec)),
+                patch.object(live, "send", return_value=response) as send,
+            ):
+                first = live.series(self.root, slots)
+                live.series(self.root, slots, submit=first["preview"])
+                gate = live.series(self.root, slots)["review_required"][0]
+                token = gate["token"]
+                approval = dict(
+                    gate,
+                    approved=True,
+                    notes="verified",
+                    anchor_for="listing",
+                    upload_to=origin,
+                )
+                for changes in (
+                    {"approved": False},
+                    {"sha256": "changed"},
+                    {"upload_to": "https://other.invalid"},
+                ):
+                    save(path, {token: dict(approval, **changes)})
+                    self.assertRaises(ValueError, live.prepare, self.root, "PT02")
+                save(path, {token: approval})
+                self.assertEqual(live.prepare(self.root, pilot)[0], token)
+                wave = live.series(self.root, slots)
+                self.assertEqual(len(wave["requests"]), 2)
+                for req in wave["requests"]:
+                    self.assertEqual(req["references"], [OWN])
+                    self.assertEqual(req["visual_anchor"]["token"], token)
+                    self.assertIn("Image 2 is the approved", req["prompt"])
+                body = live.prepare(self.root, "PT02")[4]
+                if provider == "gemini":
+                    parts = json.loads(body)["contents"][0]["parts"]
+                    self.assertEqual(len(parts), 3)
+                    self.assertNotEqual(parts[1], parts[2])
+                else:
+                    self.assertEqual(body.count(b'name="image[]"'), 2)
+                send.assert_called_once()
+                live.series(self.root, slots, submit=wave["preview"])
+                child = wave["requests"][0]["token"]
+                save(
+                    path,
+                    {
+                        child: dict(
+                            approval,
+                            sha256=read(self.root / "logs/live.json")[child]["sha256"],
+                        )
+                    },
+                )
+                self.assertRaises(ValueError, live.prepare, self.root, "PT03")
+                save(path, {token: approval})
+                (self.root / wave["requests"][0]["visual_anchor"]["file"]).write_bytes(
+                    b"changed"
+                )
+                self.assertRaises(ValueError, live.prepare, self.root, "PT02")
+
     def test_approved_switch_with_reference(self):
         import base64
         from argparse import Namespace

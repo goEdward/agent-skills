@@ -14,9 +14,15 @@ config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sun
 
 1. 默认优先使用已配置的 Gemini。明确传 `--provider gemini` 或 `--provider gpt_image`，后者要求服务支持 /v1/images/edits 多图表单和内嵌结果，不能静默退到纯文字。站点和协议以用户实际配置为准。新配置建议响应超时 300 秒，不覆盖旧配置。确认商业编辑、每个源站的外发范围、请求上限及备用授权，费用未知需说明。不能强制金额上限时不接有硬金额限制的请求。
 2. 授权后才在 settings.json 设置 allow_upload 和 budget.max_images_per_task 正整数。reserve_images 预留返工，max_parallel_requests 默认 10，按服务能力下调。rights.json 对每个 source 和 roles 的文件键绑定 sha256 与 upload_to（完整 HTTPS 源站），供应商另核权利。变更权限后重新检查档案与计划。最多三张去元数据同款图。禁发竞品、未经许可的文字与隐私信息。
-3. `series PT01 MAIN PT02 --provider gemini` 仅预览。先选最能验证风格和商品的图，交付仍按原图序。检查 references、prompt、模型、地址、预算和槽位。单槽也可用 generate，执行相同首图规则。默认每槽一次，明确需要多候选才写 variants 数组，1–3 条不同镜头方向，分别计费。文字按[整图参数](production.md)。实拍按请求体预算压缩，可用 reference_edge 控制长边，不上采样。
+3. `series PT01 MAIN PT02 --provider gemini` 仅预览。先选最能验证风格和商品的图，交付仍按原图序。检查 references 中的原始实拍和另列的 visual_anchor、prompt、模型、地址、预算和槽位。单槽也可用 generate，执行相同首图规则。默认每槽一次，明确需要多候选才写 variants 数组，1–3 条不同镜头方向，分别计费。文字按[整图参数](production.md)。实拍按请求体预算压缩，可用 reference_edge 控制长边，不上采样。
 4. 用户确认实物和分镜后，宿主记录 analysis/approval.json。scope 用预览值，identity 写用户认可的实物及仍未知处，storyboard 写同意的分镜与差异，consent 记录已获准的站点、模型、实拍范围、费用与上限。不得虚构批准。设计、预算或模型变更会使 scope 失效，核对已有许可并复用有效部分。仅缺少授权时再问。相同命令追加 `--submit <preview>` 才联网。
-5. 再预览同一序列取得 review_required，先展示样张和实拍对照。用户认可后按 `{"<token>":{"sha256":"<sha256>","approved":true,"notes":"实拍对照结果和用户决定"}}` 记录 analysis/series_reviews.json。保持首槽不变，再预览提交余图。禁止拆成多个单槽绕过首图。每轮单独对照，失真只返工相应槽。原生图与裁切结果保留，标明有无放大。
+5. 再预览同一序列取得 review_required，先展示样张和实拍对照。用户认可最终样张并允许同站复用后，在 analysis/series_reviews.json 中按 `{"<token>":{"sha256":"<sha256>","approved":true,"notes":"实拍对照结果和用户决定","anchor_for":"listing","upload_to":"<原请求的完整 HTTPS 源站>"}}` 记录。保持首槽不变，再预览提交余图。禁止拆成多个单槽绕过首图。每轮单独对照，失真只返工相应槽。原生图与裁切结果保留，标明有无放大。
+
+## 锁定首张视觉基准
+
+首次核对外发范围时一并说明后续将向同一服务发送已确认样张。已有有效许可直接复用。仅记录实际确认的 token 和文件哈希。用户要求修正时等修正版获准再锁定。按组只启用一张，Listing 用 listing，另行制作的 A+ 首屏用 aplus。切换模型或替换基准时保留历史记录，移除旧记录的 anchor_for，新首张从原始实拍开始，重新确认。不要将生成图移入实拍目录。
+
+首槽只带原始实拍。后续各槽的 source 和 roles 共选一到两张实拍，接口自动把同一张已确认的基准图作为最后一张输入，总数最多三张。预览的 visual_anchor 单列文件、token 和哈希。批次内复用编码，提交时重新验证。不得从后续候选中挑选下一级基准。用户未授权复用或输入数量超限时，先明确缺口，不静默省略实拍。验收先对照原始实拍，再核对基准风格与场景差异。
 
 ## 快速切换和账本
 
