@@ -72,22 +72,27 @@ def search_terms(data, final, leads, specs):
                 return True
         return any(re.search(p, text, re.I) for p in patterns)
 
+    # Keep title overlap for reviewed multiword queries. Standalone repeats
+    # and unreviewed fallback terms do not justify spending the byte budget.
+    reviewed = data.get("st_candidates") is not None
     title_words = set(kwfreq.tokens(final.get("title", "")))
-    excluded = kwfreq.STOP | title_words
+    us = final.get("marketplace") == "US"
     words = []
     for phrase in candidates:
         if unsafe(phrase) or re.search(r"\b(?:not|without|no|kein\w*|ohne|nicht)\b", phrase, re.I):
             continue
-        for word in fit["normalize_term"](phrase):
-            if not re.fullmatch(r"[a-zà-öø-ɏ]{2,}", word) or word in excluded:
+        tokens = [w for w in fit["normalize_term"](phrase)
+                  if re.fullmatch(r"[a-zà-öø-ɏ]{2,}", w) and w not in kwfreq.STOP]
+        allow_overlap = reviewed and len(set(tokens)) > 1
+        for word in tokens:
+            if not allow_overlap and (word in title_words or (
+                    us and any(kwfreq.same_form(word, old, "US") for old in title_words))):
                 continue
-            if final.get("marketplace") == "US" and any(
-                    kwfreq.same_form(word, old, "US") for old in title_words):
+            if word in words or (us and any(kwfreq.same_form(word, old, "US") for old in words)):
                 continue
-            excluded.add(word)
             words.append(word)
     fitted = fit["fit_terms"](words, 250)
-    # Recheck after joining, removing title words and fitting to the byte limit.
+    # Recheck after joining and fitting to the byte limit.
     if not fitted["search_terms"] or unsafe(fitted["search_terms"]):
         return dict(result, note="未找到可安全提交的补充词，留空")
     # Translate complete retained phrases only. Never count Chinese in the byte budget.

@@ -36,9 +36,7 @@ Audit each clause separately, even if it shares a sentence with a verified claim
    Group B for evidence-dependent claims. Seller confirmation never overrides
    prohibited wording.
 
-Competitor consensus stays provisional. For a known SKU, verify material,
-size, counts, manufacture, care and performance from that SKU before use. Apply the core eligibility and risk
-rules before using it. Never promote a common term, user keyword, image prop,
+Seller-provided or seller-confirmed facts explicitly tied to the item for sale are direct target evidence, even in `consensus_only` mode. That mode governs unresolved attributes and competitor comparisons. Competitor consensus stays provisional. For a known SKU, verify material, size, counts, manufacture, care and performance from that SKU before use. Apply the core eligibility and risk rules before using it. Never promote a common term, user keyword, image prop,
 model inference or competitor statement to direct evidence. Prefer shorter copy
 to a fabricated distinction, target frequency or unsupported benefit.
 

@@ -16,9 +16,9 @@ Scope routing (`full_listing` default vs explicitly requested `title_highlights`
   and Description each have a non-empty Chinese translation. Do not stop after
   the confirmation table or audit; the final response must include the source
   fields and their translations. Keep the generated code and ST separate from the bilingual draft.
-- A successful compact result still includes the seller confirmation block:
-  selected A facts, held B claims, pending P facts, and the copyable reply.
-  Keep that block before the final source-language fields and translations.
+- In compact output, keep the pipeline's evidence summary. Use the confirmation
+  table and reply template only for unresolved items. Do not ask the seller
+  to reconfirm supplied specifications.
 - Use compact output by default. Read `full_audit.md` only for an explicitly requested detailed/full audit, full keyword analysis, or backend-attribute recommendations.
 
 ## Parse And Choose Facts
@@ -57,15 +57,12 @@ without introducing new clarification triggers.
 
 Apply the marketplace and Target/Competitor Mode Routing rules from `SKILL.md` before normalizing facts. With no marketplace given, use US unless a bound target's authoritative page resolves to DE or all successfully read competitor product pages are on amazon.de. Never infer a DE target from competitor language or from a mixture of marketplaces. Default to `consensus_only` unless a target marker or explicit mode selects otherwise. Never silently fall back from explicit `target_anchored` to `consensus_only`, and clarify a missing explicitly requested target.
 
-Use only product-form-matched competitors. Resolve target-silent or
-competitor-only ordinary facts with `hierarchy`, `set_intersection`,
-`min_count`, or `exact` as appropriate. Missing data is not a conflict. A
+Use only product-form-matched competitors. Seller-provided or seller-confirmed facts that explicitly describe the item for sale are target evidence under either mode. `consensus_only` determines how to handle facts the seller has not specified. Resolve target-silent or competitor-only ordinary facts with `hierarchy`, `set_intersection`, `min_count`, or `exact` as appropriate. Missing data is not a conflict. A
 target self-conflict in core identity is blocking; omit unsupported non-core
 differences.
 
 Content richness: 3-4 usable units = 信息有限; 5-7 = 基础完整; 8-12 = 内容充实;
-13+ = 信息密集. Clarify only when marketplace/core identity is unresolved,
-forms cannot be grouped, or fewer than three publication-eligible units remain.
+13+ = 信息密集. Before drafting, batch unresolved decisions as directed by SKILL.md and wait for the seller. Include ambiguous specifications that affect the draft, unresolved marketplace or identity, incompatible product forms, or fewer than three publication-eligible facts. Omit optional unknowns. Do not delay a supported draft for speculative claims.
 For new listings count distinct product facts only. Exclude occasion, styling and calculated examples from the richness gate. Count target-supported ordinary facts, Group A facts, and seller-confirmed
 Group B facts; never count held Group B facts.
 Count duplicate records of the same scoped fact only once, even across `facts`
@@ -154,8 +151,10 @@ fact a `basis` and record the normalized input separately from final prose:
 - `target`: explicit `target` value from the SKU, seller or readable label.
   Preserve original precision, units and axes in the marketplace language.
   E.g. `"target":"40 cm wide by 90 cm long"`. Write dimensions in evidence
-  order. The validator recognizes shared trailing units and length conversions
-  (mm, cm, m, in, ft), rounded to the displayed precision within 1% error.
+  order. The validator recognizes shared trailing length units (mm, cm, m, in, ft)
+  and weight conversions (mg, g, kg, oz, lb) rounded to the displayed precision
+  within 1% error. In US copy, put the US measurement before optional metric
+  equivalents in each field. Preserve the original evidence for conversion.
 - `image`: explicit `target` describing only what is visible. Keep text on a
   legible label under target. Follow buyer_review.md for visual limits.
 - `consensus`: omit `target`. Require two or more distinct, explicit,

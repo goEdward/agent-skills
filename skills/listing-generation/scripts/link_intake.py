@@ -3,7 +3,8 @@
 
 Read one JSON object from stdin and write one JSON object to stdout. The input
 supports ``marketplace`` (US/DE), ``mode`` (consensus_only/target_anchored),
-``target_marked``, ``target_language`` (en/de), and an ordered ``links`` array.
+``target_marked``, ``has_target_facts`` (usable seller evidence independent of URLs),
+``target_language`` (en/de), and an ordered ``links`` array.
 Each link supports ``url``, ``role`` (competitor/main/target), ``resolved_url``
 for a browser-verified Amazon destination, ``page_read`` and ``child_asin`` from
 visible page verification. Run once before fetch for canonical URL deduplication
@@ -55,7 +56,7 @@ def public_link(value):
     return None
 
 
-def link_record(item, number, mode):
+def link_record(item, number):
     original = public_link(item.get("url"))
     if original is None:
         return None
@@ -74,8 +75,6 @@ def link_record(item, number, mode):
     role = item.get("role", "main" if number == 1 else "competitor")
     if role not in ROLES:
         raise ValueError(f"link {number}: unknown role")
-    if role == "target" and mode == "consensus_only":
-        role = "competitor"
     read_url = url
     if marketplace is not None:
         read_url += f"?language={MARKETPLACES[marketplace][1]}"
@@ -109,12 +108,14 @@ def plan(data):
     explicit_mode = data.get("mode")
     if explicit_mode is not None and explicit_mode not in MODES:
         raise ValueError(f"unknown mode: {explicit_mode}")
-    target_marked = data.get("target_marked") is True or any(item.get("role") == "target" for item in inputs)
+    seller_facts = data.get("has_target_facts") is True
+    target_marked = seller_facts or data.get("target_marked") is True or any(
+        item.get("role") == "target" for item in inputs)
     mode = explicit_mode or ("target_anchored" if target_marked else "consensus_only")
     groups = {}
     unreadable_urls = []
     for number, item in enumerate(inputs, 1):
-        record = link_record(item, number, mode)
+        record = link_record(item, number)
         if record is None:
             unreadable_urls.append(number)
             continue
@@ -130,11 +131,17 @@ def plan(data):
         preferred["role"] = max((existing["role"], record["role"]), key=ROLES.index)
         groups[key] = preferred
     links = list(groups.values())
-    target_language = data.get("target_language") if mode == "target_anchored" else None
+    if not any(item["role"] == "main" for item in links):
+        for item in links:
+            if item["role"] == "competitor":
+                item["role"] = "main"
+                break
+    target_language = data.get("target_language") if target_marked else None
     marketplace, reason = decide_marketplace(data.get("marketplace"), target_language, links)
     competitor_count = sum(item["role"] != "target" for item in links)
-    needs_more_competitors = mode == "consensus_only" and competitor_count < 2
-    needs_target = mode == "target_anchored" and not any(item["role"] == "target" and item["page_read"] for item in links)
+    has_target = seller_facts or any(item["role"] == "target" and item["page_read"] for item in links)
+    needs_more_competitors = mode == "consensus_only" and not has_target and competitor_count < 2
+    needs_target = mode == "target_anchored" and not has_target
     return {"mode": mode, "marketplace": marketplace, "marketplace_reason": reason,
             "links": links, "unreadable_urls": unreadable_urls,
             "needs_more_competitors": needs_more_competitors, "needs_target": needs_target}

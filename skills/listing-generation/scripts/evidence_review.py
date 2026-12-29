@@ -8,9 +8,12 @@ from decimal import Decimal, ROUND_HALF_UP
 import kwfreq
 import validate_final as vf
 
-# Lengths only. Never silently convert mass to volume, ratings, or model numbers.
+# Compare lengths and masses independently. Never convert mass to volume.
 MM = {key: Decimal(scale) for key, scale in
       {"mm": "1", "cm": "10", "m": "1000", "in": "25.4", "ft": "304.8"}.items()}
+MASS = {key: Decimal(scale) for key, scale in
+        {"mg": "0.001", "g": "1", "kg": "1000", "oz": "28.349523125",
+         "lb": "453.59237"}.items()}
 DIMENSION_PREFIX = re.compile(r"(?<![\w.,])((?:\d+(?:[.,]\d+)?\s*[x×*]\s*){1,2})$", re.I)
 AXES = {"wide": "w", "width": "w", "breit": "w", "breite": "w",
         "long": "l", "length": "l", "lang": "l", "länge": "l",
@@ -40,13 +43,32 @@ def equivalent(source, rendered):
         return False
     if unit == output_unit:
         return value == shown
-    if unit not in MM or output_unit not in MM:
+    scales = next((table for table in (MM, MASS) if unit in table and output_unit in table), None)
+    if scales is None:
         return False
-    exact = value * MM[unit] / MM[output_unit]
+    exact = value * scales[unit] / scales[output_unit]
     step = Decimal(1).scaleb(shown.as_tuple().exponent)
     # A coarse whole-foot rounding must not turn a shorter item into a larger size.
     return (abs(exact - shown) <= abs(exact) / 100
             and exact.quantize(step, rounding=ROUND_HALF_UP) == shown)
+
+
+def us_units_first(display):
+    """Each metric length or mass must follow its corresponding US value."""
+    customary = []
+    for quantity in display:
+        unit = quantity[1]
+        if unit in {"ft", "in", "lb", "oz"}:
+            customary.append(quantity)
+        elif unit in MM or unit in MASS:
+            for i, previous in enumerate(customary):
+                # Either system may supply the original, unrounded measurement.
+                if equivalent(quantity, previous) or equivalent(previous, quantity):
+                    customary.pop(i)
+                    break
+            else:
+                return False
+    return True
 
 
 def consistent(source, display):
@@ -285,8 +307,10 @@ def review_fields(final, claims):
         # An isolated inch suffix must not become the preposition in "in blue"
         # when another claim (e.g. color) follows the dimensions in the audit.
         supported = [q for c in mapped for q in quantities(c["location_matches"][field], market)]
-        if any(not any(q[:2] == value[:2] for value in supported)
-               for q in quantities(text, market)):
+        displayed = quantities(text, market)
+        if market == "US" and not us_units_first(displayed):
+            yield field, "show the US length or weight first, with optional metric equivalent"
+        if any(not any(q[:2] == value[:2] for value in supported) for q in displayed):
             yield field, "unmapped measurement"
         codes = set(MODEL_CODE.findall((text + " " + zh.get(field, "")).casefold()))
         if codes:

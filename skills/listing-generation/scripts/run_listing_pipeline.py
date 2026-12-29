@@ -705,7 +705,7 @@ def compact_parts(data: dict[str, object]) -> tuple[
             basis = raw.get("basis")
             direct = basis in ("target", "image", "calculation")
             if (basis not in ("target", "image", "calculation", "consensus")
-                    or direct and (mode != "target_anchored" or "target" not in raw
+                    or direct and ("target" not in raw
                                    or not consensus.present(target))
                     or not direct and (not competitors or consensus.present(target))):
                 raise StructuredPipelineFailure("EVIDENCE_SOURCE", f"{field}: explicit source required")

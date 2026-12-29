@@ -822,6 +822,13 @@ def status_label(claim: dict[str, object]) -> str:
 
 
 def render_markdown(result: dict[str, object], compact: bool = False) -> str:
+    if (compact and not result["blocking_clarifications"] and not result.get("pending_facts")
+            and all(c["status"] in {"confirmed_use", "omit"} or (
+                c["status"] == "temporary_use" and c["source"] == "target"
+                and c.get("basis") in {"target", "image", "calculation"})
+                    for c in result["a_claims"])
+            and all(c["status"] in {"confirmed_use", "omit"} for c in result["b_claims"])):
+        return "已按现有资料生成，无需重复确认。"
     lines = ["## ⚠️ 发布前确认区 Seller Confirmation", ""]
     blocking = result["blocking_clarifications"]
     if blocking:

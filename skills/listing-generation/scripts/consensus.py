@@ -25,7 +25,7 @@ Input schema:
   ]
 }
 
-Target attributes win in target-anchored mode. When the target is silent, the
+Explicit target attributes win in both modes. When the target is silent, the
 most specific non-conflicting common value becomes Group A. High-risk evidence
 always remains Group B unless the seller explicitly confirms it.
 Boolean fields accept JSON ``true``/``false`` only, and ``min_count`` accepts
@@ -204,7 +204,9 @@ def resolve(data: dict[str, object]) -> dict[str, object]:
             return present(value) or (strategy == "set_intersection" and value == [])
 
         explicit_competitors = [value for value in competitors if supplied(value)]
-        from_target = mode == "target_anchored" and supplied(target)
+        # Explicit seller evidence remains authoritative in both modes. The
+        # mode only controls values that the seller has not supplied.
+        from_target = supplied(target)
         value = choose_target(raw, target) if from_target else choose_consensus(raw, explicit_competitors)
         if not present(value):
             item = {

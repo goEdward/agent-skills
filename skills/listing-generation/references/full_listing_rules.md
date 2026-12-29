@@ -192,9 +192,9 @@ Add top-level `st_candidates` (ordered list of reviewed phrases) and
 `st_source` (`paste`, `export`, `mixed` or `inferred`). Use the same shortlisted
 queries as the front copy. Without data, infer only defensible local synonyms,
 alternate names and uses from the product and comparable copy. Never invent
-traffic. Prefer relevant new words over repeating front copy or inflections.
-Exclude all brands, ASINs, unverified attributes, incompatible intent, offensive,
-promotional and regulated wording. Review the final joined line in context.
+traffic. Prefer relevant new words when they add query value. Reviewed multiword phrases with distinct search value may overlap the title or highlights.
+Skip standalone title repeats. Deduplicate words within ST and avoid simple US plural variants.
+Order important phrases first, since deduplication can split later phrases. Exclude all brands, ASINs, unverified attributes, incompatible intent, offensive, promotional and regulated wording. Review the final joined line in context.
 Leave empty when no safe additions remain. The pipeline uses the sibling byte
 utility only, with a strict UTF-8 budget below 250 excluding spaces. Keep ST
 as a chat suggestion. Never write it to a card automatically.

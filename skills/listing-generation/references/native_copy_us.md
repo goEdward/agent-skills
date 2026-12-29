@@ -7,6 +7,10 @@ term is easier to write.
 The model performs this language review; a pipeline PASS verifies mechanical
 checks, not idiomatic US English. Keep factual and compliance gates authoritative.
 
+## Measurement units
+
+For US copy, put US customary units first for physical dimensions, lengths, and weights. Include the seller-provided metric value in parentheses when it helps preserve the source specification. Preserve dimension order and axis labels. Convert with a verified factor and round each conversion from the original measurement to within 1% of its true value. Do not round lengths upward to a larger familiar size. Never change the measured object or convert between mass and volume.
+
 ## Drafting standard
 
 - Write direct, idiomatic US product copy, not translated supplier English.

@@ -93,6 +93,5 @@ Do not place legacy Bullets or Description inside `draft`.
 
 Every used fact must map source and Chinese wording to the same selected field.
 Item Highlights must remain at or below Amazon's 125-character hard limit when
-it carries a locked keyword. Return the pipeline-rendered optimization conclusion, seller confirmation
-block, audit, Title, Item Highlights, and their Chinese translations, omitting
+it carries a locked keyword. Return the pipeline-rendered optimization conclusion, evidence summary or pending confirmation table, audit, Title, Item Highlights, and their Chinese translations, omitting
 Bullets and Description.

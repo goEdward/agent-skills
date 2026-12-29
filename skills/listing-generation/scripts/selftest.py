@@ -75,6 +75,22 @@ class LinkIntakeTests(unittest.TestCase):
         self.assertEqual(result["links"][0]["role"], "target")
         self.assertTrue(result["needs_target"] is False)
 
+    def test_seller_facts_prevent_redundant_link_questions(self):
+        for mode in ("target_anchored", "consensus_only"):
+            result = link_intake.plan({"mode": mode, "has_target_facts": True,
+                                       "links": [{"url": "https://www.amazon.com/dp/B000000001"}]})
+            self.assertEqual(result["mode"], mode)
+            self.assertFalse(result["needs_target"] or result["needs_more_competitors"])
+
+    def test_explicit_consensus_keeps_target_out_of_votes(self):
+        result = link_intake.plan({"mode": "consensus_only", "links": [
+            {"url": "https://www.amazon.com/dp/B000000001", "role": "target", "page_read": True},
+            {"url": "https://www.amazon.com/dp/B000000002"},
+        ]})
+        self.assertEqual(result["mode"], "consensus_only")
+        self.assertEqual([item["role"] for item in result["links"]], ["target", "main"])
+        self.assertFalse(result["needs_more_competitors"])
+
     def test_single_competitor_does_not_claim_consensus(self):
         result = link_intake.plan({"links": [{"url": "https://www.amazon.com/dp/B000000001"}]})
         self.assertTrue(result["needs_more_competitors"])
@@ -533,6 +549,14 @@ class ConsensusTests(unittest.TestCase):
             "competitors": [["Palisander", "Holz"], ["Palisander", "Holz"]],
         })
         self.assertEqual(result["confirmed"][0]["value"], "Walnussholz")
+
+    def test_explicit_seller_fact_wins_in_consensus_only_mode(self):
+        result = self.resolve_one("consensus_only", {
+            "field": "size", "strategy": "exact", "target": "4 m",
+            "competitors": ["11 feet", "13 feet"],
+        })
+        self.assertEqual(result["confirmed"][0]["value"], "4 m")
+        self.assertEqual(result["group_a"], [])
 
     def test_target_silent_field_uses_competitor_consensus(self):
         result = self.resolve_one("target_anchored", {
@@ -3009,6 +3033,15 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(result["hard_pass"])
         self.assertEqual(result["evidence"]["confirmed"][0]["value"], fact["claim"])
 
+    def test_compact_seller_fact_is_authoritative_in_consensus_only_mode(self):
+        data = self.traced_input()
+        data["mode"] = "consensus_only"
+        fact = data["facts"][0]
+        fact.update(competitors=["Other product", "Other product"])
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"], result["validation"])
+        self.assertEqual(result["evidence"]["confirmed"][0]["source"], "target")
+
     def test_compact_target_fact_accepts_empty_competitor_default(self):
         data = self.compact_input()
         fact = data["facts"][0]
@@ -3636,6 +3669,21 @@ class PipelineTests(unittest.TestCase):
                  "title": "Blue Panel, 15 x 20 in", "translations": {}}
         self.assertEqual(list(pipeline.evidence_review.review_fields(draft, claims)), [])
 
+    def test_us_units_precede_optional_metric_equivalents(self):
+        review = pipeline.evidence_review
+        for text in ("6.56 ft", "6.56 ft (2 m)", "3.94 × 7.87 in (10 × 20 cm)", "3.53 oz (100 g)"):
+            self.assertTrue(review.us_units_first(review.quantities(text, "US")), text)
+        for text in ("2 m Total", "2 m (6.56 ft)", "100 g", "2 ft (2 m)", "3.53 oz (100 cm)"):
+            self.assertFalse(review.us_units_first(review.quantities(text, "US")), text)
+
+    def test_us_metric_only_title_fails_production_review(self):
+        data = self.traced_input()
+        data = json.loads(json.dumps(data).replace("64 oz", "100 g"))
+        result = pipeline.run(data)
+        self.assertFalse(result["hard_pass"])
+        self.assertTrue(any(v.get("location") == "Title" and "US length or weight" in v["message"]
+                            for v in result["validation"]))
+
     def test_measurement_groups_axes_precision_and_derived_examples(self):
         review = pipeline.evidence_review
         def q(text):
@@ -3648,6 +3696,10 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(review.consistent(source, q("40 cm long by 90 cm wide")))
         self.assertFalse(review.consistent(source, q("15.8 x 35.4 in")))
         self.assertFalse(review.consistent(source, q("3 ft")))
+        self.assertTrue(review.consistent(q("100 g"), q("3.53 oz (100 g)")))
+        self.assertTrue(review.consistent(q("20 x 10 x 2 cm"),
+                                          q("7.87 x 3.94 x 0.79 in (20 x 10 x 2 cm)")))
+        self.assertFalse(review.consistent(q("100 g"), q("4 oz")))
         facts = {"size": {"target": "40 cm wide by 90 cm long", "basis": "target"}}
         raw = {"length_field": "size", "listing_matches": {"Bullet 1":"on a 70 cm base, about 10 cm per end"}}
         self.assertTrue(review.check_drop(raw, facts, "US"))
@@ -3700,6 +3752,18 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("description_code", short)
 
     @unittest.skipUnless(pipeline.listing_extras.FITTER.is_file(), "optional sibling byte fitter unavailable")
+    def test_backend_st_keeps_reviewed_phrases_that_overlap_title(self):
+        data = self.traced_input()
+        data.update(st_source="inferred",
+                    st_candidates=["blender pitcher jug", "pitchers", "kitchen jugs"],
+                    st_zh={"blender pitcher jug": "搅拌机水壶", "kitchen": "厨房"})
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"])
+        self.assertIn("Blender Pitcher", data["draft"]["title"])
+        self.assertEqual(result["st"]["search_terms"], "blender pitcher jug kitchen")
+        self.assertEqual(result["st"]["zh"], "搅拌机水壶、厨房")
+
+    @unittest.skipUnless(pipeline.listing_extras.FITTER.is_file(), "optional sibling byte fitter unavailable")
     def test_backend_bytes_and_recombined_exclusions(self):
         fit = pipeline.listing_extras.search_terms
         final = dict(title="Glas", marketplace="DE", own_brand="Blue Sky", compatibility_targets=["Nova"],
@@ -3723,6 +3787,19 @@ class PipelineTests(unittest.TestCase):
         row["related"] = ["Rival Brand"]
         with self.assertRaises(ValueError):
             pipeline.run(data)
+
+    def test_confirmed_inputs_need_no_followup_in_compact_output(self):
+        data = self.traced_input()
+        data["mode"] = "consensus_only"
+        result = pipeline.run(data)
+        md = pipeline.render_listing_markdown(result)
+        self.assertIn("无需重复确认", md)
+        self.assertNotIn("可复制确认回复", md)
+        self.assertIn("## Final Listing", md)
+        self.assertIn("Seller Confirmation", pipeline.render_markdown(result))
+        data["pending_facts"] = [{"claim": "finish", "claim_zh": "表面工艺",
+                                  "confirmation_needed": "核实工艺", "blocked_renderings": ["finish"]}]
+        self.assertIn("待确认普通信息", pipeline.render_listing_markdown(pipeline.run(data)))
 
     def test_listing_markdown_renders_final_copy_and_translations(self):
         data = self.compact_input()
@@ -4925,25 +5002,14 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("product_type: target attribute conflicts with itself", markdown)
         self.assertNotIn("## Final Listing", markdown)
 
-    def test_compact_consensus_without_decision_returns_structured_clarification(self):
+    def test_consensus_mode_uses_explicit_target_facts(self):
         data = self.compact_input()
         data["mode"] = "consensus_only"
         result = pipeline.run(data)
-        self.assertFalse(result["hard_pass"])
-        self.assertTrue(result["clarification_required"])
-        self.assertTrue(any(
-            item["reason"] == "compact fact has no eligible consensus decision"
-            for item in result["evidence"]["clarifications"]
-        ))
-        failure_codes = {
-            item["code"] for item in result["validation"] if item["level"] == "FAIL"
-        }
-        self.assertEqual(failure_codes, {"CONSENSUS_DECISION"})
-        markdown = pipeline.render_listing_markdown(result)
-        self.assertIn("no eligible consensus decision", markdown)
-        self.assertNotIn("## Final Listing", markdown)
+        self.assertTrue(result["hard_pass"], result["validation"])
+        self.assertEqual(len(result["evidence"]["confirmed"]), len(data["facts"]))
 
-    def test_consensus_clarification_keeps_independent_validation_failures(self):
+    def test_consensus_mode_keeps_independent_validation_failures(self):
         data = self.compact_input()
         data["mode"] = "consensus_only"
         data["draft"]["highlights"] += " ★"
@@ -4951,8 +5017,8 @@ class PipelineTests(unittest.TestCase):
         failures = {
             item["code"] for item in result["validation"] if item["level"] == "FAIL"
         }
-        self.assertEqual(failures, {"CONSENSUS_DECISION", "EMOJI"})
-        self.assertTrue(result["clarification_required"])
+        self.assertEqual(failures, {"EMOJI"})
+        self.assertFalse(result["hard_pass"])
         self.assertNotIn("## Final Listing", pipeline.render_listing_markdown(result))
 
     def test_full_listing_summary_counts_confirmed_candidate(self):
