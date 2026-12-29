@@ -26,11 +26,11 @@ metadata:
 - 按语境消歧。稳定知识或证据充分的追问直答。最新、求证、实测须联网，混合题只核验易变部分。
 - 仅给产品或模型名按官方原文简介。实现按需查扩展，选型逐项查实测和失败案例。
 - 分题选词，开放题宽搜读样本，偏题结合原词补查。泛论坛默认尝试两个独立社区，核对原文与反例。
-- 简单事实且权威出处明确时直查原文。价格/费用/政策/额度/期限及易变步骤，按对象和操作核对官方原文、条件及例外，勿凭摘要定论。仅限指定来源不扩搜，必查须覆盖，优先可补源。先查指定链接/站内/API/RSS，无果才用 AI 搜索并核原文。来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。
-- 普通公开查询先检查本会话 Codex 原生搜索；不可用按来源指南调用 `search-api.mjs`（默认双源并发，深度调查用 `deep`）。跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。长页读取用 `fetch-clean.mjs`。
+- 已知权威原文直读。价格/费用/政策/额度/期限及易变步骤须核对适用的官方原文、条件和例外。仅限指定来源不扩搜，必查须覆盖，优先可补源。先查指定链接/站内/API/RSS，无果才用 AI 搜索并核原文。选源不明、体验/比较或高风险读[来源指南](references/search-source-routing.md)。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。
+- 公开查询优先 Codex 原生搜索；不可用则用 `search-api.mjs`（双搜，深查 `deep`）。跨源核验才并发 `research-batch.mjs` / `collect-pages.mjs`。长页读取用 `fetch-clean.mjs`。
 - 登录评论用浏览器，预览不计精读。见[抽样补读](references/reading.md)。
 - 需浏览器时读[操作规则](references/access-details.md)。本次指定、个人站点、个人默认依次优先，其余默认用 Codex 内置浏览器，先加载 Browser skill。仅明确选本地时用 Browser MCP 或获准的[CDP](references/cdp-api.md)。未登录或工具缺失不自动切换，不绕限制。只用任务新页，用完关闭。
-- 缺正文且疑似动态加载，无等效原文须按浏览器规则补读一次核验，仍缺则说明且不计精读。
+- 动态缺文且无等效原文时按浏览器规则补读一次，仍缺说明且不计精读。
 
 ## 交付
 
