@@ -88,8 +88,6 @@ def market_code(config):
 
 
 def destination(code, source, largest):
-    if (source in US) == (code == "US"):
-        return source
     if code == "US":
         return {
             "length": "ft" if largest >= 1000 else "in",
@@ -103,11 +101,10 @@ def destination(code, source, largest):
     }[UNITS[source][0]]
 
 
-def display(value, code, converted):
-    if converted:
-        # Keep two decimals normally and enough digits for small nonzero values.
-        places = max(2, 1 - value.adjusted()) if value else 2
-        value = value.quantize(D(1).scaleb(-places), rounding=ROUND_HALF_UP)
+def display(value, code):
+    # Round only newly converted measurements.
+    places = max(2, 1 - value.adjusted()) if value else 2
+    value = value.quantize(D(1).scaleb(-places), rounding=ROUND_HALF_UP)
     text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
@@ -128,41 +125,46 @@ def quantity(value):
     return D(value.replace(",", "."))
 
 
-# Match paired equivalents before converting individual quantities. Retain the
-# expression in the target system only when both agree to displayed precision.
+# Choose the supplied market expression before parsing or rounding either value.
+# A nominal label and its other-unit counterpart may use different precision.
+COMPOUND = rf"""\d+\s*(?:ft|feet|foot|′|')\s*{NUMBER}\s*(?:inches|inch|in|″|")"""
+EXPRESSION = rf"(?:{COMPOUND}|{VALUES}[ \t\u00a0]*(?:{TOKEN}))"
 PAIR = re.compile(
-    rf"(?<![A-Za-z0-9_./,])(?P<a>{VALUES})\s*(?P<ua>{TOKEN})\s*"
-    rf"(?:\(\s*(?P<b>{VALUES})\s*(?P<ub>{TOKEN})\s*\)"
-    rf"|[/|]\s*(?P<c>{VALUES})\s*(?P<uc>{TOKEN})(?![A-Za-z0-9]))",
+    rf"(?<![A-Za-z0-9_./,])(?P<a>{EXPRESSION})\s*"
+    rf"(?:[(（]\s*(?P<b>{EXPRESSION})\s*[)）]"
+    rf"|[/|／]\s*(?P<c>{EXPRESSION})(?![A-Za-z0-9²³^]))",
     re.IGNORECASE,
 )
 
 
 def paired(match, code):
     a, b = match["a"], match["b"] or match["c"]
-    u, v = (
-        ALIASES[match["ua"].casefold()],
-        ALIASES[(match["ub"] or match["uc"]).casefold()],
-    )
+
+    def unit(expr):
+        single = MEASURE.fullmatch(expr)
+        return ALIASES[single["unit"].casefold()] if single else "ft"
+
+    u, v = unit(a), unit(b)
     if UNITS[u][0] != UNITS[v][0] or (u in US) == (v in US):
         return match[0]
-    left, right = (re.split(JOIN, item, flags=re.IGNORECASE)[::2] for item in (a, b))
-    f, g = D(UNITS[u][1]), D(UNITS[v][1])
-    if len(left) != len(right):
-        raise ValueError("check dimensions in paired measurements")
-    for i, j in zip(left, right, strict=True):
-        x, y = quantity(i), quantity(j)
-        tolerance = min(
-            max(x * f, y * g) * D("0.005"),
-            max(
-                f * D(1).scaleb(x.as_tuple().exponent),
-                g * D(1).scaleb(y.as_tuple().exponent),
-            )
-            / 2,
-        )
-        if abs(x * f - y * g) > tolerance:
-            raise ValueError("conflicting paired measurements: use verified source")
-    return a + " " + u if (u in US) == (code == "US") else b + " " + v
+    return a if (u in US) == (code == "US") else b
+
+
+def supplied(match, code, source):
+    """Keep the supplied precision and unit spelling, including fractional inches."""
+    values = match["values"]
+    for value in re.split(JOIN, values, flags=re.IGNORECASE)[::2]:
+        if "/" in value and not int(value.split("/")[-1]):
+            raise ValueError("invalid measurement fraction")
+    separator, decimal = (",", ".") if code == "US" else (".", ",")
+    # Format a decimal without re-rounding. Leave ambiguous grouping alone.
+    values = re.sub(
+        rf"(?:^|(?<=\d)){re.escape(separator)}(?=\d)(?!\d{{3}}(?!\d))", decimal, values
+    )
+    raw = match["unit"]
+    if not raw.isascii() and raw not in ("′", "″", "fuß"):
+        return values + " " + source
+    return values + match[0][len(match["values"]) :]
 
 
 def localize(text, config):
@@ -171,9 +173,11 @@ def localize(text, config):
     if not code or not text:
         return text
 
+    text = PAIR.sub(lambda m: paired(m, code), text)
+
     def combined(match):
         inches = quantity(match["feet"]) * 12 + quantity(match["inches"])
-        return display(inches * D("2.54"), "DE", True) + " cm"
+        return display(inches * D("2.54"), "DE") + " cm"
 
     if re.search(rf"\d[,.]\d{{3}}[,.]\d+\s*(?:{TOKEN})\b", text, re.IGNORECASE):
         raise ValueError("normalize grouped measurement from source")
@@ -193,6 +197,8 @@ def localize(text, config):
             re.IGNORECASE,
         ):
             return match[0]
+        if (source in US) == (code == "US"):
+            return supplied(match, code, source)
         parts = re.split(JOIN, match["values"], flags=re.IGNORECASE)
         with localcontext() as ctx:
             ctx.prec = 50
@@ -218,23 +224,11 @@ def localize(text, config):
                 )
             base = D(UNITS[source][1])
             target = destination(code, source, max(quantities) * base)
-            if (
-                target == source
-                and ("," if code == "US" else ".") not in match["values"]
-                and match["unit"] == target
-            ):
-                return match[0]
             parts[::2] = [
-                display(
-                    q * base / D(UNITS[target][1]),
-                    code,
-                    target != source or "/" in match["values"],
-                )
-                for q in quantities
+                display(q * base / D(UNITS[target][1]), code) for q in quantities
             ]
             return "".join(parts) + " " + target
 
-    text = PAIR.sub(lambda m: paired(m, code), text)
     return MEASURE.sub(replace, text)
 
 

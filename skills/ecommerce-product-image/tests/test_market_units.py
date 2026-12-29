@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -65,6 +66,35 @@ class MarketMeasurements(unittest.TestCase):
         ]:
             self.assertEqual(localize(source, {"market": "DE"}), target)
 
+    def test_prefer_supplied_units_without_conversion(self):
+        cases = [
+            ("20 FT (6 m)", "20 FT", "6 m"),
+            ("6 m / 20 FT", "20 FT", "6 m"),
+            ("1.50 lb | 700 g", "1.50 lb", "700 g"),
+            ("500 mL（16 fl oz）", "16 fl oz", "500 mL"),
+            ("1/2 inch (1,30 cm)", "1/2 inch", "1,30 cm"),
+            ("168 cm (5 ft 6 in)", "5 ft 6 in", "168 cm"),
+            ("5 × 10 in (13 × 25 cm)", "5 × 10 in", "13 × 25 cm"),
+            ("2.50 m (8.00 ft)", "8.00 ft", "2,50 m"),
+        ]
+        with patch(
+            "market_units.quantity",
+            side_effect=AssertionError("unexpected recalculation"),
+        ):
+            for raw, us, de in cases:
+                with self.subTest(raw=raw):
+                    self.assertEqual(localize(raw, {"market": "US"}), us)
+                    self.assertEqual(localize(raw, {"market": "DE"}), de)
+
+    def test_fallback_per_measurement(self):
+        self.assertEqual(
+            localize("20 FT (6 m) total, 2 m each", {}), "20 FT total, 6.56 ft each"
+        )
+        self.assertEqual(
+            localize("20 FT (6 m) total, 6 ft each", {"market": "DE"}),
+            "6 m total, 1,83 m each",
+        )
+
     def test_explicit_units(self):
         self.assertEqual(
             localize("1 in", {"market": "US", "display_units": "metric"}), "2,54 cm"
@@ -89,7 +119,7 @@ class MarketMeasurements(unittest.TestCase):
             for site in ("US", "DE"):
                 self.assertEqual(localize(text, {"market": site}), text)
         self.assertEqual(localize("3 m", {"market": "Amazon UK"}), "3 m")
-        for text in ("5 cm (8 in)", "1,000 cm", "1/0 in", "1,000.00 cm"):
+        for text in ("1,000 in", "1/0 in", "1,000.00 in"):
             with self.assertRaises(ValueError):
                 localize(text, {"market": "DE"})
 
