@@ -1,4 +1,4 @@
-# web-access（跨平台 · Antigravity & Codex 适配版 3.3.8）
+# web-access（跨平台 · Antigravity & Codex 适配版 3.4.0）
 
 <a id="update"></a>
 **更新本技能**：按[仓库统一更新协议](https://github.com/goEdward/agent-skills/blob/main/README.md#update-protocol)执行。本地有仓库时先读根 README 的同名章节。先核对来源和各客户端已装清单，再拉取、按原模式预览和刷新挂载及受管规则，保护个人配置，验证并汇报。不要只复制文件或用单项 `--only` 代替完整清单。
@@ -50,9 +50,9 @@
 
 触发回归用“帮我查一下这篇官方文档中的费率表”验证联网选源，用“把下面这段文字改得简短些”验证离线跳过，用“只整理给定 HTML，不要联网”验证离线处理。
 
-## 3.2.3 可选 AI 搜索 API
+## 3.4.0 多源搜索
 
-命令行默认只查 Exa，配置 auto 才自动回退到 Tavily。仅在确需交叉验证时并发。密钥存于仓库外的 `~/.web-access/config.env`，安装器只检查服务商是否配置，不显示密钥。见[搜索 API 回退规则](references/search-source-routing.md#可选-ai-搜索-api-回退)。
+原生搜索优先。统一 API 默认并发 Keenable 与 Exa，去重后非聚合页少于 3 条时补查 Tavily，深度调查可三家并发。见[搜索 API 回退规则](references/search-source-routing.md#可选-ai-搜索-api-回退)。
 
 ## 3.2.4 亚马逊卖家经验来源覆盖
 
@@ -103,7 +103,7 @@ Browser MCP 无偏好时，单实例自动使用，多实例由 AI 列出名称�
 - **macOS / Linux**：`~/.web-access/config.env`
 - **Windows**：`%USERPROFILE%\.web-access\config.env`
 
-配置 AI 搜索时填写 `EXA_API_KEY` 与 `TAVILY_API_KEY`。命令行沿用 `WEB_ACCESS_SEARCH_PROVIDER`（缺省 `exa`）。`exa`、`tavily` 只查指定服务，`auto` 按 Exa、Tavily 顺序使用已配置服务，失败或没有可用结果才回退。显式并发需由用户请求或问题确实需要交叉核验时使用。不要将密钥复制到仓库、Skill 提示词或终端参数。
+在上述仓库外文件中按需填写 `KEENABLE_API_KEY`、`EXA_API_KEY`、`TAVILY_API_KEY`。Keenable 无密钥时走匿名搜索，受 IP 和域名限制。旧配置保留原选择，启用新默认请将 `WEB_ACCESS_SEARCH_PROVIDER` 改为 `parallel`。不要把密钥放进仓库、提示词或命令行参数。
 
 新设备部署时，可运行仓库根目录的 `python3 setup.py --only web-access --init-secrets`（仅在 `~/.web-access/config.env` **不存在**时由 `templates/config.env.template` 创建），再按本机浏览器实际路径填写。个人私密站点经验可放 `~/.web-access/site-patterns/`（同名优先于仓库内置经验）。
 

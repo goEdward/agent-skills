@@ -6,7 +6,7 @@ description: >
   也支持查找本人的浏览器历史和书签。纯离线处理不自动触发。
 metadata:
   author: 一泽Eze
-  version: "3.3.8"
+  version: "3.4.0"
   upstream: "eze-is/web-access v2.6.0 (d173a759), selectively merged"
   repository: "https://github.com/goEdward/agent-skills"
   source_path: "skills/web-access"
@@ -27,7 +27,7 @@ metadata:
 - 仅给产品或模型名按官方原文简介。实现按需查扩展，选型逐项查实测和失败案例。
 - 分题选词，开放题宽搜读样本，偏题结合原词补查。泛论坛默认尝试两个独立社区，核对原文与反例。
 - 简单事实且权威出处明确时直查原文。价格/费用/政策/额度/期限及易变步骤，按对象和操作核对官方原文、条件及例外，勿凭摘要定论。仅限指定来源不扩搜，必查须覆盖，优先可补源。先查指定链接/站内/API/RSS，无果才用 AI 搜索并核原文。来源选择不明确、体验/比较或高风险主张时读[来源指南](references/search-source-routing.md)。亚马逊卖家实操/申诉读[讨论指南](references/amazon-seller-discussions.md)（纯规则/买家不扩）。
-- 普通公开查询先查原生搜索（`search_web`）；不可用见来源指南的 AI 搜索回退。跨源核验才并发批查；静态直读用 `fetch-clean.mjs`。时效加 `--no-cache`。
+- 普通公开查询先查原生搜索（`search_web`）；不可用按来源指南调用 `search-api.mjs`（默认双源并发，深度调查用 `deep`）。跨源核验才并发批查；静态直读用 `fetch-clean.mjs`。时效加 `--no-cache`。
 - 登录评论用浏览器，预览不计精读。见[抽样补读](references/reading.md)。
 - 交互/动态/登录读[浏览器操作](references/access-details.md)。个人规则优先，默认优先 Browser MCP（`browsermcp`，单行 <8KB），不可用回退本地 CDP，除非指定不用内置浏览器（读[CDP](references/cdp-api.md)）。禁绕反爬启浏览器；只用新页，用完清理，等登录除外。
 - 缺正文且疑似动态加载，无等效原文须按浏览器规则补读一次核验，仍缺则说明且不计精读。

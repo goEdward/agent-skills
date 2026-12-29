@@ -97,10 +97,7 @@
 
 ## 可选 AI 搜索 API 回退
 
-- 原生搜索工具在会话中缺失时，或本轮已明确失败时，不重复等待。先检查已知 URL 和来源专用公开 API。来源未指定而需要浅搜发现、或指定来源专用检索不可用时，若已配置 key，运行 `node scripts/search-api.mjs`，从 stdin 传入 JSON `{ "query": "..." }`。
-- Exa 为默认首选，当前官方免费计划写明每月 10 美元额度，约 2,500 次 Lite 搜索。Tavily 为备用，当前免费计划写明每月 1,000 API credits。额度会变化，维护时复核官网。[Exa 价格](https://exa.ai/pricing) · [Exa Search API](https://docs.exa.ai/reference/search) · [Tavily 价格](https://www.tavily.com/pricing) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
-- 调用示例：`printf '%s' '{"query":"公开主题"}' | node scripts/search-api.mjs`。查询通过 stdin 传入，不放在进程参数里。只发送可公开查询的最少文本。
-- 命令行优先使用输入的 `provider`，否则沿用 `WEB_ACCESS_SEARCH_PROVIDER`（缺省 `exa`）。`exa`、`tavily` 只查指定服务。`auto` 按 Exa、Tavily 顺序使用已配置服务，失败或没有可用结果才回退。仅在问题开放、需要独立交叉核验或结果分歧会改变判断时，才显式并发两个已配置服务。不要把两个 API 当每次查询的固定动作。
-- 回执中 `noResults` 按服务区分原始零命中（`empty`）与筛后为空（`filtered`）。同时检查 `priorErrors` 或 `errors`，响应异常（`invalid_response`）不算零命中。
-- API key 只从仓库外的 `~/.web-access/config.env` 读取，字段为 `EXA_API_KEY` 与 `TAVILY_API_KEY`。仓库模板只含空值。结果只用于发现候选来源，重要主张再读取原始页面核实。不要将账号、个人资料、私密 URL 或内部信息发送给搜索服务。
-- API 未配置或两家都失败时，已知 URL 仍可直读，已知站点仍可用其公开 API、RSS 或站内搜索。需要广泛发现时，只有浏览器可控且符合站点规则才使用浏览器搜索。若原生搜索、AI 搜索和浏览器都不可用，停止发现新来源；稳定知识可直接回答并标明未联网核实，时效或证据型问题要说明阻塞并缩小结论，必要时请用户给 URL、页面正文或截图。遇到验证码、限流、权限拒绝时不绕过。
+- 已知原文和指定来源专用路径优先。原生搜索不可用、失败或深度交叉核验需要补源时，从 stdin 给 `node scripts/search-api.mjs` 传 JSON，例如 `{"query":"公开主题","site":"example.org"}`。可省略 `site`，限站时填单个域名。只发最少公开关键词，禁止账号、个人资料、内部信息和私密 URL。站点专用流程优先，禁止用搜索代替受限页面抓取。
+- `provider` 优先于仓库外 `~/.web-access/config.env` 的 `WEB_ACCESS_SEARCH_PROVIDER`。默认 `parallel` 并发 Keenable 与 Exa，去重后非聚合页少于 3 条再补 Tavily。深度调查用 `deep` 三家并发。可单选 `keenable`、`exa`、`tavily`。旧 `auto` 保留 Exa → Tavily 顺序回退，`both` 保留这两家并发。
+- [Keenable](https://docs.keenable.ai/api-reference/search) 无 `KEENABLE_API_KEY` 时使用免密搜索，设置排除域避免 URL 自动转抓取。新模式跳过未配置 `EXA_API_KEY` 或 `TAVILY_API_KEY` 的服务。密钥只填仓库外配置，遇权限或限流不绕过。
+- `stats` 列各引擎耗时、命中和独有 URL 数。`pageType` 只是路径提示。`errors` 或 `priorErrors` 为失败，`noResults` 区分空结果和过滤后为空。多家命中同一出处只算一份证据。仅摘要要标明，关键结论核实原文。全部失败时依访问规则尝试可用的公开原文或浏览器，说明缺口。

@@ -71,8 +71,8 @@ test('reads provider keys and preference from external config.env', t => {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, '.web-access'));
   fs.writeFileSync(path.join(home, '.web-access', 'config.env'),
-    'WEB_ACCESS_SEARCH_PROVIDER=auto\nEXA_API_KEY=exa-test-key\nTAVILY_API_KEY=tavily-test-key\n', { mode: 0o600 });
-  assert.deepEqual(searchConfig(home), { exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key', preference: 'auto' });
+    'WEB_ACCESS_SEARCH_PROVIDER=auto\nKEENABLE_API_KEY=demo\nEXA_API_KEY=exa-test-key\nTAVILY_API_KEY=tavily-test-key\n', { mode: 0o600 });
+  assert.deepEqual(searchConfig(home), { keenableKey: 'demo', exaKey: 'exa-test-key', tavilyKey: 'tavily-test-key', preference: 'auto' });
 });
 
 function replay(provider, ...responses) {
@@ -121,4 +121,75 @@ test('deduplicate tracking variants without dropping versions, routes or useful 
     assert.equal(output.results[0].snippet, 'Passage');
     assert.equal(output.results[0].url, url);
   }
+});
+
+function ok(...results) {
+  return { ok: true, status: 200, json: async () => ({ results }) };
+}
+
+test('default starts both searches before either resolves, then counts distinct sources', async () => {
+  const calls = [];
+  const pending = [];
+  const output = searchWeb('site:example.org topic', {
+    keenableKey: 'demo', exaKey: 'second', tavilyKey: 'third',
+    fetchImpl: (url, opts) => new Promise(resolve => {
+      calls.push({ url, ...opts, body: JSON.parse(opts.body) });
+      pending.push(resolve);
+    }),
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, 'https://api.keenable.ai/v1/search');
+  assert.equal(calls[0].headers['x-api-key'], 'demo');
+  assert.equal(calls[0].redirect, 'error');
+  assert.ok(calls[0].body.exclude_domains.length);
+  assert.equal(calls[0].body.site, 'example.org');
+  assert.equal(calls[0].body.query, 'topic');
+  assert.deepEqual(calls[1].body.includeDomains, ['example.org']);
+  const shared = { url: 'https://example.org/a', snippet: 'hello', published_at: '2026-01-02' };
+  pending[0](ok(shared, { url: 'https://example.org/p/1' }));
+  pending[1](ok(shared, { url: 'https://sub.example.org/b' }, { url: 'https://notexample.org/' }));
+  const data = await output;
+  assert.equal(data.results.length, 3);
+  assert.equal(data.results[0].snippet, 'hello');
+  assert.equal(data.results[0].publishedDate, '2026-01-02');
+  assert.equal(data.results[1].pageType, 'detail');
+  assert.deepEqual(data.results[0].providers, ['keenable', 'exa']);
+  assert.deepEqual(data.stats.map(s => s.unique), [1, 1]);
+  assert.equal(data.fallback, false);
+});
+
+test('supplement sparse or collection-only results once, even with partial failure', async () => {
+  const calls = [];
+  const data = await searchWeb('topic', { exaKey: 'demo', tavilyKey: 'demo', site: 'example.org',
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, ...opts });
+      if (url.endsWith('/public')) return ok(...[1,2,3].map(i => ({ url: 'https://example.org/search?q=' + i })));
+      if (url.includes('exa.ai')) return { ok: false, status: 429, json: async () => ({}) };
+      return ok({ url: 'https://example.org/user/profile/abc' });
+    } });
+  assert.equal(calls[0].headers['x-keenable-title'], 'web-access');
+  assert.equal(calls[0].headers['x-api-key'], undefined);
+  assert.deepEqual(JSON.parse(calls[2].body).include_domains, ['example.org']);
+  assert.equal(data.fallback, true);
+  assert.equal(data.errors[0].status, 429);
+  assert.equal(data.results.at(-1).pageType, 'profile');
+  assert.equal(data.stats.length, 3);
+});
+
+test('deep fans out once and explicit provider stays isolated', async () => {
+  const options = { exaKey: 'test', tavilyKey: 'test', fetchImpl: async () => ok() };
+  const data = await searchWeb('topic', { ...options, provider: 'deep' });
+  assert.deepEqual(data.stats.map(s => s.provider), ['keenable', 'exa', 'tavily']);
+  const single = await searchWeb('topic', { ...options, provider: 'keenable' });
+  assert.equal(single.stats.length, 1);
+  await assert.rejects(searchWeb('topic', { provider: 'keenable', keenableKey: 'secret',
+    fetchImpl: async () => { throw new Error('secret'); } }), /^Error: keenable search request failed$/);
+});
+
+test('reject direct fetch inputs and dedicated sites before any network requests', async () => {
+  let calls = 0;
+  for (const query of ['https://example.org/a', 'site:example.org/docs', 'example.org/foo', 'site:linux.do topic', 'site:wearesellers.com topic']) {
+    await assert.rejects(searchWeb(query, { fetchImpl: async () => { calls++; return ok(); } }));
+  }
+  assert.equal(calls, 0);
 });
