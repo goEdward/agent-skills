@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Normalize Amazon listing links and resolve routing without network access.
+
+Read one JSON object from stdin and write one JSON object to stdout. The input
+supports ``marketplace`` (US/DE), ``mode`` (consensus_only/target_anchored),
+``target_marked``, ``target_language`` (en/de), and an ordered ``links`` array.
+Each link supports ``url``, ``role`` (competitor/main/target), ``resolved_url``
+for a browser-verified Amazon destination, ``page_read`` and ``child_asin`` from
+visible page verification. Run once before fetch for canonical URL deduplication
+and proposed routing, and again after fetching so selected child ASINs and
+marketplace are verified. A page-derived ``child_asin`` is accepted only when
+``page_read`` is true. ``needs_more_competitors`` and ``needs_target`` are
+blocking intake questions and must be handled before listing generation.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from urllib.parse import urlsplit
+
+
+MARKETPLACES = {"US": ("amazon.com", "en_US"), "DE": ("amazon.de", "de_DE")}
+HOST_MARKETS = {
+    name: marketplace
+    for marketplace, (host, _) in MARKETPLACES.items()
+    for name in (host, f"www.{host}", f"m.{host}")
+}
+SHORT_HOSTS = {"a.co", "amzn.to", "amzn.eu"}
+ASIN = re.compile(r"[A-Z0-9]{10}")
+PRODUCT_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?=/|$)", re.I)
+SHORT_PATH = re.compile(r"/(?:d/)?[A-Za-z0-9_-]+/?")
+ROLES = ("competitor", "main", "target")
+MODES = ("consensus_only", "target_anchored")
+
+
+def public_link(value):
+    """Return a query-free URL, optional marketplace, and optional path ASIN."""
+    if not isinstance(value, str):
+        return None
+    try:
+        url = urlsplit(value.strip())
+        if url.scheme not in ("http", "https") or url.username or url.password or url.port:
+            return None
+    except ValueError:
+        return None
+    host = url.hostname
+    marketplace = HOST_MARKETS.get(host)
+    if marketplace and (product := PRODUCT_PATH.search(url.path)):
+        asin = product[1].upper()
+        return f"https://www.{MARKETPLACES[marketplace][0]}/dp/{asin}", marketplace, asin
+    if host in SHORT_HOSTS and SHORT_PATH.fullmatch(url.path):
+        return f"https://{host}{url.path.rstrip('/')}", None, None
+    return None
+
+
+def link_record(item, number, mode):
+    original = public_link(item.get("url"))
+    if original is None:
+        return None
+    if "resolved_url" in item:
+        resolved = public_link(item["resolved_url"])
+        if resolved is None or resolved[1] is None:
+            return None
+    else:
+        resolved = original
+    url, marketplace, requested_asin = resolved
+    page_read = item.get("page_read") is True and marketplace is not None
+    child_asin = item.get("child_asin", "")
+    if not isinstance(child_asin, str) or (child_asin and not ASIN.fullmatch(child_asin)):
+        raise ValueError(f"link {number}: invalid confirmed child ASIN")
+    child_asin = child_asin if page_read else ""
+    role = item.get("role", "main" if number == 1 else "competitor")
+    if role not in ROLES:
+        raise ValueError(f"link {number}: unknown role")
+    if role == "target" and mode == "consensus_only":
+        role = "competitor"
+    read_url = url
+    if marketplace is not None:
+        read_url += f"?language={MARKETPLACES[marketplace][1]}"
+    return {
+        "numbers": [number], "role": role, "url": url, "read_url": read_url,
+        "marketplace": marketplace, "requested_asin": original[2],
+        "child_asin": child_asin or None, "page_read": page_read,
+    }
+
+
+def decide_marketplace(explicit, target_language, links):
+    if explicit is not None:
+        if explicit not in MARKETPLACES:
+            raise ValueError(f"unsupported marketplace: {explicit}")
+        return explicit, "explicit"
+    target_markets = {item["marketplace"] for item in links if item["role"] == "target" and item["page_read"]}
+    if len(target_markets) == 1:
+        return target_markets.pop(), "target_page"
+    if target_language == "de":
+        return "DE", "target_original"
+    if target_language == "en":
+        return "US", "target_original"
+    source_markets = {item["marketplace"] for item in links if item["marketplace"]}
+    if source_markets == {"DE"} and any(item["page_read"] for item in links):
+        return "DE", "german_pages"
+    return "US", "default"
+
+
+def plan(data):
+    inputs = data.get("links", [])
+    explicit_mode = data.get("mode")
+    if explicit_mode is not None and explicit_mode not in MODES:
+        raise ValueError(f"unknown mode: {explicit_mode}")
+    target_marked = data.get("target_marked") is True or any(item.get("role") == "target" for item in inputs)
+    mode = explicit_mode or ("target_anchored" if target_marked else "consensus_only")
+    groups = {}
+    unreadable_urls = []
+    for number, item in enumerate(inputs, 1):
+        record = link_record(item, number, mode)
+        if record is None:
+            unreadable_urls.append(number)
+            continue
+        key = (record["marketplace"], record["child_asin"] or record["url"].rsplit("/", 1)[-1])
+        if record["marketplace"] is None:
+            key = record["url"]
+        existing = groups.get(key)
+        if existing is None:
+            groups[key] = record
+            continue
+        preferred = record if record["page_read"] and not existing["page_read"] else existing
+        preferred["numbers"] = existing["numbers"] + record["numbers"]
+        preferred["role"] = max((existing["role"], record["role"]), key=ROLES.index)
+        groups[key] = preferred
+    links = list(groups.values())
+    target_language = data.get("target_language") if mode == "target_anchored" else None
+    marketplace, reason = decide_marketplace(data.get("marketplace"), target_language, links)
+    competitor_count = sum(item["role"] != "target" for item in links)
+    needs_more_competitors = mode == "consensus_only" and competitor_count < 2
+    needs_target = mode == "target_anchored" and not any(item["role"] == "target" and item["page_read"] for item in links)
+    return {"mode": mode, "marketplace": marketplace, "marketplace_reason": reason,
+            "links": links, "unreadable_urls": unreadable_urls,
+            "needs_more_competitors": needs_more_competitors, "needs_target": needs_target}
+
+
+if __name__ == "__main__":
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        print(json.dumps(plan(data), ensure_ascii=True))
+    except (AttributeError, TypeError, ValueError) as error:
+        sys.exit(str(error))

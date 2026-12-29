@@ -36,6 +36,75 @@ consensus = load("consensus")
 kwfreq = load("kwfreq")
 validate_final = load("validate_final")
 pipeline = load("run_listing_pipeline")
+link_intake = load("link_intake")
+
+
+class LinkIntakeTests(unittest.TestCase):
+    def test_defaults_to_consensus_main_link_and_us(self):
+        result = link_intake.plan({"links": [
+            {"url": "https://www.amazon.com/dp/B000000001", "page_read": True, "child_asin": "B000000001"},
+            {"url": "https://www.amazon.com/dp/B000000002", "page_read": True, "child_asin": "B000000002"},
+        ]})
+        self.assertEqual(result["mode"], "consensus_only")
+        self.assertEqual(result["marketplace"], "US")
+        self.assertEqual([item["role"] for item in result["links"]], ["main", "competitor"])
+        self.assertFalse(result["needs_more_competitors"])
+
+    def test_unique_readable_german_competitors_select_de(self):
+        result = link_intake.plan({"links": [
+            {"url": "https://www.amazon.de/dp/B000000001", "page_read": True, "child_asin": "B000000001"},
+            {"url": "https://www.amazon.de/dp/B000000002", "page_read": True, "child_asin": "B000000002"},
+        ]})
+        self.assertEqual((result["marketplace"], result["marketplace_reason"]), ("DE", "german_pages"))
+
+    def test_mixed_competitors_keep_default_us_and_explicit_site_wins(self):
+        links = [
+            {"url": "https://www.amazon.de/dp/B000000001", "page_read": True, "child_asin": "B000000001"},
+            {"url": "https://www.amazon.com/dp/B000000002", "page_read": True, "child_asin": "B000000002"},
+        ]
+        self.assertEqual(link_intake.plan({"links": links})["marketplace"], "US")
+        self.assertEqual(link_intake.plan({"marketplace": "DE", "links": links})["marketplace_reason"], "explicit")
+
+    def test_target_marker_selects_target_mode_and_excludes_target_from_votes(self):
+        result = link_intake.plan({"target_marked": True, "links": [
+            {"url": "https://www.amazon.de/dp/B000000001", "role": "target", "page_read": True, "child_asin": "B000000001"},
+            {"url": "https://www.amazon.com/dp/B000000002", "page_read": True, "child_asin": "B000000002"},
+        ]})
+        self.assertEqual(result["mode"], "target_anchored")
+        self.assertEqual(result["marketplace"], "DE")
+        self.assertEqual(result["links"][0]["role"], "target")
+        self.assertTrue(result["needs_target"] is False)
+
+    def test_single_competitor_does_not_claim_consensus(self):
+        result = link_intake.plan({"links": [{"url": "https://www.amazon.com/dp/B000000001"}]})
+        self.assertTrue(result["needs_more_competitors"])
+
+    def test_duplicate_child_asin_deduplicates_and_merges_link_numbers(self):
+        result = link_intake.plan({"links": [
+            {"url": "https://www.amazon.com/dp/B000000001", "child_asin": "B000000001"},
+            {"url": "https://www.amazon.com/gp/product/B000000001", "child_asin": "B000000001", "page_read": True},
+            {"url": "https://www.amazon.com/dp/B000000002", "child_asin": "B000000002"},
+        ]})
+        self.assertEqual(len(result["links"]), 2)
+        self.assertEqual(result["links"][0]["numbers"], [1, 2])
+        self.assertEqual(result["links"][0]["role"], "main")
+        self.assertEqual(result["links"][0]["read_url"], "https://www.amazon.com/dp/B000000001?language=en_US")
+
+    def test_unresolved_short_link_carries_no_asin_or_marketplace(self):
+        result = link_intake.plan({"links": [{"url": "https://amzn.to/example"}]})
+        self.assertIsNone(result["links"][0]["marketplace"])
+        self.assertIsNone(result["links"][0]["child_asin"])
+        self.assertEqual(result["marketplace"], "US")
+
+    def test_explicit_target_mode_without_a_readable_target_blocks(self):
+        result = link_intake.plan({"mode": "target_anchored", "links": [
+            {"url": "https://www.amazon.com/dp/B000000001"},
+        ]})
+        self.assertTrue(result["needs_target"])
+
+    def test_unsupported_or_unsafe_urls_are_rejected(self):
+        for url in ("javascript:alert(1)", "https://user@example.org/", "https://www.amazon.co.uk/dp/B000000001"):
+            self.assertIsNone(link_intake.public_link(url))
 
 
 def failure_codes(data: dict[str, object]) -> set[str]:

@@ -44,12 +44,22 @@ to a fabricated distinction, target frequency or unsupported benefit.
 
 ## Decide which comparisons matter
 
-For links, deduplicate by marketplace and child ASIN before fetching. Verify
-the selected variation on the page, exclude the target from competitors and
+For links, default to `consensus_only`; link order does not establish product
+identity. Treat the first unmarked link as the main competitor for ordered
+comparison, then validate it against remaining distinct competitor listings.
+The main competitor remains one evidence record and supplies one vote. A lone
+competitor cannot establish consensus. Deduplicate identical canonical URLs and
+listings before reading; after reading, deduplicate by marketplace and confirmed
+child ASIN. Resolve short links only through the browser and accept a resolved
+destination only when it is a supported Amazon product page. Verify the
+selected variation on the page, exclude a marked target from competitors and
 keep the confirmed child ASIN in each competitor profile as `asin` (omit if
-unknown). Reuse the original fields from that read. History titles only locate
-pages. Check negation in context. Translated pages cannot establish native
-keyword usage for the marketplace.
+unknown). Reuse the original fields from that read. The page heading/title,
+About this item bullets, and separately labeled Item Highlights are distinct
+fields. Record Item Highlights as absent if the page does not expose them.
+Use product details or description as their own sources, never as missing-field
+substitutes. History titles only locate pages. Check negation in context.
+Translated pages cannot establish native keyword usage for the marketplace.
 
 Deduplicate repeated records of the same listing or variation. Classify by
 form and buyer intent before mining terms. Record one reason per tier choice.

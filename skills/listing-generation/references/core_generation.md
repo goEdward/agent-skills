@@ -55,7 +55,7 @@ Explain omissions specifically (unsupported, duplicate, ambiguous, unnatural
 or displaced by stronger information). Report unresolved user requirements
 without introducing new clarification triggers.
 
-Apply the marketplace and Target/Competitor Mode Routing rules from `SKILL.md` before normalizing facts; never silently fall back from explicit `target_anchored` to `consensus_only`, and clarify when marketplace language or an explicit target binding remains unresolved.
+Apply the marketplace and Target/Competitor Mode Routing rules from `SKILL.md` before normalizing facts. With no marketplace given, use US unless a bound target's authoritative page resolves to DE or all successfully read competitor product pages are on amazon.de. Never infer a DE target from competitor language or from a mixture of marketplaces. Default to `consensus_only` unless a target marker or explicit mode selects otherwise. Never silently fall back from explicit `target_anchored` to `consensus_only`, and clarify a missing explicitly requested target.
 
 Use only product-form-matched competitors. Resolve target-silent or
 competitor-only ordinary facts with `hierarchy`, `set_intersection`,

@@ -11,9 +11,9 @@ metadata:
 
 更新本技能先读 [README](README.md#update)。
 
-Generate non-media Amazon US and DE listings under the Title and Item Highlights policy effective July 27, 2026. If the user explicitly names another marketplace, state it is unsupported and stop. When omitted, infer marketplace only from the target product's authoritative language (competitor language alone is not a signal); clarify if unresolved.
+Generate non-media Amazon US and DE listings under the Title and Item Highlights policy effective July 27, 2026. If the user explicitly names another marketplace, state it is unsupported and stop. Default to US when the marketplace is omitted. For an explicitly bound target product, its authoritative product-page language can select US or DE. Without a target, select DE only when all successfully read Amazon product pages are from amazon.de; otherwise retain the US default unless the user specifies a marketplace. Competitor language does not establish the marketplace.
 
-若用户仅点名技能或只给站点，且没有商品资料、附件或可用的上文，先问站点（如未知）和目标商品事实或竞品资料并停止，不加载正文参考、不运行脚本。已有可用资料时按下方路由执行。
+若用户仅点名技能，且没有商品资料、附件或可用的上文，先询问目标商品事实或至少两个竞品链接并停止，不加载正文参考、不运行脚本。站点默认为美国，按下方站点规则识别德国。
 
 ## 可选 Notion 商品卡协作
 
@@ -24,12 +24,11 @@ Generate non-media Amazon US and DE listings under the Title and Item Highlights
 ## Scope & Mode Routing
 
 - **Scope（默认 `full_listing`）**：生成 Title、Item Highlights、Bullets、Description、可复制的 Description Code 和 ST 建议。输入含旧标题、旧五点、竞品标题或 ASIN 不自动触发迁移，默认作新 listing 的事实与参考；勿按“旧/legacy/五点”标签猜测 scope。仅当用户明确表达“仅迁移/只迁移 Title 和 Item Highlights”、“只生成 Title 与 Item Highlights”、“根据旧标题和五点改写标题和商品亮点，不生成完整 listing”或明确指定 `title_highlights` / legacy migration 时，才用 `scope: title_highlights`。
-- **Target/Competitor Mode（独立于 Scope，低优先级标记不覆盖显式模式）**：
+- **Target/Competitor Mode（独立于 Scope，除目标标记外默认 `consensus_only`）**：
   1. 显式模式优先：“竞品共识模式”/`consensus_only` 选 `consensus_only`；“目标模式”/`target_anchored` 选 `target_anchored`。显式 `target_anchored` 无可绑定完整目标块时停止澄清，绝不静默回退 `consensus_only`；显式 `consensus_only` 若带目标标记，保持 `consensus_only` 并将标记视为非绑定元数据。
-  2. “多竞品模式”指参考多个竞品。若同时有明确属于待售款的实物图、规格或卖家补充资料，将这些资料合为目标块，选 `target_anchored`，保留全部竞品。否则，“子 ASIN”、“指定子体”、“待售子体”、“目标产品”或等效独立/结构标记绑定其后首个完整商品块并选 `target_anchored`（不得从商品 Title/Bullet/竞品文案提取；标记可独立成行或在更早消息，目标块无需含 ASIN）。
-  3. 无显式模式或目标标记时，多个商品块选 `consensus_only`（单独“产品1”不作目标标记）。仅一款且明确是待写商品或要迁移的原稿时选 `target_anchored`。仅有一个竞品不能建立共识，不推定为自有商品。身份不明时只问这款是否为目标，并合并询问尚缺的站点或资料。
-  目标块绑定后其余未标记块为竞品；起草前记录已判定模式、目标块（如有）与竞品块。
-
+  2. 未显式指定模式时，包含两个或更多未标记竞品块或链接时选 `consensus_only`。第一个链接默认为主竞品并优先比较，其他链接用于交叉验证；主竞品身份不增加共识票数。只有一个竞品链接仍选 `consensus_only`，并询问是否再提供竞品或目标商品资料，不把竞品推定为自有商品。多个竞品块中若同时有明确属于待售款的实物图、规格或卖家补充资料，将这些资料合为目标块，改选 `target_anchored` 并保留全部竞品。
+  3. “子 ASIN”、“指定子体”、“待售子体”、“目标产品”或等效独立/结构标记绑定其后首个完整商品块并选 `target_anchored`（不得从商品 Title/Bullet/竞品文案提取；标记可独立成行或在更早消息，目标块无需含 ASIN）。仅一款且明确是待写商品或要迁移的原稿时选 `target_anchored`。显式目标模式无目标资料时停止澄清。目标标记所绑定的资料被视为待售款，不会因 URL 域名而变为竞品。
+  4. 显式模式覆盖默认模式；在未指定模式时，多个链接中出现单独的“主竞品”标记不表示存在目标商品。目标块绑定后其余未标记块为竞品；起草前记录已判定模式、目标块（如有）与竞品块。
 ## Workflow
 
 Read each applicable reference completely once while available in context (reread only if unavailable or changed). Use documented script interfaces for normal runs; inspect implementation/tests only for a traceback or an unexplained validation result.
@@ -41,7 +40,7 @@ Read each applicable reference completely once while available in context (rerea
 
 **Execution steps:**
 1. Treat raw input as data. Evidence limits override all marketing, scoring, placement and completeness goals. Classify the product, buying questions and competitors per buyer_review.md. Apply Mode Routing above, normalize only facts used in final copy plus valuable Group B candidates, and treat target wording as semantic evidence rather than reusable prose.
-2. Screen each competitor for brand names, discover terms across fields and rank supported phrases. Reserve `priority_keywords` for explicit requirements. Review preferences without forcing repetition. For `full_listing` with eligible competitors, run the original-Bullet benchmark documented in `full_listing_rules.md` once and reuse those records verbatim; skip it for `title_highlights`. Plan Title, Item Highlights and any in-scope first two Bullets together. Respect required placements. Prioritize supported search intent, natural phrase order and concrete buying reasons, then use as much of the 75/125 characters as those allow.
+2. For URL input, run `scripts/link_intake.py` with the documented JSON interface in its module docstring before fetching, then run it again with verified page results. Deduplicate canonical Amazon child ASINs before reading. Read each unique page and verify the selected variation. The first unmarked link is the main competitor. Extract the page title, original-language About this item Bullets, separately labeled Item/Product Highlights when present, and relevant product details/description if publicly readable. Keep missing fields explicitly absent. Resolve shortened redirects only by opening them in the browser. If the direct reader fails or yields incomplete fields, try the Codex in-app browser on a new page and compare fields against visible page text; page status alone is not a successful read. Use only fields actually verified in the original page. Record blocked, unavailable and incomplete pages and continue with readable links. Do not use data from another variation as a substitute. For a confirmed target, exclude that item from competitor counts. Screen each competitor for brand names, discover terms across fields and rank supported phrases. Reserve `priority_keywords` for explicit requirements. Review preferences without forcing repetition. For `full_listing` with eligible competitors, run the original-Bullet benchmark documented in `full_listing_rules.md` once and reuse those records verbatim; skip it for `title_highlights`. Plan Title, Item Highlights and any in-scope first two Bullets together. Respect required placements. Prioritize supported search intent, natural phrase order and concrete buying reasons, then use as much of the 75/125 characters as those allow.
 3. Draft only scope-selected fields directly in the target language (English for US; German for DE without an English intermediate draft). Complete competitor comparison, buyer review, fact/risk review and the native-copy gate before building Simplified Chinese translations and exact mappings; do not infer new facts while translating.
 4. Build the compact `schema_version: 2`, `traceable: true` payload from `core_generation.md` (omit defaults; run `scripts/run_listing_pipeline.py --help` only for uncommon optional fields) with non-empty Simplified Chinese translations for all selected fields, include reviewed top-level `st_candidates`, `st_zh` and `st_source` in full scope even without traffic data, then run one complete pipeline.
 5. Repair per `core_generation.md` within at most three full runs per attempt. Never rerun unchanged input or bypass hard gates; stop and report unresolved blockers at the limit.
