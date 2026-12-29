@@ -7,14 +7,31 @@ from project import config, digest, read, require
 
 def scope(root, name, spec):
     plan = read(root / "analysis/image_plan.json")
+    cfg = config(root)
     data = [
         plan,
         list(plan["shots"]),
         name,
         spec["model"],
         spec["base_url"],
-        config(root)["budget"],
+        cfg["budget"],
     ]
+    from market_units import labels_for
+
+    localized = {
+        k: labels_for(v, cfg)
+        for k, v in plan["shots"].items()
+        if v.get("approved_labels")
+    }
+    if (
+        cfg.get("market") != "Amazon US"
+        or cfg.get("display_units", "auto") != "auto"
+        or any(
+            labels != plan["shots"][k]["approved_labels"]
+            for k, labels in localized.items()
+        )
+    ):
+        data.append([cfg.get("market"), cfg.get("display_units", "auto"), localized])
     updates = root / "analysis/feature_updates.json"
     if updates.exists():
         data.append(read(updates))

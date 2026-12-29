@@ -2,6 +2,10 @@
 
 面向 Codex、Antigravity 和 Claude Code 的共享 Agent Skill。优先 Amazon US。适合从手机实拍做白底图、场景图、宽高尺寸图、Listing 策划及验收。只用配置的外部生图接口制作整图。支持首张风格验证、参考图按任务选择、分批并发、整套评分与总览。识图、竞品归纳、商业策划和最终视觉判断由具备看图能力的宿主 Agent 执行。
 
+## 站点与单位
+
+未指定站点时按美国站制作，新增标注默认使用 in、ft、oz、lb、fl oz 等美制单位。德国站使用 mm、cm、m、g、kg、mL、L 等公制单位和小数逗号。按目标站点自动换算常见规格，适用于 Listing、单张修改和 A+。保留原始测量记录与实物印刷内容。详见[换算与复核](references/marketplaces.md)。
+
 ## 断点续做
 
 在已有项目中先执行 `python scripts/product.py -p P resume --brief`。预览和恢复均不调用生图接口。完整记录保存在项目内。遇到会话或图片接口报错时见[恢复与轻量审阅](references/recovery.md)。

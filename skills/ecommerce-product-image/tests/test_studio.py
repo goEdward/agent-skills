@@ -145,6 +145,15 @@ class Studio(unittest.TestCase):
         text = prompt(self.root, slot, *job(self.root, slot))
         self.assertIn("12 in", text)
         self.assertNotIn("No text", text)
+        from providers.preflight import scope
+
+        spec = {"model": "test", "base_url": "https://example.invalid"}
+        before = scope(self.root, "gemini", spec)
+        cfg = read(self.root / "settings.json")
+        cfg["market"] = "Amazon DE"
+        save(self.root / "settings.json", cfg)
+        self.assertNotEqual(scope(self.root, "gemini", spec), before)
+        self.assertIn("30,48 cm", prompt(self.root, slot, *job(self.root, slot)))
 
     def test_retry_only_before_post(self):
         from unittest.mock import patch
@@ -647,7 +656,13 @@ class Studio(unittest.TestCase):
         folder = self.root / "candidates/selection"
         folder.mkdir(exist_ok=True)
         for slot in slots:
-            self.edit(slot, ready=True, alt='item "demo"', headline="<test>")
+            self.edit(
+                slot,
+                ready=True,
+                alt='item "demo" 2.54 cm',
+                headline="<test>",
+                body="25.4 cm",
+            )
             row = job(self.root, slot)[1]
             self.assertEqual(row["tier"], "premium")
             Image.new("RGB", tuple(row["size"]), "crimson").save(
@@ -657,6 +672,10 @@ class Studio(unittest.TestCase):
         for device in ("desktop", "mobile"):
             html = (out / (device + ".html")).read_text(encoding="utf8")
             self.assertIn("&lt;test&gt;", html)
+            self.assertIn("10 in", html)
+            self.assertIn("1 in", html)
+            self.assertNotIn(" cm", html)
+            self.assertEqual(read(out / "copy.json")[slots[0]]["body"], "10 in")
             self.assertEqual(html.count("<article>"), 6)
             self.assertIn('src="' + device + "/A-PLUS-", html)
         self.assertIn('src="desktop/A-PLUS-03.jpg"', html)

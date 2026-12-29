@@ -2,8 +2,9 @@
 
 from math import ceil
 
+from market_units import labels_for
 from PIL import Image, ImageDraw, ImageFont
-from project import digest, job, picture, read, require, save
+from project import config, digest, job, picture, read, require, save
 from studio import check
 
 WEIGHTS = {
@@ -64,9 +65,15 @@ def board(root):
 
     features = optional(root, "analysis/feature_updates.json")
     decisions = optional(root, "analysis/decisions.json")
+    cfg = config(root)
+    labels = {
+        k: labels_for(v, cfg) for k, v in slots.items() if v.get("approved_labels")
+    }
     key = digest(
         [
             list(slots),
+            cfg["market"],
+            labels,
             plan,
             features,
             decisions,
@@ -79,6 +86,8 @@ def board(root):
             f,
             {
                 "id": key,
+                "market": cfg["market"],
+                "expected_labels": labels,
                 "scores": dict.fromkeys(WEIGHTS),
                 "collection": dict.fromkeys(CHECKS) if len(slots) > 1 else {},
                 "features": dict.fromkeys(features),

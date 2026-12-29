@@ -698,6 +698,11 @@ def prompt(root, slot, s, row):
         not labels or (not bg and row["kind"] not in (*HERO, "white")),
         "no labels on hero",
     )
+    from market_units import labels_for
+
+    if labels:
+        labels = labels_for(row, cfg)
+        row = dict(row, approved_labels=labels)
     lettering = (
         "Render only these exact labels, once each. No watermark. "
         + json.dumps(labels, ensure_ascii=False)
@@ -814,6 +819,15 @@ def prompt(root, slot, s, row):
         from revisions import edit_prompt
 
         data = edit_prompt(row)
+    if labels:
+        from market_units import market_code
+
+        system = {
+            "US": "US customary units and decimal points",
+            "DE": "metric units and decimal commas",
+        }.get(market_code(cfg))
+        if system:
+            data += f"\nUse {system} for added measurements. Render only the approved labels. Do not add conversions or alter markings printed on the physical product."
     if not bg and s.get("updates"):
         from features import instructions
 

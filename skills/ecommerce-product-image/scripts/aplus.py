@@ -6,7 +6,8 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from project import HOME, digest, job, read, require, save, snapshot, valid_slot
+from market_units import localize
+from project import HOME, config, digest, job, read, require, save, snapshot, valid_slot
 
 RATIOS = {
     (1464, 600): "21:9",
@@ -113,6 +114,7 @@ def build_pages(root, out):
 
     plan = read(root / "analysis/image_plan.json")
     groups, copy = {}, {}
+    cfg = config(root)
     for slot, item in plan["shots"].items():
         if item["kind"] != "a-plus":
             continue
@@ -130,7 +132,7 @@ def build_pages(root, out):
         (out / row["device"]).mkdir(exist_ok=True)
         copyfile(path, out / row["device"] / (slot + ".jpg"))
         copy[slot] = {
-            k: row[k]
+            k: localize(row[k], cfg) if k in ("headline", "body", "alt") else row[k]
             for k in (
                 "tier",
                 "module",
