@@ -194,7 +194,7 @@ class Contracts(unittest.TestCase):
             self.assertEqual(row["model"], model)
             self.assertEqual(row["protocol"], protocol)
             self.assertEqual(row["auth"], {"type": "bearer"})
-            self.assertEqual(row["timeout_seconds"], 300)
+            self.assertEqual(row["timeout_seconds"], 120)
             self.assertEqual(row["api_key_env"], "IMAGE_API_KEY")
             self.assertTrue(row["enabled"])
             self.assertEqual(row["base_url"], "")

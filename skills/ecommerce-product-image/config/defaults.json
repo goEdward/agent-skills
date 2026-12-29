@@ -1,8 +1,8 @@
 {
   "market":"Amazon US", "language":"en-US", "size":[2000,2000],
-  "angle_limit":5, "quality_threshold":85, "max_rework":3,
+  "angle_limit":5, "quality_threshold":85, "max_rework":2,
   "budget":{"mode":"standard","max_images_per_task":null,"max_cost_per_task":null,
-    "max_cost_per_image":null,"max_retries_per_image":3,"max_parallel_requests":10,"reserve_images":0,
+    "max_cost_per_image":null,"max_retries_per_image":2,"max_parallel_requests":3,"reserve_images":0,
     "max_agent_tokens":null,"require_confirmation_over_budget":true},
-  "strategy":"auto","allow_upload":false
+  "max_request_bytes":1500000,"filename_keywords":"","strategy":"auto","allow_upload":false
 }

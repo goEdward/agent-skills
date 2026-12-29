@@ -6,6 +6,7 @@ import io
 import json
 import re
 import secrets
+import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -13,6 +14,8 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageOps
 from project import asset, config, digest, job, prompt, read, require, save, sha
+
+from providers.task import account, check_batch, task_lock
 
 PRIVATE = Path.home() / ".config" / "agent-secrets" / "ecommerce-product-image"
 
@@ -35,10 +38,25 @@ def profile(provider=None):
     )
     require(re.fullmatch(r"[\w.-]+", spec["model"]), "invalid model")
     require(
+        type(spec.get("timeout_seconds")) in (int, float)
+        and 0 < spec["timeout_seconds"] <= 3600,
+        "invalid response timeout",
+    )
+    require(
         spec["protocol"] == name and spec["auth"] == {"type": "bearer"},
         "unsupported protocol",
     )
     return name, spec
+
+
+class NotSent(OSError):
+    """Failure proven to precede handing any POST bytes to the socket."""
+
+    def __init__(self, phase, cause, attempts=0):
+        super().__init__(phase)
+        self.phase = phase
+        self.cause = type(cause).__name__
+        self.attempts = attempts
 
 
 class ProviderError(ValueError):
@@ -47,28 +65,42 @@ class ProviderError(ValueError):
 
 def send(spec, path, body, content_type="application/json", *, permit=None):
     require(permit is _CHECKED, "use the validated batch coordinator")
-    values = dict(
-        line.split("=", 1)
-        for line in (PRIVATE / "config.env")
-        .read_text(encoding="utf-8-sig")
-        .splitlines()
-        if "=" in line and not line.startswith("#")
-    )
-    key = values[spec["api_key_env"]].strip()
-    require(key and key.isascii() and key.isprintable(), "missing or invalid key")
-    conn = http.client.HTTPSConnection(
-        urlsplit(spec["base_url"]).netloc, timeout=min(10, spec["timeout_seconds"])
-    )
     try:
-        # A second connection is safe only before handing any POST bytes to the socket.
+        values = dict(
+            line.split("=", 1)
+            for line in (PRIVATE / "config.env")
+            .read_text(encoding="utf-8-sig")
+            .splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        key = values[spec["api_key_env"]].strip()
+        require(key and key.isascii() and key.isprintable(), "missing or invalid key")
+        timeout = spec["timeout_seconds"]
+        require(
+            type(timeout) in (float, int) and 0 < timeout <= 3600,
+            "invalid response timeout",
+        )
+        origin = urlsplit(spec["base_url"]).netloc
+    except (KeyError, ValueError, OSError, AttributeError) as exc:
+        raise NotSent("configuration", exc) from exc
+    for attempt in (1, 2):
+        try:
+            conn = http.client.HTTPSConnection(origin, timeout=10)
+        except (ValueError, http.client.InvalidURL) as exc:
+            raise NotSent("configuration", exc) from exc
         try:
             conn.connect()
-        except (ConnectionError, TimeoutError):
-            if not path.startswith("/v1beta/"):
-                raise
+            conn.sock.settimeout(timeout)
+            break
+        except ssl.SSLCertVerificationError as exc:
             conn.close()
-            conn.connect()
-        conn.sock.settimeout(spec["timeout_seconds"])
+            raise NotSent("certificate", exc, attempt) from exc
+        except (OSError, http.client.HTTPException) as exc:
+            conn.close()
+            if attempt == 2:
+                raise NotSent("connect", exc, attempt) from exc
+    # From here on even a write error can mean a partially transmitted POST.
+    try:
         conn.request(
             "POST",
             path,
@@ -102,7 +134,7 @@ def send(spec, path, body, content_type="application/json", *, permit=None):
         conn.close()
 
 
-def encode(root, s, k, origin, adaptive=False, edge=None):
+def encode(root, s, k, origin, adaptive=False, edge=None, *, opaque_jpeg=False):
     is_competitor = k.startswith("competitor_refs/")
     path = asset(root, s, k, "reference" if is_competitor else "product")
     h = s["hashes"][k]
@@ -118,10 +150,10 @@ def encode(root, s, k, origin, adaptive=False, edge=None):
         ),
         "competitor image cannot be disguised as a product photo",
     )
-    return encode_image(path, adaptive, edge)
+    return encode_image(path, adaptive, edge, opaque_jpeg=opaque_jpeg)
 
 
-def encode_image(path, adaptive, edge):
+def encode_image(path, adaptive, edge, *, opaque_jpeg=False):
     buf = io.BytesIO()
     with Image.open(path) as im:
         clean = ImageOps.exif_transpose(im).convert("RGBA")
@@ -130,7 +162,14 @@ def encode_image(path, adaptive, edge):
             require(type(edge) == int and edge >= 512, "invalid reference size")
             clean.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         fmt = "PNG"
-        if adaptive and im.format == "JPEG":
+        if adaptive and (
+            im.format == "JPEG"
+            or (
+                opaque_jpeg
+                and path.stat().st_size > adaptive
+                and clean.getextrema()[3] == (255, 255)
+            )
+        ):
             clean = clean.convert("RGB")
             clean.info.clear()
             clean.save(buf, "JPEG", quality=95, subsampling=0)
@@ -241,10 +280,12 @@ def unpack(name, response, ratio="1:1"):
         return result
 
 
-def directions(row):
+def directions(row, *, legacy=False):
     if row.get("revision"):
         return [""]
     values = row.get("variants")
+    if values is None and not legacy:
+        return [""]
     if values is None:
         extras = {"hero": 2, "important": 1, "standard": 0}[
             row.get("priority", "standard")
@@ -328,14 +369,22 @@ def visual_anchor(root, slot, name, spec, cache):
     return cache[key]
 
 
-def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
+def prepare(
+    root, slot, provider=None, *, original=False, anchor_cache=None, compact=None
+):
     if anchor_cache is None:
         anchor_cache = {}
     name, spec = profile(provider)
     base, sep, index = slot.partition("~")
     require(not sep or index in ("2", "3"), "invalid variant")
     s, row = job(root, base)
-    choices = directions(row)
+    ledger = root / "logs/live.json"
+    if compact is None:
+        compact = not ledger.exists() or not any(
+            r.get("slot") == slot and "encoding_version" not in r
+            for r in read(ledger).values()
+        )
+    choices = directions(row, legacy=not compact)
     n = int(index or "1")
     require(n <= len(choices), "unplanned variant")
     row = dict(row, variant_direction=choices[n - 1])
@@ -381,23 +430,47 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
     )
     if anchor:
         row["_anchor_index"] = count
-    text = prompt(root, slot, s, row)
-    per_ref = (
-        14_500_000 // max(1, count)
-        if anchor or target_image or row.get("art_direction")
-        else 0
+    ceiling = cfg.get("max_request_bytes", 1_500_000)
+    require(
+        type(ceiling) is int and 128_000 <= ceiling < 20_000_000,
+        "invalid encoded request limit",
     )
+    row["_use_composition"] = compact
+    text = prompt(root, slot, s, row)
+    edge = row.get("reference_edge")
+    if compact:
+        overhead = len(text.encode("utf8")) + 16384
+        available = ceiling - overhead
+        if name == "gemini":
+            available = available * 3 // 4
+        per_ref = available // max(1, count)
+        require(per_ref > 0, "shorten prompt or remove a reference")
+        if edge is None:
+            edge = 1440
+    else:
+        per_ref = (
+            14_500_000 // max(1, count)
+            if anchor or target_image or row.get("art_direction")
+            else 0
+        )
     images = [
-        encode(root, s, k, spec["base_url"], per_ref, row.get("reference_edge"))
+        encode(root, s, k, spec["base_url"], per_ref, edge, opaque_jpeg=compact)
         for k in refs
     ]
     if target_image:
-        images.insert(0, encode_image(root / target_image["file"], per_ref, None))
+        image = encode_image(
+            root / target_image["file"],
+            per_ref,
+            None,
+            opaque_jpeg=compact and not row.get("edit_mask"),
+        )
+        images.insert(0, image)
     if anchor:
-        edge = row.get("reference_edge")
-        cache_key = (anchor["token"], per_ref, edge)
+        cache_key = (anchor["token"], per_ref, edge, compact)
         if cache_key not in anchor_cache:
-            anchor_cache[cache_key] = encode_image(root / anchor["file"], per_ref, edge)
+            anchor_cache[cache_key] = encode_image(
+                root / anchor["file"], per_ref, edge, opaque_jpeg=compact
+            )
         images.append(anchor_cache[cache_key])
     mask = None
     if row.get("edit_mask"):
@@ -448,7 +521,6 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
         if isinstance(params, bytes)
         else json.dumps(params, ensure_ascii=False).encode()
     )
-    require(len(body) < 20_000_000, "request too large")
     info = {
         "slot": slot,
         "provider": name,
@@ -456,6 +528,8 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if compact:
+        info["encoding_version"] = 2
     if target_image:
         if mask is not None:
             info["edit_mask"] = row["edit_mask"]["sha256"]
@@ -468,16 +542,33 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
         info["visual_anchor"] = anchor
     if ratio != "1:1" or row["size"][0] != row["size"][1]:
         info.update(ratio=ratio, focus=focus, target=row["size"])
-    token_payload = (
-        {
-            "prompt": text,
-            "ratio": ratio,
-            "reference_hashes": [s["hashes"][k] for k in refs],
-        }
-        if name == "gpt_image"
-        else params
-    )
-    token = digest([root.name, info, path, token_payload])
+    # Bind the actual encoded references without the random multipart boundary.
+    payload_key = [text, images, ratio] if name == "gpt_image" else params
+    token = digest([root.name, info, path, payload_key])
+    if not compact:
+        cached = read(ledger)
+        if name == "gpt_image" and token not in cached:
+            # Older installations used original source hashes instead of encoded bytes.
+            legacy = {
+                "prompt": text,
+                "ratio": ratio,
+                "reference_hashes": [s["hashes"][k] for k in refs],
+            }
+            token = digest([root.name, info, path, legacy])
+        if token not in cached:
+            return prepare(
+                root,
+                slot,
+                name,
+                original=original,
+                anchor_cache=anchor_cache,
+                compact=True,
+            )
+    else:
+        require(
+            len(body) <= ceiling,
+            f"payload {len(body)} exceeds {ceiling} bytes; reduce references before sending",
+        )
     return token, info, spec, path, body, row["size"], text, content_type
 
 
@@ -535,8 +626,27 @@ def execute(root, request, *, permit=None):
             native_size=native_size,
             upscaled=im.width > native_size[0] or im.height > native_size[1],
         )
+    except NotSent as exc:
+        result.update(
+            status="not_sent",
+            phase=exc.phase,
+            error=exc.cause,
+            connection_attempts=exc.attempts,
+            sent_bytes=0,
+            action="STOP: check network, endpoint, TLS or configuration before continuing",
+        )
     except Exception as exc:  # noqa: BLE001 -- preserve sibling results without exposing provider data
         result["error"] = type(exc).__name__
+        result["phase"] = (
+            "decode" if "response_seconds" in result else "send_or_response"
+        )
+        result["action"] = (
+            "STOP: verify receipt and charges before continuing; do not replay"
+        )
+        if isinstance(exc, ProviderError) and exc.args[0] == 413:
+            result["action"] = (
+                "STOP: provider HTTP 413; check billing and lower the encoded body limit"
+            )
         if isinstance(exc, ProviderError):
             result["http_status"] = exc.args[0]
             result["reason"] = exc.args[1] if len(exc.args) > 1 else "unknown"
@@ -545,11 +655,27 @@ def execute(root, request, *, permit=None):
 
 
 def settled(entry):
-    return entry["status"] == "candidate" or (
-        entry["status"] == "unknown"
-        and entry.get("reserved_for_switch") is True
-        and entry.get("provider") == "gemini"
+    return (
+        entry["status"] == "candidate"
+        or (entry["status"] == "unknown" and bool(entry.get("acknowledged_charge")))
+        or (
+            entry["status"] == "unknown"
+            and entry.get("reserved_for_switch") is True
+            and entry.get("provider") == "gemini"
+        )
     )
+
+
+def acknowledge(root, tokens, evidence):
+    """Permit new work after explicit acceptance. Never free or replay an unknown."""
+    ledger = root / "logs/live.json"
+    entries = read(ledger)
+    require(tokens and evidence.strip(), "record explicit user acceptance")
+    for token in tokens:
+        require(entries[token]["status"] == "unknown", "expected an unresolved request")
+        entries[token]["acknowledged_charge"] = evidence.strip()
+    save(ledger, entries)
+    return {"acknowledged": len(tokens), "used": len(entries)}
 
 
 def reserve_switch(root, tokens, evidence):
@@ -600,7 +726,12 @@ def dispatch(root, requests, entries, parallel):
                 root / "reports/recipes" / (token + ".json"),
                 {"shot": plan["shots"][slot], "profile": plan["profile"]},
             )
-    _run_waves(root, requests, entries, parallel, permit=_CHECKED)
+    with task_lock(root):
+        check_batch(root, requests)
+        try:
+            _run_waves(root, requests, entries, parallel, permit=_CHECKED)
+        finally:
+            account(root, persist=True)
 
 
 def _run_waves(root, requests, entries, parallel, *, permit=None):
@@ -642,8 +773,18 @@ def _run_waves(root, requests, entries, parallel, *, permit=None):
                 pool.submit(execute, root, req, permit=_CHECKED): req[0] for req in wave
             }
             for future in as_completed(futures):
-                entries[futures[future]] = future.result()
-                save(ledger, entries)
+                token = futures[future]
+                result = future.result()
+                if result["status"] == "not_sent":
+                    save(
+                        root / "logs/connections" / f"{time.time_ns()}-{token}.json",
+                        result,
+                    )
+                entries[token] = result
+                save(
+                    ledger,
+                    {k: v for k, v in entries.items() if v["status"] != "not_sent"},
+                )
             if any(entries[req[0]]["status"] != "candidate" for req in wave):
                 break
 
@@ -661,7 +802,10 @@ def generate(root, slot, provider=None, submit=None):
     dispatch(root, [req], entries, 1)
     require(
         entries[token]["status"] == "candidate",
-        "generation unresolved; check provider billing before further requests",
+        entries[token].get(
+            "action",
+            "generation unresolved; check provider billing before further requests",
+        ),
     )
     return entries[token]
 
@@ -772,6 +916,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         within_budget(root, len(entries) + len(pending)),
         "set sufficient image budget including reserve",
     )
+    check_batch(root, pending)
     preview = digest(
         [slots, tokens, [req[0] for req in pending], mode, parallel, limit, reserve]
     )

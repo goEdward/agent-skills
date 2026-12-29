@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image
 from project import config, digest, picture, read, require, save, sha, valid_slot
 
-MAX_BYTES = 300_000
+MAX_BYTES = 140_000
 MAX_BATCH = 2
 
 
@@ -51,7 +51,7 @@ def image_source(root, key):
             and sha(file) == files[key]["sha256"],
             "asset changed",
         )
-        return file, 560 if key.startswith("competitor_refs/") else 1440
+        return file, 560 if key.startswith("competitor_refs/") else 960
     entries = optional(root, "logs/live.json")
     if key not in entries:
         valid_slot(key)
@@ -63,7 +63,20 @@ def image_source(root, key):
         require(matches, "no candidate for slot")
         working = optional(root, "analysis/working_versions.json").get(key, {})
         key = working.get("token") if working.get("token") in matches else matches[-1]
-    return candidate(root, key, entries[key]), 960
+    return candidate(root, key, entries[key]), 760
+
+
+def review_jpeg(canvas):
+    """Restrict both single-photo and collection previews. Keep source files intact."""
+    while True:
+        buf = io.BytesIO()
+        canvas.save(buf, "JPEG", quality=86, optimize=True)
+        if buf.tell() <= MAX_BYTES:
+            return buf.getvalue()
+        canvas.thumbnail(
+            (max(1, canvas.width * 4 // 5), max(1, canvas.height * 4 // 5)),
+            Image.Resampling.LANCZOS,
+        )
 
 
 def preview(root, keys, crop=None, repeat=False, detail=False):
@@ -77,9 +90,9 @@ def preview(root, keys, crop=None, repeat=False, detail=False):
     rows = []
     for key in keys:
         file, edge = image_source(root, key)
-        if detail and edge == 560:
-            edge = 960
-        stamp = digest([sha(file), edge, crop])
+        if detail:
+            edge = 960 if edge == 560 else 1440
+        stamp = digest([sha(file), edge, crop, MAX_BYTES])
         out = folder / (stamp + ".jpg")
         record = history.get(stamp, {})
         if not (out.exists() and sha(out) == record.get("sha256")):
@@ -95,19 +108,11 @@ def preview(root, keys, crop=None, repeat=False, detail=False):
             im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
             canvas = Image.new("RGB", im.size, "white")
             canvas.paste(im, mask=im.getchannel("A"))
-            while True:
-                buf = io.BytesIO()
-                canvas.save(buf, "JPEG", quality=86, optimize=True)
-                if buf.tell() <= MAX_BYTES:
-                    break
-                canvas.thumbnail(
-                    (max(1, canvas.width * 4 // 5), max(1, canvas.height * 4 // 5)),
-                    Image.Resampling.LANCZOS,
-                )
-            out.write_bytes(buf.getvalue())
+            payload = review_jpeg(canvas)
+            out.write_bytes(payload)
             record = {
                 "file": out.relative_to(root).as_posix(),
-                "bytes": buf.tell(),
+                "bytes": len(payload),
                 "sha256": sha(out),
                 "source": file.relative_to(root).as_posix(),
                 "size": list(canvas.size),
@@ -141,7 +146,9 @@ def resume(root):
                 {
                     "slot": slot,
                     "token": token,
-                    "reserved": r.get("reserved_for_switch", False),
+                    "reserved": bool(
+                        r.get("reserved_for_switch") or r.get("acknowledged_charge")
+                    ),
                 }
             )
             continue
@@ -218,7 +225,7 @@ def resume(root):
         "review existing candidates"
         if review
         else "check ledger and files"
-        if damaged or unknown
+        if damaged or any(not r["reserved"] for r in unknown)
         else "review revisions"
         if any(v["status"] in ("restore", "revise", "restored") for v in slots.values())
         else "check approval before generation"
@@ -227,9 +234,20 @@ def resume(root):
         if slots
         else "inspect inputs"
     )
+    from providers.live import directions
     from providers.preflight import pilot_for
+    from providers.task import usage
 
+    task = usage(root)
+    planned = sum(len(directions(row)) for row in plan.get("shots", {}).values())
     summary = {
+        "first_pass": {
+            "planned": planned,
+            "suggested_total_with_two_shared_revisions": planned + 2,
+        }
+        if not task["used"] and planned
+        else None,
+        "task": task,
         "working": working,
         "unanchored": [
             key

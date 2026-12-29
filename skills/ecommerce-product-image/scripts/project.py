@@ -115,6 +115,26 @@ def config(root):
     return read(root / "settings.json")
 
 
+def image_filename(root, index):
+    """Human-facing exports only. Keep internal slot identifiers stable."""
+    info = read(root / "input/product_info.json")
+    keywords = (
+        config(root).get("filename_keywords")
+        or info.get("english_keywords")
+        or info.get("title")
+        or root.name
+    )
+    require(
+        isinstance(keywords, str),
+        "set filename_keywords to a short English product name",
+    )
+    words = re.findall(r"[a-z0-9]+", keywords.lower())
+    slug = "-".join(words[:10])[:72].strip("-")
+    if not re.search("[a-z]", slug):
+        slug = "product"
+    return f"{slug}-{index:02d}.jpg"
+
+
 def init(root):
     require(not (root / "state.json").exists(), "already initialized")
     require(
@@ -687,6 +707,10 @@ def job(root, slot):
 
 def prompt(root, slot, s, row):
     cfg = config(root)
+    if row.get("_use_composition", True):
+        row = dict(row, _use_composition=True)
+        if row["kind"] in ("dimensions", "detail", "contents", "main", "white"):
+            row["isolated"] = True
     bg = row["route"] == "B"
     labels = row.get("approved_labels", [])
     require(
@@ -700,6 +724,8 @@ def prompt(root, slot, s, row):
     )
     from market_units import labels_for
 
+    if "display_units" in row:
+        cfg = dict(cfg, display_units=row["display_units"])
     if labels:
         labels = labels_for(row, cfg)
         row = dict(row, approved_labels=labels)
@@ -796,6 +822,9 @@ def prompt(root, slot, s, row):
             ", ".join(facts),
             row["scene"],
             row["art_direction"],
+            row.get("camera", "") if row.get("_use_composition") else "",
+            row.get("lighting", "") if row.get("_use_composition") else "",
+            row.get("layout", "") if row.get("_use_composition") else "",
             s["brief"].get("series_style", "") if not row.get("isolated") else "",
             row.get("repair", ""),
             lettering,
@@ -803,6 +832,22 @@ def prompt(root, slot, s, row):
         data = "\n".join(line.strip() for line in lines if line.strip())
     elif not row.get("isolated") and s["brief"].get("series_style"):
         data += "\nSeries style: " + s["brief"]["series_style"]
+    if row.get("_use_composition"):
+        if row["kind"] == "detail":
+            data += "\nTight detail crop of the specified area only. No full-scene replica of the pilot."
+        if row["kind"] in ("detail", "contents", "dimensions"):
+            data += "\nPilot supplies product appearance only. Follow this shot's framing. Exclude unrelated pilot props and background."
+        if row.get("measurement_lines"):
+            lines = row["measurement_lines"]
+            require(
+                row["kind"] == "dimensions"
+                and isinstance(lines, list)
+                and len(lines) == len(labels) > 0
+                and all(isinstance(t, str) and t.strip() for t in lines),
+                "pair each dimension label with its part, axis and endpoints",
+            )
+            for label, placement in zip(labels, lines):
+                data += f"\nPlace {label!r} at {placement}."
     if row["route"] in ("C", "D"):
         data += "\nDeliver one complete finished image with the actual product. Preserve construction, side-specific finishes, colors and relative scale."
         if row["kind"] in ("main", "white"):

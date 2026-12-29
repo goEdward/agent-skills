@@ -155,6 +155,257 @@ class Studio(unittest.TestCase):
         self.assertNotEqual(scope(self.root, "gemini", spec), before)
         self.assertIn("30,48 cm", prompt(self.root, slot, *job(self.root, slot)))
 
+    def test_priority_is_not_consent_for_extra_images(self):
+        from providers.live import directions
+
+        for priority in ["hero", "important", "standard"]:
+            self.assertEqual(directions({"priority": priority}), [""])
+        self.assertEqual(len(directions({"priority": "hero"}, legacy=True)), 3)
+
+    def test_local_measurement_axes_and_scene_instructions(self):
+        slot = self.bind(
+            "dimensions",
+            route="C",
+            art_direction="White chart",
+            approved_labels=["5cm/1.97in"],
+            display_units="original",
+            camera="Overhead at 20 degrees",
+            layout="Left aligned",
+            measurement_lines=["vertical, rim to base"],
+        )
+        text = prompt(self.root, slot, *job(self.root, slot))
+        for value in (
+            "5cm/1.97in",
+            "vertical, rim to base",
+            "Overhead at 20 degrees",
+            "Left aligned",
+        ):
+            self.assertIn(value, text)
+        self.assertNotIn("US customary", text)
+        self.edit(slot, measurement_lines=["width", "height"])
+        self.assertRaises(ValueError, prompt, self.root, slot, *job(self.root, slot))
+
+    def test_connection_retry_no_charge_and_stop(self):
+        from unittest.mock import patch
+
+        from providers import live
+        from providers.task import usage
+
+        spec = {
+            "api_key_env": "TEST",
+            "base_url": "https://example.invalid",
+            "timeout_seconds": 120,
+        }
+        (self.root / "config.env").write_text("TEST=fixture", encoding="utf8")
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 5
+        save(self.root / "settings.json", cfg)
+        reqs = [
+            (
+                str(i),
+                {"slot": f"PT0{i}", "provider": "gpt_image"},
+                spec,
+                "/v1/images/edits",
+                b"x",
+                [10, 10],
+                "",
+                "multipart/form-data; boundary=example",
+            )
+            for i in range(2)
+        ]
+        with (
+            patch.object(live, "PRIVATE", self.root),
+            patch.object(live.http.client, "HTTPSConnection") as client,
+            patch("providers.preflight.validate_batch"),
+        ):
+            conn = client.return_value
+            conn.connect.side_effect = TimeoutError
+            results = {}
+            live.dispatch(self.root, reqs, results, 1)
+            self.assertEqual(conn.connect.call_count, 2)
+            self.assertEqual(client.call_args.kwargs["timeout"], 10)
+            conn.request.assert_not_called()
+            self.assertEqual(results["0"]["status"], "not_sent")
+            self.assertNotIn("1", results)
+            self.assertEqual(usage(self.root)["used"], 0)
+            self.assertEqual(
+                len(list((self.root / "logs/connections").glob("*.json"))), 1
+            )
+            conn.connect.side_effect = [TimeoutError, None]
+            conn.getresponse.side_effect = TimeoutError
+            live.dispatch(self.root, reqs, {}, 1)
+            conn.sock.settimeout.assert_called_once_with(120)
+            conn.request.assert_called_once()
+            self.assertEqual(usage(self.root)["used"], 1)
+            self.assertEqual(usage(self.root)["unknown"], 1)
+            live.acknowledge(self.root, ["0"], "accepted unknown fee")
+            self.assertEqual(usage(self.root)["used"], 1)
+            self.assertRaises(ValueError, live.dispatch, self.root, reqs, {}, 1)
+
+    def test_fallback_only_before_post_and_only_if_authorized(self):
+        import base64
+        import io
+        from argparse import Namespace
+        from unittest.mock import patch
+
+        from product import api_series
+        from providers import live
+
+        origin = "https://example.invalid"
+        save(
+            self.root / "rights.json",
+            {OWN: {"sha256": sha(self.root / "input" / OWN), "upload_to": origin}},
+        )
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 1
+        cfg["allow_upload"] = True
+        save(self.root / "settings.json", cfg)
+        slot = self.bind(route="C")
+        args = Namespace(
+            command="generate",
+            slot=slot,
+            provider="gemini",
+            fallback="gpt_image",
+            submit=None,
+            brief=True,
+        )
+        buf = io.BytesIO()
+        Image.new("RGB", (1024, 1024), "white").save(buf, "PNG")
+        response = {"data": [{"b64_json": base64.b64encode(buf.getvalue()).decode()}]}
+
+        def profile(name):
+            return name, {
+                "base_url": origin,
+                "model": "fixture",
+                "timeout_seconds": 120,
+            }
+
+        with (
+            patch.object(live, "profile", side_effect=profile),
+            patch.object(
+                live,
+                "send",
+                side_effect=[live.NotSent("connect", TimeoutError(), 2), response],
+            ) as send,
+        ):
+            with patch("product.series", wraps=live.series) as previews:
+                view = api_series(self.root, args)
+                self.assertEqual(previews.call_count, 2)
+            args.submit = view["preview"]
+            self.approve_scope("gemini", profile("gemini")[1])
+            self.assertRaises(ValueError, api_series, self.root, args)
+            send.assert_not_called()
+            path = self.a / "approval.json"
+            a = read(path)
+            a.update(
+                fallback_consent="explicit",
+                fallback_scope=view["fallback"]["scope"],
+                fallback_preview=view["fallback"]["preview"],
+            )
+            save(path, a)
+            # Exhausting both connections must release reservations without sending.
+            with patch.object(
+                live, "send", side_effect=live.NotSent("connect", TimeoutError(), 2)
+            ) as offline:
+                stopped = api_series(self.root, args)
+                self.assertEqual(offline.call_count, 2)
+                self.assertEqual(stopped["results"][slot]["status"], "not_sent")
+                self.assertEqual(stopped["task"]["used"], 0)
+            result = api_series(self.root, args)
+            self.assertEqual(result["provider"], "gpt_image")
+            self.assertEqual(result["results"][slot]["status"], "candidate")
+            self.assertEqual(result["task"]["used"], 1)
+            self.assertEqual(send.call_count, 2)
+
+    def test_provider_413_is_not_a_connection_retry(self):
+        from unittest.mock import patch
+
+        from providers import live
+
+        request = (
+            "test",
+            {"slot": "PT01"},
+            {},
+            "/v1/images/edits",
+            b"test",
+            [1000, 1000],
+            "",
+            "multipart/form-data; boundary=example",
+        )
+        with patch.object(
+            live, "send", side_effect=live.ProviderError(413, "too large")
+        ) as send:
+            result = live.execute(self.root, request, permit=live._CHECKED)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(result["http_status"], 413)
+            self.assertEqual(result["status"], "unknown")
+            self.assertIn("STOP", result["action"])
+
+    def test_shared_budget_counts_versions_and_unique_pilots(self):
+        from providers.task import account, check_batch, task_lock, usage
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 5
+        save(self.root / "settings.json", cfg)
+        child = self.root / "versions" / "revision" / self.root.name
+        init(child)
+        parent = {
+            "a": {"slot": "PT01", "status": "candidate", "started": 10, "elapsed": 5},
+            "b": {"slot": "PT01", "status": "candidate", "started": 12, "elapsed": 4},
+        }
+        save(self.root / "logs/live.json", parent)
+        save(
+            child / "logs/live.json",
+            {
+                "a": parent["a"],
+                "c": {
+                    "slot": "PT01~2",
+                    "status": "candidate",
+                    "started": 20,
+                    "elapsed": 2,
+                },
+            },
+        )
+        account(child, persist=True)
+        self.assertEqual(usage(child)["remaining"], 2)
+        self.assertEqual(usage(self.root)["request_timing"]["active_seconds"], 8)
+        with self.assertRaisesRegex(ValueError, "reassess"):
+            check_batch(child, [("d", {"slot": "PT01"})])
+        with self.assertRaisesRegex(ValueError, "shared request budget"):
+            check_batch(child, [(k, {"slot": "PT02"}) for k in "def"])
+        with task_lock(child), self.assertRaises(ValueError), task_lock(self.root):
+            pass
+
+    def test_english_export_and_actual_encoded_limit(self):
+        from unittest.mock import patch
+
+        import numpy as np
+        from project import image_filename
+        from providers import live
+
+        cfg = read(self.root / "settings.json")
+        cfg.update(filename_keywords="Travel / Coffee Mug", allow_upload=True)
+        save(self.root / "settings.json", cfg)
+        self.assertEqual(image_filename(self.root, 2), "travel-coffee-mug-02.jpg")
+        file = self.root / "input" / OWN
+        Image.fromarray(
+            np.random.default_rng(11).integers(0, 256, (1700, 1800, 3), dtype=np.uint8)
+        ).save(file)
+        origin = "https://example.invalid"
+        save(
+            self.root / "rights.json", {OWN: {"sha256": sha(file), "upload_to": origin}}
+        )
+        slot = self.bind(route="C")
+        for name in ["gemini", "gpt_image"]:
+            with patch.object(
+                live,
+                "profile",
+                return_value=(name, {"base_url": origin, "model": "fixture"}),
+            ):
+                request = live.prepare(self.root, slot, name)
+                self.assertLessEqual(len(request[4]), 1_500_000)
+                self.assertTrue(len(request[4]) > 100000)
+
     def test_retry_only_before_post(self):
         from unittest.mock import patch
 
@@ -613,7 +864,7 @@ class Studio(unittest.TestCase):
                 identity=True, facts=True, style=True, evidence="fixture"
             )
             save(report, review)
-            output = Path(deliver(self.root)["directory"]) / "MAIN.jpg"
+            output = Path(deliver(self.root)["directory"]) / "sku-red-01.jpg"
             self.assertEqual(
                 sha(output), sha(self.root / "candidates/selection/MAIN.jpg")
             )
@@ -743,7 +994,7 @@ class Studio(unittest.TestCase):
             },
         )
         cfg = read(self.root / "settings.json")
-        self.assertEqual(cfg["budget"]["max_parallel_requests"], 10)
+        self.assertEqual(cfg["budget"]["max_parallel_requests"], 3)
         cfg.update(allow_upload=True)
         cfg["budget"]["max_images_per_task"] = 3
         save(self.root / "settings.json", cfg)
@@ -756,6 +1007,7 @@ class Studio(unittest.TestCase):
             route="D",
             ready=True,
             art_direction="Side light",
+            variants=["Wide view", "Side angle", "Close finish"],
             fact_keys=[],
             reference=competitor,
         )

@@ -12,7 +12,8 @@ from aplus import module_plan, proof
 from collection_review import board
 from fidelity import compare
 from project import HOME, digest, init, job, plan, prompt, read, require, save, scan
-from providers.live import choose, reserve_switch, series
+from providers.live import acknowledge, choose, reserve_switch, series
+from providers.task import usage
 from references_inbox import cache_status, ingest, links
 from studio import check, render
 from workflow import best, export, repair, review_version, simulate
@@ -129,7 +130,71 @@ def api_series(root, args):
             ),
             "confirm product, storyboard, uploads and budget for this scope",
         )
-    result = series(root, slots, "smart", name, args.submit)
+    # Only a pre-approved alternate pilot may use a different model. A locked
+    # series must retain its approved provider and original image references.
+    fallback = getattr(args, "fallback", None)
+    backup = None
+    if fallback:
+        require(
+            fallback != name
+            and slots == [pilot]
+            and not design["shots"][pilot].get("revision"),
+            "fallback only for a single original pilot before style lock",
+        )
+        alt, alt_spec = profile(fallback)
+        other_scope = approval_scope(root, alt, alt_spec)
+        other = series(root, slots, "smart", alt)
+        require(
+            len(other.get("requests", [])) == 1
+            and not other["requests"][0].get("visual_anchor"),
+            "fallback must be a fresh single pilot",
+        )
+        backup = {
+            "provider": alt,
+            "scope": other_scope,
+            "preview": other["preview"],
+            "timeout_seconds": alt_spec.get("timeout_seconds"),
+            "request": other["requests"][0],
+        }
+        if args.submit:
+            require(
+                approval.get("fallback_scope") == other_scope
+                and approval.get("fallback_preview") == other["preview"]
+                and str(approval.get("fallback_consent") or "").strip(),
+                "confirm alternate pilot, references, model, origin and timeout before sending",
+            )
+    primary = None
+    if backup:
+        primary = series(root, slots, "smart", name)
+        require(
+            len(primary.get("requests", [])) == 1
+            and not primary["requests"][0].get("visual_anchor"),
+            "fallback requires one new pilot on each channel",
+        )
+    result = (
+        primary
+        if primary is not None and not args.submit
+        else series(root, slots, "smart", name, args.submit)
+    )
+    if backup:
+        if not args.submit:
+            local = "prompts/series-" + backup["preview"] + ".json"
+            save(root / local, [backup["request"]])
+            backup["details"] = local
+            backup["request"] = {
+                k: v for k, v in backup["request"].items() if k != "prompt"
+            }
+            result["fallback"] = backup
+        else:
+            prior = result["results"].get(pilot, {})
+            if prior.get("status") == "not_sent" and prior.get("phase") == "connect":
+                result = series(root, slots, "smart", alt, backup["preview"])
+                result["failed_connection"] = {
+                    "provider": name,
+                    "error": prior["error"],
+                    "sent_bytes": 0,
+                }
+                name, spec, scope = alt, alt_spec, other_scope
     if result.get("requests") and getattr(args, "brief", False):
         local = "prompts/series-" + result["preview"] + ".json"
         save(root / local, result["requests"])
@@ -138,7 +203,39 @@ def api_series(root, args):
             {k: v for k, v in req.items() if k != "prompt"}
             for req in result["requests"]
         ]
-    return dict(result, scope=scope, pilot=pilot)
+    if getattr(args, "brief", False) and result.get("results"):
+        result["results"] = {
+            key: {
+                k: v
+                for k, v in row.items()
+                if k
+                in (
+                    "status",
+                    "file",
+                    "body_bytes",
+                    "elapsed",
+                    "native_size",
+                    "upscaled",
+                    "error",
+                    "phase",
+                    "action",
+                    "http_status",
+                    "reason",
+                    "connection_attempts",
+                    "sent_bytes",
+                )
+            }
+            for key, row in result["results"].items()
+        }
+    return dict(
+        result,
+        scope=scope,
+        pilot=pilot,
+        provider=name,
+        connect_seconds=10,
+        timeout_seconds=spec.get("timeout_seconds"),
+        task=usage(root),
+    )
 
 
 def deliver(root):
@@ -158,7 +255,9 @@ def deliver(root):
 
     design = read(root / "analysis/image_plan.json")
     decisions = optional(root, "analysis/decisions.json")
-    for slot in design["shots"]:
+    from project import image_filename
+
+    for index, slot in enumerate(design["shots"], 1):
         source = root / "candidates/selection" / (slot + ".jpg")
         token = choices[(slot, sha(source))]
         record = ledger[token]
@@ -184,8 +283,8 @@ def deliver(root):
             and prepare(root, record["slot"], record["provider"])[0] == token,
             "stale API selection",
         )
-        files[source.name] = source
-    out = root / "output" / review["review"].split(".")[0]
+        files[image_filename(root, index)] = source
+    out = root / "output" / digest([review["review"], list(files)])
     out.mkdir(exist_ok=True)
     for name, source in files.items():
         target = out / name
@@ -254,6 +353,8 @@ def run(args):
                             k: result[k]
                             for k in (
                                 "requests",
+                                "task",
+                                "first_pass",
                                 "next",
                                 "review",
                                 "without_candidate",
@@ -321,6 +422,8 @@ def run(args):
                     keep=args.keep,
                     drop=args.drop,
                 )
+            elif cmd == "acknowledge":
+                result = acknowledge(root, args.tokens, args.evidence)
             elif cmd == "reserve-switch":
                 result = reserve_switch(root, args.tokens, args.evidence)
             elif cmd == "prompt":
@@ -372,6 +475,7 @@ def run(args):
                     ),
                     "command_seconds": state.get("command_seconds", {}),
                     "api_calls": calls,
+                    "task": usage(root),
                     "api_cost": None if calls else 0,
                     "failed_api_cost": None if calls else 0,
                     "total_cost": None,
@@ -388,7 +492,13 @@ def run(args):
                     e["status"] != "candidate"
                     for e in result.get("results", {}).values()
                 ):
-                    status = "reconcile"
+                    status = (
+                        "reconcile"
+                        if any(
+                            r["status"] == "unknown" for r in result["results"].values()
+                        )
+                        else "stopped"
+                    )
                 elif result.get("review_required"):
                     status = "review"
                 elif result.get("preview"):
@@ -421,6 +531,7 @@ def run(args):
                     "generate",
                     "series",
                     "reserve-switch",
+                    "acknowledge",
                     "plan",
                     "aplus",
                     "deliver",
@@ -463,6 +574,7 @@ def main(argv=None):
         "generate",
         "series",
         "reserve-switch",
+        "acknowledge",
         "revise",
         "deliver",
         "board",
@@ -477,7 +589,8 @@ def main(argv=None):
         if cmd == "restore":
             p.add_argument("token")
         if cmd == "resume":
-            p.add_argument("--brief", action="store_true")
+            p.add_argument("--brief", action="store_true", default=True)
+            p.add_argument("--full", dest="brief", action="store_false")
         if cmd == "preview":
             p.add_argument("keys", nargs="+")
             p.add_argument("--crop", nargs=4, type=int)
@@ -514,13 +627,15 @@ def main(argv=None):
             )
             p.add_argument("--keep", action="append", default=[])
             p.add_argument("--drop", action="append", default=[])
-        if cmd == "reserve-switch":
+        if cmd in ("reserve-switch", "acknowledge"):
             p.add_argument("tokens", nargs="+")
             p.add_argument("--evidence", required=True)
         if cmd in ("generate", "series"):
             p.add_argument("--provider", choices=("gemini", "gpt_image"))
+            p.add_argument("--fallback", choices=("gemini", "gpt_image"))
             p.add_argument("--submit")
-            p.add_argument("--brief", action="store_true")
+            p.add_argument("--brief", action="store_true", default=True)
+            p.add_argument("--full", dest="brief", action="store_false")
         if cmd in ("generate", "prompt", "best"):
             p.add_argument("slot")
         if cmd in ("review", "repair", "feedback"):

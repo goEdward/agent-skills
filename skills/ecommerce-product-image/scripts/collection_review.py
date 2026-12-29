@@ -50,9 +50,9 @@ def board(root):
         report = check(path)
         if report["size"] != row["size"]:
             report["errors"].append("size")
-        if (row.get("isolated") or row["kind"] in ("main", "white")) and report[
-            "border_white"
-        ] < 1:
+        if (
+            row.get("require_white_background") or row["kind"] in ("main", "white")
+        ) and report["border_white"] < 1:
             report["errors"].append("nonwhite border")
         data[slot] = report
         im = picture(path).convert("RGB")
@@ -60,7 +60,9 @@ def board(root):
         sheet.paste(im, (x + (370 - im.width) // 2, y + (370 - im.height) // 2))
     overview = sheet.copy()
     overview.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-    overview.save(dest / "overview.jpg", quality=84, optimize=True)
+    from recovery import review_jpeg
+
+    (dest / "overview.jpg").write_bytes(review_jpeg(overview))
     from recovery import optional
 
     features = optional(root, "analysis/feature_updates.json")

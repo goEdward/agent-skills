@@ -233,6 +233,8 @@ def localize(text, config):
 
 
 def labels_for(row, config):
+    if "display_units" in row:
+        config = dict(config, display_units=row["display_units"])
     labels = row.get("approved_labels", [])
     if not isinstance(labels, list) or not all(
         isinstance(x, str) and x.strip() for x in labels

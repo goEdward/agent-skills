@@ -16,6 +16,14 @@ def scope(root, name, spec):
         spec["base_url"],
         cfg["budget"],
     ]
+    if "max_request_bytes" in cfg:
+        data.append(
+            [
+                cfg["max_request_bytes"],
+                cfg.get("max_rework"),
+                spec.get("timeout_seconds"),
+            ]
+        )
     from market_units import labels_for
 
     localized = {
@@ -112,7 +120,26 @@ def validate_batch(root, requests, entries, parallel):
         token, info, spec, endpoint, _, size, text, _ = req
         name, current = profile(info["provider"])
         require(
-            approval.get("scope") == scope(root, name, current)
+            (
+                approval.get("scope") == scope(root, name, current)
+                or (
+                    approval.get("fallback_scope") == scope(root, name, current)
+                    and approval.get("fallback_consent")
+                    and len(requests) == 1
+                    and approval.get("fallback_preview")
+                    == digest(
+                        [
+                            [info["slot"]],
+                            [token],
+                            [token],
+                            "smart",
+                            cfg["max_parallel_requests"],
+                            cfg["max_images_per_task"],
+                            cfg.get("reserve_images", 0),
+                        ]
+                    )
+                )
+            )
             and all(
                 isinstance(approval.get(k), str) and approval[k].strip()
                 for k in ("identity", "storyboard", "consent")
