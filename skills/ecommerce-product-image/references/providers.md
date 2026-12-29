@@ -10,12 +10,22 @@ config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sun
 
 仅 `generate` 和 `series` 带有效提交参数时联网。将[模板](../config/providers.example.json)和[环境示例](../templates/config.example.env)分别保存为用户主目录下 `.config/agent-secrets/ecommerce-product-image/` 中的 providers.json 和 config.env，限制本人读写。保留已有配置。顶层 default 选 gemini 或 gpt_image。各项 enabled 为 true，base_url 为确认的 HTTPS 源站，protocol 同提供方名，model 为服务商标识，auth 为 `{"type":"bearer"}`。config.env 按行填写 KEY=value，不加引号，不在项目、命令或对话中展示。仅支持上述固定协议，模板扩展字段暂不生效。
 
+## 请求计数和超时
+
+每次实际发出的生图 POST 计一次。仅预览、不带 `--submit` 的命令和本地预检失败不计。请求发出后遇到超时或断连，按 unknown 计一次，因为服务端可能已接收或计费。费用字段缺失时明确写未知，不估算成零。不得自动重发 unknown。
+
+每个项目的 `logs/live.json` 只记本项目请求，独立版本目录会各自重新计数。一个用户任务跨版本时，在共同任务根目录维护一个 `request-ledger.json`，所有版本使用同一任务 ID 和总上限。每次提交后同步记录项目目录、槽位、请求 token、服务商和状态。新建版本不能重置任务已用额度。先检查 task ledger，再检查项目本地账本。若当前目录结构无法共享账本，先选定一个稳定的任务账本位置并持续复用。
+
+超时以当前启用 provider 配置的 `timeout_seconds` 为准。代码在连接阶段最多等待 10 秒，发送后按该字段等待响应。本机现有 90 秒配置与新配置建议 300 秒不同。对外请求前向用户说明当前生效值，不静默覆盖既有配置。达到超时时记录实际耗时、provider、token 和 unknown 状态。只有 provider 文档和配置提供可核验的查询方式时才查询原请求状态。否则保留 unknown、占用额度并停止自动重试。切换 provider 前先取得对未知费用继续的明确授权。
+
+每次付费提交前使用[请求卡](production.md#每次付费提交前的请求卡)，核对预览 token、输入图序和用途、当前任务累计数、未知状态数、额度及剩余数。修改任一输入、提示词范围、参考角色或预算后重新预览。
+
 ## 授权与首张
 
 1. 默认优先使用已配置的 Gemini。明确传 `--provider gemini` 或 `--provider gpt_image`，后者要求服务支持 /v1/images/edits 多图表单和内嵌结果，不能静默退到纯文字。站点和协议以用户实际配置为准。新配置建议响应超时 300 秒，不覆盖旧配置。确认商业编辑、每个源站的外发范围、请求上限及备用授权，费用未知需说明。不能强制金额上限时不接有硬金额限制的请求。
 2. 授权后才在 settings.json 设置 allow_upload 和正整数 budget.max_images_per_task。仅当用户明确不限制次数时，才可设为 null 并在 analysis/approval.json 的 unlimited_requests 写入具体授权依据。缺省、仅说放宽或未明确新上限均不能当作不限次数。若需先取得预览，可先记录该字段，预览后保留字段并补齐 scope 与其余授权。reserve_images 预留返工，max_parallel_requests 默认 10，按服务能力下调。rights.json 对每个 source 和 roles 的文件键绑定 sha256 与 upload_to（完整 HTTPS 源站），供应商另核权利。变更权限后重新检查档案与计划。最多三张去元数据同款图。禁发竞品、未经许可的文字与隐私信息。
 3. `series PT01 MAIN PT02 --provider gemini` 仅预览。在 analysis/image_plan.json 顶层用 `"pilots":{"listing":"PT01"}` 明确首张，A+ 另设 aplus。未指定时取组内首个 lifestyle，否则取组内第一张。先传该槽，交付仍按原图序。检查 references 中的原始实拍和另列的 visual_anchor、prompt、模型、地址、预算和槽位。单槽也可用 generate，执行相同首图规则。默认每槽一次，明确需要多候选才写 variants 数组，1–3 条不同镜头方向，分别计费。文字按[整图参数](production.md)。实拍按请求体预算压缩，可用 reference_edge 控制长边，不上采样。
-4. 用户确认实物和分镜后，宿主记录 analysis/approval.json。scope 用预览值，identity 写用户认可的实物及仍未知处，storyboard 写同意的分镜与差异，consent 记录已获准的站点、模型、实拍范围、费用与上限。不得虚构批准。设计、预算或模型变更会使 scope 失效，核对已有许可并复用有效部分。仅缺少授权时再问。相同命令追加 `--submit <preview>` 才联网。
+4. 用户确认实物和分镜后，宿主记录 analysis/approval.json。scope 用预览值，identity 写用户认可的实物及仍未知处，storyboard 写同意的分镜与差异，consent 记录已获准的站点、模型、实拍范围、费用与任务级总上限。不得虚构批准。设计、底图、参考角色、预算或模型变化会使 scope 失效。按[返工分流](production.md#按缺陷选择修订或重新设计)处理候选，并重新核对上传许可。仅缺少授权时再问。相同命令追加 `--submit <preview>` 才联网。
 5. 再预览同一序列取得 review_required，先展示样张和实拍对照。用户认可最终样张并允许同站复用后，在 analysis/series_reviews.json 中按 `{"<token>":{"sha256":"<sha256>","approved":true,"notes":"实拍对照结果和用户决定","anchor_for":"listing","upload_to":"<原请求的完整 HTTPS 源站>"}}` 记录。保持首槽不变，再预览提交余图。已锁定时可只传未完成的子集。每批只处理一组。禁止拆成多个单槽绕过首图。每轮单独对照，失真只返工相应槽。原生图与裁切结果保留，标明有无放大。
 
 ## 提交前核查
