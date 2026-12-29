@@ -8,11 +8,11 @@ python3 "<skill-dir>/scripts/seller_intel_helper.py" parse \
 ```
 
 - Supports any Amazon marketplace domain (`amazon.com`, `amazon.de`, `amazon.co.uk`, `amazon.co.jp`, `amazon.ca`, `amazon.fr`, `amazon.it`, `amazon.es`, `amazon.com.au`, etc.) and bare Seller IDs (defaulting to `--site US` if omitted).
-- If 2+ sellers are passed, enable **Comparison & Matrix-Link Mode** in Step 5.
+- For a full comparison, if 2+ sellers are passed, enable **Comparison & Matrix-Link Mode** in Step 5.
 
 ### Step 2: Inspect Seller Profile & Storefront (Anti-Bot Safe)
 
-Follow `references/site-configs.md` and `web-access` routing:
+Use public Amazon pages only in the built-in browser, without signing in or using a personal session. Follow `web-access` and [field reference](site-configs.md). For identity-only requests stop after verifying the business name in step 1 and close the task tab.
 
 1. **Open Seller Profile (`profile_url`)** in a new tab and extract:
    - Storefront display name

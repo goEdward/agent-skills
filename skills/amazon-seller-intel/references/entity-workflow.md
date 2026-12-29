@@ -1,19 +1,22 @@
-### Step 4: Multi-Hop Entity, Brand, Neighborhood & Recruitment Penetration
+# 第四步　从已知线索选择下一步
 
-Follow `references/multi-hop-intel.md` to recursively expand known signals (address, Pinyin name, top ASINs, brand names, legal rep) into a complete corporate picture—never stop at guessing Pinyin homophones:
+先写清待核实的关系，例如“甲公司是否经营店铺乙”。下面是可选来源，按用户范围取舍。对每条线索记录主体、关系、对象、日期、原始出处和反证。搜索时按 web-access 选源，限定单站可传 `{"query":"Example Trading","site":"importyeti.com","provider":"deep"}` 给该技能的 `scripts/search-api.mjs`。不得把内部资料、私人联系方式或私密链接发给搜索服务。
 
-1. **Hop 1 — Exact-Address Corporate Lookup (Crack Rare-Character Pinyin)**:
-   - For CN entities listed in Pinyin, search the **exact street + building + room number** on Qichacha (`qcc.com`) first (preferred over Aiqicha which may trigger anti-devtools redirect to `about:blank`).
-   - Extract exact Chinese legal name, legal representative, registered capital, founding date, Unified Social Credit Code, shareholder structure, IP count, and recruitment count.
-2. **Hop 2 — Top-ASIN Brand → Trademark Owner Penetration (Uncover Shell/Parent Isolation)**:
-   - Look up the actual **Brand name** attached to 2–4 top-reviewed ASINs (often different from the Amazon storefront name).
-   - Search `"<Brand>" USPTO OR Trademarkia OR Justia` to retrieve trademark serial number, filing date, class/goods, and **Applicant/Owner entity** (and check multi-platform presence on eBay, Walmart, SHEIN, MercadoLibre).
-   - If the trademark owner is a *different* corporate entity, run Hop 1 on that second entity and cross-check 5 linkage signals (shared legal rep, matching registered capital, naming echo between storefront/entity/rep, chronological sequence, and ASIN-to-trademark binding).
-3. **Hop 3 — Same-Room & Same-Building Neighbor Check**:
-   - Check whether the exact room number hosts only 1 company or multiple shell companies ("一址多照").
-   - For small/medium industrial buildings (tens of companies), scan same-building/same-floor neighbors for same-week registrations, matching micro-capital patterns (`1–2万`), or shared e-commerce scope. For huge mixed-use complexes (thousands of companies), state explicitly that same-complex proximity alone proves nothing.
-4. **Hop 4 — Recruitment Cross-Check (BOSS Zhipin / QCC)**:
-   - Check Qichacha recruitment counts, `site:zhipin.com`, and (if the user's browser is logged in) targeted BOSS Zhipin search for the store entity, trademark entity, and strong-lead neighbors.
-   - Respect anti-bot limits: query at most 1–2 entities per pass; if BOSS Zhipin or Cloudflare/Justia redirects to `about:blank` or a security challenge, **stop immediately without bypassing** and report verified scope.
-5. **IP & Niche Origin Check**:
-   - For trendy or unusual product lines, verify whether the concept is a protected IP, a generic cultural trend (e.g., Etsy/TikTok origin), or has composite trademark traps.
+| 已有线索与问题 | 去哪里查 | 如何核实 |
+|---|---|---|
+| 拼音主体、旧名、工商地址 | 企查查、天眼查、登记机关 | 先查公开企业名，生僻字用工商地址在站内定位。核对信用代码、名称变更、股权和地址日期。一址多照要排除注册代理 |
+| 公司、品牌、头部商品 | [企业反查](multi-hop-intel.md)、USPTO、EUIPO、平台披露 | 选 2–4 个代表商品核对品牌、商标类别、持有人、实际卖家。区分品牌授权、共用白牌和股权关系 |
+| 英文公司名、进口商、品类 | ImportYeti、Panjiva、ImportGenius | 用英文全称与历史拼写找记录，核对日期、收发货角色、品类和地址。同一提单去重。货代、贸易商、工厂分开，不能凭一次出货认定独供或对应某个商品 |
+| 品牌、独立站、营销渠道 | 官网外链、TikTok、Instagram、Facebook、Pinterest | 核对官网互链、账号披露、商品及发布时间。区分官方、经销商与达人，播放量不推销量 |
+| 组织规模或疑似运营主体 | BOSS 直聘、LinkedIn、Glassdoor、企业招聘页 | 核对招聘主体、岗位、地区和日期。企查查招聘为零仍可查品牌或已确认关联公司。职位数不等于人数 |
+| 消费者反馈 | Reddit、Trustpilot、BBB | 用品牌加具体型号查典型问题，核对时间、重复投诉和商家回应。个案不推总体差评率 |
+| 产品结构、材质与工艺 | [风险和反查词](seller-rubric.md)、1688 专用流程 | 先辨认通用结构与定制件，再查同规格候选。外观相同不证明供货关系 |
+
+## 按每项主张分级
+
+- **已确认**　直接原始记录能证明该项关系，如卖家页披露法定主体。商标登记只证明权利归属。
+- **高度疑似**　至少两份独立证据相互支持且无关键冲突，缺直接证明。写明缺哪一环。
+- **弱关联**　仅同址、同名、同款或时间接近。多个相似点不能替代所有权记录。
+- **未核实**　只有摘要、付费预览、无法访问或存在未消解冲突。标明“仅搜索摘要”或具体缺口。
+
+示例：三个搜索引擎找到同一份提单，只算一份材料。即使核实收发货关系，“发货方生产了该店某款商品”仍需单独举证。
