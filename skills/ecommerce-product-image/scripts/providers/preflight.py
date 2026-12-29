@@ -53,8 +53,10 @@ def pilot_for(plan, slot):
         for k, v in plan["shots"].items()
         if k.startswith("A-PLUS") == (group == "aplus")
     }
-    choice = plan.get("pilots", {}).get(group) or next(
-        (k for k, v in shots.items() if v["kind"] == "lifestyle"), next(iter(shots))
+    choice = plan.get("pilots", {}).get(group) or (
+        "MAIN" if group == "listing" and "MAIN" in shots else next(
+            (k for k, v in shots.items() if v["kind"] == "lifestyle"), next(iter(shots))
+        )
     )
     require(choice in shots, "invalid pilot selection")
     return choice

@@ -432,7 +432,7 @@ def render(root, slot, font=None, *, white=False):
             ),
             "white image constraints",
         )
-    if row["route"] in ("B", "C"):
+    if row["route"] in ("B", "C") and row["kind"] != "main_lifestyle":
         require(
             row.get("background") or row.get("color"),
             "supply approved background or explicit solid study",
@@ -596,9 +596,11 @@ def render(root, slot, font=None, *, white=False):
             identity["flags"].append("check_inset")
             identity["status"] = "difference_review"
     qc["identity"] = identity
-    if mixed and cfg["market"].strip().lower().startswith("amazon"):
+    if (
+        mixed or row["kind"] == "main_lifestyle"
+    ) and cfg["market"].strip().lower().startswith("amazon"):
         qc["warning_main"] = (
-            "Mixed hero is a preview only. Use render MAIN --white for Amazon."
+            "This scene or mixed layout is a visual main-image candidate. It may not meet Amazon main-image rules."
         )
     qc.update(
         labels=labels,

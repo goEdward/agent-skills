@@ -72,7 +72,7 @@ def api_plan(root, slots):
         )
         if row["kind"] in ("main", "white"):
             row["isolated"] = True
-        if row["kind"] == "lifestyle" and row["scene"].startswith("Create an empty"):
+        if row["kind"] in ("main_lifestyle", "lifestyle") and row["scene"].startswith("Create an empty"):
             row["scene"] = (
                 "Show the actual product in use, with realistic support and scale."
             )
@@ -97,6 +97,8 @@ def api_series(root, args):
     from providers.preflight import scope as approval_scope
 
     pilot = pilot_for(design, slots[0])
+    if pilot in slots:
+        slots = [pilot, *(slot for slot in slots if slot != pilot)]
     require(
         all(pilot_for(design, s) == pilot for s in slots),
         "preview each group separately",

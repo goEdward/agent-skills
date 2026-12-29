@@ -113,11 +113,13 @@ def review_version(root, v):
             "flags": qc["identity"]["flags"],
         }
     outcome = evaluate(result, config(root))
-    if qc["recipe"]["kind"] in MIXED and cfg["market"].strip().lower().startswith(
-        "amazon"
+    if (
+        qc["recipe"]["kind"] in (*MIXED, "main_lifestyle")
+        and cfg["market"].strip().lower().startswith("amazon")
     ):
-        outcome["veto"].append("amazon_mixed_main")
-        outcome["passed"] = False
+        outcome.setdefault("marketplace_warnings", []).append(
+            "Amazon main-image candidate uses a scene or mixed layout. Review current category rules before listing."
+        )
     events = [read(f) for f in (root / "logs").glob("feedback-*.json")]
     decisions = [e for e in events if e["version"] == v and e["action"] != "suggest"]
     latest = max(decisions, key=lambda e: e["at"], default={})

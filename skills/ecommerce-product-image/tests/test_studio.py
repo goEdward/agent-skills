@@ -2066,6 +2066,19 @@ class Studio(unittest.TestCase):
         self.assertEqual(plan(self.root, ["white"]), ["PT01"])
         self.assertEqual(read(self.file)["shots"]["PT01"]["kind"], "white")
 
+    def test_main_is_default_listing_pilot(self):
+        from providers.preflight import pilot_for
+
+        self.reference_plan(["main", "lifestyle"])
+        design = read(self.a / "image_plan.json")
+        self.assertEqual(pilot_for(design, "PT01"), "MAIN")
+
+    def test_scene_main_candidate_is_supported_and_flagged(self):
+        slot = self.bind("main_lifestyle")
+        self.assertEqual(slot, "MAIN")
+        version = render(self.root, slot)
+        self.assertIn("may not meet Amazon main-image rules", self.report(version)["warning_main"])
+
     def test_scene_and_effect_hero(self):
         other = "self_photos/installed.png"
         Image.new("RGB", (400, 300), "navy").save(self.root / "input" / other)
@@ -2074,8 +2087,10 @@ class Studio(unittest.TestCase):
             self.edit("MAIN", source=OWN, panel_source=other, ready=True)
             mixed = render(self.root, "MAIN")
             self.assertEqual(self.report(mixed)["changed_pixels"], 0)
-            self.assertIn("amazon_mixed_main", self.decide(mixed)["veto"])
-            self.assertRaises(ValueError, export, self.root, mixed, "png")
+            decision = self.decide(mixed)
+            self.assertIn("marketplace_warnings", decision)
+            self.assertNotIn("amazon_mixed_main", decision["veto"])
+            self.assertTrue((self.root / export(self.root, mixed, "png")).is_file())
             pure = render(self.root, "MAIN", white=True)
             self.assertNotEqual(pure, mixed)
             self.assertNotIn("panel_bounds", self.report(pure)["recipe"])

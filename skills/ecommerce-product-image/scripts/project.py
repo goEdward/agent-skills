@@ -297,7 +297,7 @@ def scan(root):
 
 
 MIXED = ("main_scene", "main_effect")
-HERO = ("main", *MIXED)
+HERO = ("main", "main_lifestyle", *MIXED)
 REGIONS = ("product_box", "panel_box", "caption_box")
 
 
@@ -562,11 +562,11 @@ def plan(root, kinds=None, sequence=False):
                 row["reference"] = ref["asset"]
             else:
                 row["inspired_by"] = ref.get("inspired_by", [])
-            if k in (*MIXED, "lifestyle", "interaction", "effect"):
+            if k in (*MIXED, "main_lifestyle", "lifestyle", "interaction", "effect"):
                 require(ref.get("scene"), "describe the matching setting or effect")
             if ref.get("scene") and k not in ("main", "white"):
                 row["scene"] = ref["scene"]
-            if k == "lifestyle" and ref.get("requires_contact"):
+            if k in ("main_lifestyle", "lifestyle") and ref.get("requires_contact"):
                 row.update(
                     route="C",
                     requires_contact=True,
@@ -580,7 +580,7 @@ def plan(root, kinds=None, sequence=False):
                     row[key] = ref[key]
         if (
             not references
-            and k == "lifestyle"
+            and k in ("main_lifestyle", "lifestyle")
             and any(
                 ref.get("requires_contact")
                 and ref.get("use", True)
