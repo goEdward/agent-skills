@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import re
+import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -44,7 +45,7 @@ class ProviderError(ValueError):
     """Store the HTTP status only, never vendor error messages."""
 
 
-def send(spec, path, body):
+def send(spec, path, body, content_type="application/json"):
     values = dict(
         line.split("=", 1)
         for line in (PRIVATE / "config.env")
@@ -62,7 +63,7 @@ def send(spec, path, body):
             "POST",
             path,
             body,
-            {"Content-Type": "application/json", "Authorization": "Bearer " + key},
+            {"Content-Type": content_type, "Authorization": "Bearer " + key},
         )
         response = conn.getresponse()
         if response.status != 200:
@@ -153,13 +154,36 @@ RATIOS = {
 def payload(name, model, text, images, ratio="1:1"):
     require(ratio in RATIOS, "unsupported aspect ratio")
     if name == "gpt_image":
-        require(not images, "GPT supports background generation only")
-        return "/v1/images/generations", {
-            "model": model,
-            "prompt": text,
-            "n": 1,
-            "size": RATIOS[ratio],
-        }
+        boundary = "----CodexImage" + secrets.token_hex(16)
+        fields = [
+            ("model", model),
+            ("prompt", text),
+            ("n", "1"),
+            ("size", RATIOS[ratio]),
+        ]
+        parts = []
+        for key, value in fields:
+            parts.extend(
+                [
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                ]
+            )
+        for index, image in enumerate(images):
+            inline = image.get("inlineData", {})
+            data = base64.b64decode(inline.get("data", ""), validate=True)
+            mime = inline.get("mimeType", "image/png")
+            ext = "jpg" if mime == "image/jpeg" else "png"
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="image[]"; filename="reference-{index + 1}.{ext}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
+                + data
+                + b"\r\n"
+            )
+        parts.append(f"--{boundary}--\r\n".encode())
+        return (
+            "/v1/images/edits" if images else "/v1/images/generations",
+            b"".join(parts),
+            "multipart/form-data; boundary=" + boundary,
+        )
     return f"/v1beta/models/{model}:generateContent", {
         "contents": [{"role": "user", "parts": [{"text": text}, *images]}],
         "generationConfig": {
@@ -260,8 +284,16 @@ def prepare(root, slot, provider=None):
         encode(root, s, k, spec["base_url"], per_ref, row.get("reference_edge"))
         for k in refs
     ]
-    path, params = payload(name, spec["model"], text, images, ratio)
-    body = json.dumps(params, ensure_ascii=False).encode()
+    path, params, content_type = (
+        payload(name, spec["model"], text, images, ratio)
+        if name == "gpt_image"
+        else (*payload(name, spec["model"], text, images, ratio), "application/json")
+    )
+    body = (
+        params
+        if isinstance(params, bytes)
+        else json.dumps(params, ensure_ascii=False).encode()
+    )
     require(len(body) < 20_000_000, "request too large")
     info = {
         "slot": slot,
@@ -272,17 +304,28 @@ def prepare(root, slot, provider=None):
     }
     if ratio != "1:1" or row["size"][0] != row["size"][1]:
         info.update(ratio=ratio, focus=focus, target=row["size"])
-    token = digest([root.name, info, path, params])
-    return token, info, spec, path, body, row["size"], text
+    token_payload = (
+        {
+            "prompt": text,
+            "ratio": ratio,
+            "reference_hashes": [s["hashes"][k] for k in refs],
+        }
+        if name == "gpt_image"
+        else params
+    )
+    token = digest([root.name, info, path, token_payload])
+    return token, info, spec, path, body, row["size"], text, content_type
 
 
 def execute(root, request):
-    token, info, spec, path, body, size, _ = request
+    token, info, spec, path, body, size, _ = request[:7]
     dest = root / "candidates" / "live" / (info["slot"] + "-" + token + ".png")
     start = time.monotonic()
     result = dict(info, status="unknown", cost=None, started=time.time())
     try:
-        response = send(spec, path, body)
+        response = send(
+            spec, path, body, request[7] if len(request) > 7 else "application/json"
+        )
         result["response_seconds"] = round(time.monotonic() - start, 3)
         usage = response.get("usageMetadata", response.get("usage", {}))
         if isinstance(usage, dict):
@@ -470,7 +513,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         [slots, tokens, [req[0] for req in pending], mode, parallel, limit, reserve]
     )
     details = [
-        dict(req[1], prompt=req[-1], bytes=len(req[4]), token=req[0]) for req in pending
+        dict(req[1], prompt=req[6], bytes=len(req[4]), token=req[0]) for req in pending
     ]
     if not submit:
         return {

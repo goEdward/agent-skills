@@ -238,11 +238,12 @@ class Studio(unittest.TestCase):
             send.assert_not_called()
             done = live.series(self.root, [slot], "fast", submit=peek["preview"])
             self.assertEqual(send.call_count, 3)
-            body = json.loads(send.call_args.args[-1])
+            body = json.loads(send.call_args.args[-2])
             self.assertEqual(
                 body["generationConfig"]["imageConfig"]["aspectRatio"], "21:9"
             )
             self.assertEqual(len(body["contents"][0]["parts"]), 4)
+            self.assertEqual(send.call_args.args[-1], "application/json")
             for rec in done["results"].values():
                 self.assertEqual(rec["native_size"], [1680, 720])
                 self.assertEqual(rec["size"], [1464, 600])
@@ -384,6 +385,41 @@ class Studio(unittest.TestCase):
                 live.generate(self.root, slot, submit=token)["status"], "unknown"
             )
             self.assertEqual(send.call_count, 3)
+
+    def test_gpt_edit_payload_contains_authorized_product_reference(self):
+        from providers import live
+
+        conf = read(SKILL / "config/providers.example.json")
+        conf["providers"]["gpt_image"].update(
+            base_url="https://example.invalid", model="gpt-image-test"
+        )
+        save(self.root / "providers.json", conf)
+        origin = "https://example.invalid"
+        cfg = read(self.root / "settings.json")
+        cfg["allow_upload"] = True
+        save(self.root / "settings.json", cfg)
+        slot = self.bind("lifestyle", route="C")
+        save(
+            self.root / "rights.json",
+            {OWN: {"sha256": sha(self.root / "input" / OWN), "upload_to": origin}},
+        )
+        plan(self.root, ["lifestyle"])
+        slot = next(iter(read(self.file)["shots"]))
+        self.edit(slot, source=OWN, route="C", ready=True)
+        from unittest.mock import patch
+
+        with patch.object(live, "PRIVATE", self.root):
+            token, info, _, path, body, _, text, content_type = live.prepare(
+                self.root, slot, "gpt_image"
+            )
+        self.assertEqual(path, "/v1/images/edits")
+        self.assertIn("multipart/form-data; boundary=", content_type)
+        self.assertIn(b'name="model"', body)
+        self.assertIn(b"gpt-image-test", body)
+        self.assertIn(b'name="image[]"', body)
+        self.assertIn(b"Content-Type: image/png", body)
+        self.assertEqual(info["references"], [OWN])
+        self.assertTrue(token and text)
 
     def test_live_series_coordinator(self):
         import time

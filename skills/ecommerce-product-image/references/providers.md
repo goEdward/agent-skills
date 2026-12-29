@@ -10,9 +10,9 @@ config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sun
 
 仅 `generate` 和 `series` 带有效提交参数时联网。将[模板](../config/providers.example.json)和[环境示例](../templates/config.example.env)分别保存为用户主目录下 `.config/agent-secrets/ecommerce-product-image/` 中的 providers.json 和 config.env，限制本人读写。保留已有配置。顶层 default 选 gemini 或 gpt_image。各项 enabled 为 true，base_url 为确认的 HTTPS 源站，protocol 同提供方名，model 为服务商标识，auth 为 `{"type":"bearer"}`。config.env 按行填写 KEY=value，不加引号，不在项目、命令或对话中展示。仅支持上述固定协议，模板扩展字段暂不生效。
 
-- `generate PT01` 只预览，按本机 default 选模型。明确指定时可加 `--provider gpt_image` 或 `--provider gemini`。Gemini 使用 generateContent，GPT 使用 Images generations。单次请求一张，支持方图和[模块横图](aplus.md)，同步内嵌图片。保留模型原生图，候选按焦点等比裁切至分镜尺寸，默认 2000×2000。原生尺寸小于目标时注明放大，放大不会增加真实细节。
+- `generate PT01` 只预览，按本机 default 选模型。明确指定时可加 `--provider gpt_image` 或 `--provider gemini`。Gemini 使用 generateContent，GPT 无图时使用 Images generations，带参考图时使用 Images edits 与 multipart 图片输入。单次请求一张，支持方图和[模块横图](aplus.md)，同步内嵌图片。保留模型原生图，候选按焦点等比裁切至分镜尺寸，默认 2000×2000。原生尺寸小于目标时注明放大，放大不会增加真实细节。
 - B 仅传提示词，检查其内容无隐私、竞品原文或未授权信息。C/D 仅 Gemini，逐图确认用户允许上传至该站点后才设置 settings.json 的 allow_upload 和 rights.json 对应文件的 sha256、upload_to（与 base_url 完全一致），供应商授权要求同时适用。在 plan 前登记。按效果决定是否将竞品作为辅助参考。自家实拍负责商品身份，竞品图只负责明确的视觉目标。每张竞品参考需在 rights.json 登记 `upload_approved: true`、`approval_evidence` 和精确 `upload_to`。用户上传许可可授权本次操作，但不等于来源权利证明。发送竞品参考时记录选择理由，并在提示中要求原创变化，避免复刻独特文字、图形或整体编排。`generate` 与 `series` 预览的 references 清单是发送边界，提交前必须逐项复核。删除元数据后按主图、补图顺序发送。遮罩、局部编辑和额外背景暂不支持。
-- 明确获得该站点的费用和内容授权后，同一命令追加 `--submit <预览返回的preview值>`。首次验证只使用获准的小额合成样图。按 SKU 的 max_images_per_task 限制请求数。无法保证金额上限，有金额限制时停止。记录在 logs/live.json，费用未知。已提交请求不重发，unknown 时先人工对账，禁止换模型绕过。确认未计费且未执行后才可由用户归档对应记录。
+- 明确获得该站点的费用和内容授权后，同一命令追加 `--submit <预览返回的preview值>`。首次验证只使用获准的小额合成样图。按 SKU 的 max_images_per_task 限制请求数。无法保证金额上限，有金额限制时停止。记录在 logs/live.json，费用未知。已提交请求不重发，unknown 时先人工对账。若 Google 确认失败且用户决定改用 GPT，先对账 Google 请求，再用 GPT 对全套重新预览并生成，勿混合模型。确认未计费且未执行后才可由用户归档对应记录。
 - candidates/live 仅保存候选，不自动导出。空景核验后可作为独立背景重新登记授权、扫描和本地合成。C/D 需对照实拍，单独审查，不能绕过本地导出门槛。
 
 ## 整套生成与并发
@@ -29,7 +29,7 @@ series 按分镜 priority 展开。hero 三次，important 两次，standard 一
 
 对照全部实拍及最终请求中列出的参考角色、尺寸、花纹和整体实拍原貌判断，检查色温、光影、遮挡和前后信息重复。逐项记录淘汰原因，缺少证据不认定一致。用 `choose 候选请求哈希 "选片依据"` 或 `choose 本地渲染版本 "选片依据"` 暂存到 candidates/selection。原始候选不改，记录决策哈希。B 空景先合成商品再选。选择不等于通过。联看 board，必要时换片后重审。
 
-`series PT01 PT02 PT03` 是预览，不联网。预览列出每张的模型、参考顺序、精简提示词、字节数、预览哈希、待生成项和并发数。Gemini 带图使用 Gemini generateContent 的 parts 图片数据，不带图请求只含文本。按本机默认模型生成。禁止自动切换其他模型。
+`series PT01 PT02 PT03` 是预览，不联网。预览列出每张的模型、参考顺序、精简提示词、字节数、预览哈希、待生成项和并发数。Gemini 带图使用 Gemini generateContent 的 parts 图片数据。GPT 带图使用 Images edits。整套从首个请求起固定同一模型。若用户决定从 Google 切换 GPT，先处理旧请求账本中的 unknown 状态，再以 GPT 重新预览并重做整套。不得将已有 Google 图与 GPT 图混成最终套图。禁止自动切换模型或在失败波次静默换服务商。
 
 - `--mode smart` 首次仅运行首张。视觉检查后将对应哈希、已检查文件 SHA-256、批准状态和具体观察写入 analysis/series_reviews.json，再重新预览余图并提交。
 - `--mode fast` 对全部指定的独立请求按 budget.max_parallel_requests 分波。仅适合已有整套基准的续做或明确选择的极速流程。每张仍有独立提示词、输入和账本记录。
