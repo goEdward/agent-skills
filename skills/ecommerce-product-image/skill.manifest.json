@@ -1,9 +1,17 @@
 {
   "name": "ecommerce-product-image",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Plan, compose and inspect ecommerce listing images from documented product evidence.",
-  "agents": ["codex", "antigravity", "claude"],
-  "platforms": ["mac", "win", "linux"],
+  "agents": [
+    "codex",
+    "antigravity",
+    "claude"
+  ],
+  "platforms": [
+    "mac",
+    "win",
+    "linux"
+  ],
   "entry": "SKILL.md",
   "repository": "https://github.com/goEdward/agent-skills",
   "sourcePath": "skills/ecommerce-product-image"

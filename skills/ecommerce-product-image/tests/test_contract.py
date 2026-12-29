@@ -254,3 +254,15 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(
                     stat.S_IMODE((Path(base) / "config.env").stat().st_mode), 0o600
                 )
+
+    def test_image_budget_defaults_are_separate_and_scoped(self):
+        root = Path(__file__).resolve().parents[1]
+        defaults = json.loads((root / "config/defaults.json").read_text())
+        manifest = json.loads((root / "skill.manifest.json").read_text())
+        docs = (root / "references/recovery.md").read_text()
+        self.assertEqual(defaults["max_request_bytes"], 12_000_000)
+        self.assertEqual(defaults["budget"]["max_parallel_requests"], 8)
+        self.assertEqual(manifest["version"], "0.10.0")
+        self.assertIn("不改动 Codex 全局 Token 设置", docs)
+        self.assertIn("20000000", docs)
+        self.assertIn("30000000", docs)

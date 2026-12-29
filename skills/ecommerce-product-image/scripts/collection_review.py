@@ -62,7 +62,7 @@ def board(root):
     overview.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
     from recovery import review_jpeg
 
-    (dest / "overview.jpg").write_bytes(review_jpeg(overview))
+    (dest / "overview.jpg").write_bytes(review_jpeg(overview, 300_000))
     from recovery import optional
 
     features = optional(root, "analysis/feature_updates.json")

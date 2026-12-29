@@ -28,7 +28,15 @@ class Studio(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        from unittest.mock import patch
+
         self.root = Path(t.name) / "SKU-RED"
+        self.enterContext(
+            patch(
+                "preview_budget.location",
+                return_value=(self.root / "reports/preview", "task"),
+            )
+        )
         self.a = self.root / "analysis"
         self.file = self.a / "image_plan.json"
         init(self.root)
@@ -384,7 +392,12 @@ class Studio(unittest.TestCase):
         from providers import live
 
         cfg = read(self.root / "settings.json")
-        cfg.update(filename_keywords="Travel / Coffee Mug", allow_upload=True)
+        self.assertEqual(cfg["max_request_bytes"], 12_000_000)
+        cfg.update(
+            filename_keywords="Travel / Coffee Mug",
+            allow_upload=True,
+            max_request_bytes=1_500_000,
+        )
         save(self.root / "settings.json", cfg)
         self.assertEqual(image_filename(self.root, 2), "travel-coffee-mug-02.jpg")
         file = self.root / "input" / OWN
@@ -405,6 +418,44 @@ class Studio(unittest.TestCase):
                 request = live.prepare(self.root, slot, name)
                 self.assertLessEqual(len(request[4]), 1_500_000)
                 self.assertTrue(len(request[4]) > 100000)
+
+    def test_history_encoding_v2_and_whole_request_limit(self):
+        from unittest.mock import patch
+
+        import numpy as np
+        from providers import live
+
+        origin = "https://example.invalid"
+        cfg = read(self.root / "settings.json")
+        cfg.update(allow_upload=True, max_request_bytes=1_500_000)
+        save(self.root / "settings.json", cfg)
+        file = self.root / "input" / OWN
+        Image.fromarray(
+            np.random.default_rng(4).integers(0, 256, (950, 1200, 3), dtype=np.uint8)
+        ).save(file)
+        save(
+            self.root / "rights.json", {OWN: {"sha256": sha(file), "upload_to": origin}}
+        )
+        slot = self.bind(route="C")
+        ledger = self.root / "logs/live.json"
+        with patch.object(
+            live,
+            "profile",
+            return_value=("gpt_image", {"base_url": origin, "model": "fixture"}),
+        ):
+            old = live._prepare(self.root, slot, "gpt_image", False, {}, 2, {})
+            save(ledger, {old[0]: dict(old[1], status="candidate")})
+            self.assertEqual(live.prepare(self.root, slot)[0], old[0])
+            save(ledger, {})
+            for limit in (12_000_000, 16_000_000):
+                cfg["max_request_bytes"] = limit
+                save(self.root / "settings.json", cfg)
+                request = live.prepare(self.root, slot)
+                self.assertEqual(request[1]["encoded_inputs"][0]["size"], [1200, 950])
+                self.assertLessEqual(len(request[4]), limit)
+            cfg["max_request_bytes"] = 16_000_001
+            save(self.root / "settings.json", cfg)
+            self.assertRaises(ValueError, live.prepare, self.root, slot)
 
     def test_retry_only_before_post(self):
         from unittest.mock import patch
@@ -994,7 +1045,7 @@ class Studio(unittest.TestCase):
             },
         )
         cfg = read(self.root / "settings.json")
-        self.assertEqual(cfg["budget"]["max_parallel_requests"], 3)
+        self.assertEqual(cfg["budget"]["max_parallel_requests"], 8)
         cfg.update(allow_upload=True)
         cfg["budget"]["max_images_per_task"] = 3
         save(self.root / "settings.json", cfg)
@@ -1347,6 +1398,35 @@ class Studio(unittest.TestCase):
         self.assertEqual(len(ledger), 5)
         self.assertEqual(peak, 2)
         self.assertTrue(all(item["status"] == "candidate" for item in ledger.values()))
+
+    def test_default_wave_runs_eight_and_stops_before_ninth(self):
+        from threading import Barrier
+        from unittest.mock import patch
+
+        from providers.live import dispatch
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 9
+        save(self.root / "settings.json", cfg)
+        parallel = cfg["budget"]["max_parallel_requests"]
+        self.assertEqual(parallel, 8)
+        requests = [(str(i), {"slot": f"PT{i:02}"}) for i in range(1, 10)]
+        wave = Barrier(8, timeout=5)
+
+        def simulate_response(root, request, **kwargs):
+            token, info = request
+            self.assertNotEqual(token, "9")
+            wave.wait()
+            return dict(info, status="unknown" if token == "1" else "candidate")
+
+        with (
+            patch("providers.live.execute", side_effect=simulate_response),
+            patch("providers.preflight.validate_batch"),
+        ):
+            dispatch(self.root, requests, {}, parallel)
+        ledger = read(self.root / "logs/live.json")
+        self.assertEqual(set(ledger), {str(i) for i in range(1, 9)})
+        self.assertEqual(ledger["1"]["status"], "unknown")
 
     def test_live_series_stops_on_partial_batch_failure(self):
         from unittest.mock import patch

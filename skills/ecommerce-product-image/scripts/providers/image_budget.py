@@ -1,0 +1,104 @@
+"""Bound the serialized request, not each photograph's share of it."""
+
+import base64
+import copy
+import io
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+from project import picture, require
+
+DEFAULT_BYTES = 12_000_000
+MAX_BYTES = 16_000_000
+
+
+@dataclass(frozen=True)
+class Source:
+    path: Path
+    role: str
+    edge: int | None
+    pinned: bool = False
+
+
+def encode(source, *, compact=False, edge=None):
+    # Always sample the original. Never resize a previous JPEG or flatten alpha.
+    image = picture(source.path)
+    limit = edge or source.edge
+    if limit is not None:
+        require(type(limit) is int and limit >= 1, "invalid reference size")
+        image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
+    opaque = image.getextrema()[3] == (255, 255)
+    with Image.open(source.path) as original:
+        jpeg = original.format == "JPEG"
+    buf = io.BytesIO()
+    if not source.pinned and opaque and (jpeg or compact):
+        image.convert("RGB").save(buf, "JPEG", quality=95, subsampling=0)
+        mime = "image/jpeg"
+    else:
+        image.save(buf, "PNG")
+        mime = "image/png"
+    encoded = {
+        "inlineData": {
+            "mimeType": mime,
+            "data": base64.b64encode(buf.getvalue()).decode(),
+        }
+    }
+    details = {
+        "role": source.role,
+        "size": list(image.size),
+        "bytes": buf.tell(),
+        "format": mime,
+    }
+    return encoded, details
+
+
+def initial(sources, cache):
+    photos = []
+    for src in sources:
+        # The caller has just verified the source hash and permissions for this batch.
+        if src not in cache:
+            cache[src] = encode(src)
+        photos.append(cache[src])
+    return [copy.deepcopy(p[0]) for p in photos], [copy.deepcopy(p[1]) for p in photos]
+
+
+def fit(sources, images, details, excess, provider):
+    """Keep indices stable. Favor the subject over auxiliary shots and the style pilot."""
+
+    def wire(size):
+        return 4 * ((size + 2) // 3) if provider == "gemini" else size
+
+    order = [i for i in reversed(range(len(sources))) if not sources[i].pinned]
+    # First try a high quality JPEG without dropping pixels. Then downsample
+    # progressively, always from the source and never below a usable long edge.
+    for stage in ("jpeg", "resize"):
+        for i in order:
+            if excess <= 0:
+                return
+            old = details[i]
+            if stage == "jpeg" and old["format"] != "image/png":
+                continue
+            long_edge = max(old["size"])
+            floor = min(
+                long_edge, 768 if sources[i].role in ("primary", "edit") else 512
+            )
+            for _ in range(5):
+                current = wire(details[i]["bytes"])
+                if stage == "resize":
+                    if long_edge <= floor:
+                        break
+                    factor = max(0.05, 1 - (excess + 64) / current) ** 0.5
+                    long_edge = max(floor, int(long_edge * min(0.95, factor)))
+                img, item = encode(sources[i], compact=True, edge=long_edge)
+                delta = current - wire(item["bytes"])
+                if delta > 0:
+                    # Multipart .png and .jpg have the same suffix length.
+                    excess -= delta + len(details[i]["format"]) - len(item["format"])
+                    images[i], details[i] = img, item
+                if excess <= 0 or stage == "jpeg":
+                    break
+    require(
+        excess <= 0,
+        "payload exceeds limit at minimum detail; crop or remove secondary references",
+    )

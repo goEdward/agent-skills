@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageOps
 from project import asset, config, digest, job, prompt, read, require, save, sha
 
+from providers import image_budget
 from providers.task import account, check_batch, task_lock
 
 PRIVATE = Path.home() / ".config" / "agent-secrets" / "ecommerce-product-image"
@@ -134,7 +135,7 @@ def send(spec, path, body, content_type="application/json", *, permit=None):
         conn.close()
 
 
-def encode(root, s, k, origin, adaptive=False, edge=None, *, opaque_jpeg=False):
+def verified_path(root, s, k, origin):
     is_competitor = k.startswith("competitor_refs/")
     path = asset(root, s, k, "reference" if is_competitor else "product")
     h = s["hashes"][k]
@@ -150,7 +151,13 @@ def encode(root, s, k, origin, adaptive=False, edge=None, *, opaque_jpeg=False):
         ),
         "competitor image cannot be disguised as a product photo",
     )
-    return encode_image(path, adaptive, edge, opaque_jpeg=opaque_jpeg)
+    return path
+
+
+def encode(root, s, k, origin, adaptive=False, edge=None, *, opaque_jpeg=False):
+    return encode_image(
+        verified_path(root, s, k, origin), adaptive, edge, opaque_jpeg=opaque_jpeg
+    )
 
 
 def encode_image(path, adaptive, edge, *, opaque_jpeg=False):
@@ -369,21 +376,29 @@ def visual_anchor(root, slot, name, spec, cache):
     return cache[key]
 
 
-def prepare(
-    root, slot, provider=None, *, original=False, anchor_cache=None, compact=None
-):
+def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
+    """Rebuild prior encodings only to locate existing ledger entries."""
+    ledger = root / "logs/live.json"
+    cached = read(ledger) if ledger.exists() else {}
+    versions = {
+        r.get("encoding_version", 1) for r in cached.values() if r.get("slot") == slot
+    }
     if anchor_cache is None:
         anchor_cache = {}
+    for version in (1, 2, 3):
+        if version != 3 and version not in versions:
+            continue
+        result = _prepare(root, slot, provider, original, anchor_cache, version, cached)
+        if version == 3 or result[0] in cached:
+            return result
+
+
+def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     name, spec = profile(provider)
     base, sep, index = slot.partition("~")
     require(not sep or index in ("2", "3"), "invalid variant")
     s, row = job(root, base)
-    ledger = root / "logs/live.json"
-    if compact is None:
-        compact = not ledger.exists() or not any(
-            r.get("slot") == slot and "encoding_version" not in r
-            for r in read(ledger).values()
-        )
+    compact = version >= 2
     choices = directions(row, legacy=not compact)
     n = int(index or "1")
     require(n <= len(choices), "unplanned variant")
@@ -430,48 +445,77 @@ def prepare(
     )
     if anchor:
         row["_anchor_index"] = count
-    ceiling = cfg.get("max_request_bytes", 1_500_000)
+    ceiling = cfg.get(
+        "max_request_bytes", 1_500_000 if version < 3 else image_budget.DEFAULT_BYTES
+    )
     require(
-        type(ceiling) is int and 128_000 <= ceiling < 20_000_000,
+        type(ceiling) is int and 128_000 <= ceiling <= image_budget.MAX_BYTES,
         "invalid encoded request limit",
     )
     row["_use_composition"] = compact
     text = prompt(root, slot, s, row)
     edge = row.get("reference_edge")
-    if compact:
-        overhead = len(text.encode("utf8")) + 16384
-        available = ceiling - overhead
-        if name == "gemini":
-            available = available * 3 // 4
-        per_ref = available // max(1, count)
-        require(per_ref > 0, "shorten prompt or remove a reference")
-        if edge is None:
-            edge = 1440
-    else:
-        per_ref = (
-            14_500_000 // max(1, count)
-            if anchor or target_image or row.get("art_direction")
-            else 0
+    files = [verified_path(root, s, k, spec["base_url"]) for k in refs]
+    if version == 3:
+        require(
+            edge is None or (type(edge) is int and edge >= 512),
+            "invalid reference size",
         )
-    images = [
-        encode(root, s, k, spec["base_url"], per_ref, edge, opaque_jpeg=compact)
-        for k in refs
-    ]
-    if target_image:
-        image = encode_image(
-            root / target_image["file"],
-            per_ref,
-            None,
-            opaque_jpeg=compact and not row.get("edit_mask"),
-        )
-        images.insert(0, image)
-    if anchor:
-        cache_key = (anchor["token"], per_ref, edge, compact)
-        if cache_key not in anchor_cache:
-            anchor_cache[cache_key] = encode_image(
-                root / anchor["file"], per_ref, edge, opaque_jpeg=compact
+        sources = [
+            image_budget.Source(
+                file, "secondary" if i else "primary", edge or (2560 if i else 3200)
             )
-        images.append(anchor_cache[cache_key])
+            for i, file in enumerate(files)
+        ]
+        if target_image:
+            sources.insert(
+                0,
+                image_budget.Source(
+                    root / target_image["file"],
+                    "edit",
+                    None,
+                    bool(row.get("edit_mask")),
+                ),
+            )
+        if anchor:
+            sources.append(
+                image_budget.Source(root / anchor["file"], "style", edge or 2000)
+            )
+        images, details = image_budget.initial(sources, anchor_cache)
+    else:
+        if compact:
+            overhead = len(text.encode("utf8")) + 16384
+            available = ceiling - overhead
+            if name == "gemini":
+                available = available * 3 // 4
+            per_ref = available // max(1, count)
+            require(per_ref > 0, "shorten prompt or remove a reference")
+            if edge is None:
+                edge = 1440
+        else:
+            per_ref = (
+                14_500_000 // max(1, count)
+                if anchor or target_image or row.get("art_direction")
+                else 0
+            )
+        images = [
+            encode_image(path, per_ref, edge, opaque_jpeg=compact) for path in files
+        ]
+        if target_image:
+            image = encode_image(
+                root / target_image["file"],
+                per_ref,
+                None,
+                opaque_jpeg=compact and not row.get("edit_mask"),
+            )
+            images.insert(0, image)
+        if anchor:
+            cache_key = (anchor["token"], per_ref, edge, compact)
+            if cache_key not in anchor_cache:
+                anchor_cache[cache_key] = encode_image(
+                    root / anchor["file"], per_ref, edge, opaque_jpeg=compact
+                )
+            images.append(anchor_cache[cache_key])
     mask = None
     if row.get("edit_mask"):
         require(
@@ -508,19 +552,27 @@ def prepare(
             buf = io.BytesIO()
             clean.save(buf, "PNG")
             mask = buf.getvalue()
-    path, params, content_type = (
-        payload(name, spec["model"], text, images, ratio, mask)
-        if name == "gpt_image"
-        else (
-            *payload(name, spec["model"], text, images, ratio, mask),
-            "application/json",
+
+    def serialize():
+        path, params, content_type = (
+            payload(name, spec["model"], text, images, ratio, mask)
+            if name == "gpt_image"
+            else (
+                *payload(name, spec["model"], text, images, ratio, mask),
+                "application/json",
+            )
         )
-    )
-    body = (
-        params
-        if isinstance(params, bytes)
-        else json.dumps(params, ensure_ascii=False).encode()
-    )
+        body = (
+            params
+            if isinstance(params, bytes)
+            else json.dumps(params, ensure_ascii=False).encode()
+        )
+        return path, params, body, content_type
+
+    path, params, body, content_type = serialize()
+    if version == 3 and len(body) > ceiling:
+        image_budget.fit(sources, images, details, len(body) - ceiling, name)
+        path, params, body, content_type = serialize()
     info = {
         "slot": slot,
         "provider": name,
@@ -529,7 +581,9 @@ def prepare(
         "references": refs,
     }
     if compact:
-        info["encoding_version"] = 2
+        info["encoding_version"] = version
+    if version == 3:
+        info["encoded_inputs"] = details
     if target_image:
         if mask is not None:
             info["edit_mask"] = row["edit_mask"]["sha256"]
@@ -545,26 +599,15 @@ def prepare(
     # Bind the actual encoded references without the random multipart boundary.
     payload_key = [text, images, ratio] if name == "gpt_image" else params
     token = digest([root.name, info, path, payload_key])
-    if not compact:
-        cached = read(ledger)
-        if name == "gpt_image" and token not in cached:
-            # Older installations used original source hashes instead of encoded bytes.
-            legacy = {
-                "prompt": text,
-                "ratio": ratio,
-                "reference_hashes": [s["hashes"][k] for k in refs],
-            }
-            token = digest([root.name, info, path, legacy])
-        if token not in cached:
-            return prepare(
-                root,
-                slot,
-                name,
-                original=original,
-                anchor_cache=anchor_cache,
-                compact=True,
-            )
-    else:
+    if not compact and name == "gpt_image" and token not in cached:
+        # Older installations used original source hashes instead of encoded bytes.
+        legacy = {
+            "prompt": text,
+            "ratio": ratio,
+            "reference_hashes": [s["hashes"][k] for k in refs],
+        }
+        token = digest([root.name, info, path, legacy])
+    if version == 3:
         require(
             len(body) <= ceiling,
             f"payload {len(body)} exceeds {ceiling} bytes; reduce references before sending",

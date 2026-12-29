@@ -7,7 +7,6 @@ from pathlib import Path
 from PIL import Image
 from project import config, digest, picture, read, require, save, sha, valid_slot
 
-MAX_BYTES = 140_000
 MAX_BATCH = 2
 
 
@@ -36,6 +35,15 @@ def candidate(root, token, record):
 
 
 def image_source(root, key):
+    if key == "overview":
+        overview = root / "reports/collection/overview.jpg"
+        require(
+            overview.is_file()
+            and overview.resolve()
+            == root.resolve() / "reports/collection/overview.jpg",
+            "run board first",
+        )
+        return overview, 1200
     files = optional(root, "analysis/asset_manifest.json").get("files", {})
     if key in files:
         require(
@@ -51,7 +59,7 @@ def image_source(root, key):
             and sha(file) == files[key]["sha256"],
             "asset changed",
         )
-        return file, 560 if key.startswith("competitor_refs/") else 960
+        return file, 1200 if key.startswith("competitor_refs/") else 1600
     entries = optional(root, "logs/live.json")
     if key not in entries:
         valid_slot(key)
@@ -63,71 +71,106 @@ def image_source(root, key):
         require(matches, "no candidate for slot")
         working = optional(root, "analysis/working_versions.json").get(key, {})
         key = working.get("token") if working.get("token") in matches else matches[-1]
-    return candidate(root, key, entries[key]), 760
+    return candidate(root, key, entries[key]), 1600
 
 
-def review_jpeg(canvas):
-    """Restrict both single-photo and collection previews. Keep source files intact."""
+def review_jpeg(canvas, maximum=500_000, quality=92):
+    """Resize from the same original at each step, avoiding serial JPEG losses."""
+    edge = max(canvas.size)
     while True:
+        image = canvas.copy()
+        image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        canvas.save(buf, "JPEG", quality=86, optimize=True)
-        if buf.tell() <= MAX_BYTES:
+        image.save(buf, "JPEG", quality=quality, subsampling=0)
+        if buf.tell() <= maximum:
             return buf.getvalue()
-        canvas.thumbnail(
-            (max(1, canvas.width * 4 // 5), max(1, canvas.height * 4 // 5)),
-            Image.Resampling.LANCZOS,
+        require(edge > 1, "preview cannot fit budget")
+        edge = max(1, int(edge * min(0.94, (maximum / buf.tell()) ** 0.5)))
+
+
+def render_preview(file, edge, maximum, crop, detail, native):
+    im = picture(file)
+    if (
+        file.name == "overview.jpg"
+        and file.parent.name == "collection"
+        and not (native or crop)
+        and max(im.size) <= edge
+        and file.stat().st_size <= maximum
+    ):
+        return file.read_bytes(), "jpg", list(im.size)
+    if crop:
+        x, y, r, b = crop
+        require(
+            0 <= x < r <= im.width and 0 <= y < b <= im.height, "invalid pixel crop"
         )
+        im = im.crop(tuple(crop))
+    if not native:
+        im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", im.size, "white")
+    canvas.paste(im, mask=im.getchannel("A"))
+    # Favor a lossless crop or small original. A native review must never silently resize.
+    if native or detail or crop or file.stat().st_size <= maximum:
+        buf = io.BytesIO()
+        canvas.save(buf, "PNG")
+        if buf.tell() <= maximum:
+            return buf.getvalue(), "png", list(canvas.size)
+        require(not native, "native preview too large; crop a smaller region")
+    payload = review_jpeg(canvas, maximum, 95 if detail or crop else 92)
+    with Image.open(io.BytesIO(payload)) as result:
+        return payload, "jpg", list(result.size)
 
 
-def preview(root, keys, crop=None, repeat=False, detail=False):
+def preview(root, keys, crop=None, repeat=False, detail=False, native=False):
+    from preview_budget import issue
+
     require(
-        0 < len(keys) <= MAX_BATCH and (not crop or len(keys) == 1),
-        "preview one crop or up to two files",
+        0 < len(keys) <= MAX_BATCH and (not (crop or native) or len(keys) == 1),
+        "preview one crop/native image or up to two files",
     )
     folder = root / "reports/preview"
     folder.mkdir(parents=True, exist_ok=True)
     history = optional(root, "reports/preview/index.json")
-    rows = []
+    candidates = []
     for key in keys:
         file, edge = image_source(root, key)
-        if detail:
-            edge = 960 if edge == 560 else 1440
-        stamp = digest([sha(file), edge, crop, MAX_BYTES])
-        out = folder / (stamp + ".jpg")
+        maximum = 300_000 if edge == 1200 else 500_000
+        if detail or crop:
+            edge, maximum = 2000, 800_000
+        if native:
+            edge, maximum = None, 3_000_000
+        stamp = digest(["review-v2", sha(file), edge, crop, maximum, detail])
         record = history.get(stamp, {})
-        if not (out.exists() and sha(out) == record.get("sha256")):
-            im = picture(file)
-            if crop:
-                x, y, r, b = crop
-                require(
-                    0 <= x < r <= im.width and 0 <= y < b <= im.height,
-                    "invalid pixel crop",
-                )
-                im = im.crop(tuple(crop))
-                edge = 1440
-            im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-            canvas = Image.new("RGB", im.size, "white")
-            canvas.paste(im, mask=im.getchannel("A"))
-            payload = review_jpeg(canvas)
+        out = folder / (stamp + (".png" if record.get("format") == "png" else ".jpg"))
+        require(not out.is_symlink(), "invalid preview file")
+        if not (
+            out.is_file()
+            and out.stat().st_nlink == 1
+            and out.stat().st_size == record.get("bytes")
+            and record.get("file") == out.relative_to(root).as_posix()
+            and sha(out) == record.get("sha256")
+        ):
+            payload, ext, size = render_preview(
+                file, edge, maximum, crop, detail, native
+            )
+            out = folder / (stamp + "." + ext)
+            require(
+                not out.is_symlink() and (not out.exists() or out.stat().st_nlink == 1),
+                "invalid preview file",
+            )
             out.write_bytes(payload)
             record = {
                 "file": out.relative_to(root).as_posix(),
                 "bytes": len(payload),
                 "sha256": sha(out),
-                "source": file.relative_to(root).as_posix(),
-                "size": list(canvas.size),
-                "issued": 0,
+                "format": ext,
+                "size": size,
             }
-        if record["issued"] and not repeat:
-            rows.append(
-                {"input": key, "already_issued": True, "source": record["source"]}
-            )
-        else:
-            record["issued"] += 1
-            rows.append(dict(record, input=key))
-        history[stamp] = record
+            history[stamp] = record
+        candidates.append(
+            dict(record, input=key, source=file.relative_to(root).as_posix())
+        )
     save(folder / "index.json", history)
-    return {"previews": rows, "bytes": sum(v.get("bytes", 0) for v in rows)}
+    return issue(root, candidates, repeat)
 
 
 def resume(root):
@@ -234,6 +277,7 @@ def resume(root):
         if slots
         else "inspect inputs"
     )
+    from preview_budget import usage as preview_usage
     from providers.live import directions
     from providers.preflight import pilot_for
     from providers.task import usage
@@ -241,6 +285,7 @@ def resume(root):
     task = usage(root)
     planned = sum(len(directions(row)) for row in plan.get("shots", {}).values())
     summary = {
+        "preview_budget": preview_usage(root),
         "first_pass": {
             "planned": planned,
             "suggested_total_with_two_shared_revisions": planned + 2,

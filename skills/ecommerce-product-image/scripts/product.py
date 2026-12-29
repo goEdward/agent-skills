@@ -355,6 +355,7 @@ def run(args):
                                 "requests",
                                 "task",
                                 "first_pass",
+                                "preview_budget",
                                 "next",
                                 "review",
                                 "without_candidate",
@@ -371,7 +372,9 @@ def run(args):
             elif cmd == "preview":
                 from recovery import preview
 
-                result = preview(root, args.keys, args.crop, args.repeat, args.detail)
+                result = preview(
+                    root, args.keys, args.crop, args.repeat, args.detail, args.native
+                )
             elif cmd == "feature":
                 from features import update
 
@@ -595,6 +598,7 @@ def main(argv=None):
             p.add_argument("keys", nargs="+")
             p.add_argument("--crop", nargs=4, type=int)
             p.add_argument("--detail", action="store_true")
+            p.add_argument("--native", action="store_true")
             p.add_argument("--repeat", action="store_true")
         if cmd == "feature":
             p.add_argument("key")
