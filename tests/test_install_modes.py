@@ -298,6 +298,16 @@ class InstallModes(unittest.TestCase):
 
     def test_domain_guidance_is_consistent_across_clients(self):
         report = self.install("--only", "web-access")
+        source_root = self.repo / "skills/web-access"
+        reddit = (source_root / "references/site-patterns/reddit.com.md").read_text(encoding="utf-8")
+        routing = (source_root / "references/search-source-routing.md").read_text(encoding="utf-8")
+        self.assertIn("默认用 `node scripts/search-api.mjs` 搜 Reddit", reddit)
+        self.assertIn("Reddit 默认用 `node scripts/search-api.mjs`", routing)
+        for client in ("codex", "antigravity"):
+            client_entry = (source_root / f"agents/{client}/SKILL.md").read_text(encoding="utf-8")
+            client_route = (source_root / f"agents/{client}/rules/web-access-routing.md").read_text(encoding="utf-8")
+            self.assertIn("Reddit 默认 `search-api.mjs`", client_entry)
+            self.assertIn("Reddit 默认用 `search-api.mjs`", client_route)
         domains = ["AI", "数码", "服装", "电商", "金融", "法律", "税务", "医疗", "交通", "新闻"]
         policies = []
         for key in ("codexSkills", "antigravitySkills"):

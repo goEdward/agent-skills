@@ -10,7 +10,7 @@ updated: 2026-12-23
 ## 核心原则：禁止裸拉 `.json` 接口，按需走搜索或浏览器
 
 - **不要用默认 `curl` / `urllib` / `fetch-clean.mjs` 裸抓 `www.reddit.com/*.json`**：Reddit 对无 OAuth 通用请求稳定返回 `403 Blocked`，白白浪费轮次。
-- **快速摸底**：优先用原生搜索限定子版块或产品域名（如 `site:reddit.com/r/macapps "vitalsmac"`），快速定位高互动帖与主要争议点；仅依据摘要时须标注“仅搜索摘要”。
+- **候选发现**：默认用 `node scripts/search-api.mjs` 搜 Reddit，查询词限定子版块或主题（如 `site:reddit.com/r/macapps "vitalsmac"`）；仅依据搜索摘要时须标注“仅搜索摘要”。需要核实正文或评论时，再按客户端规则回读原帖。
 - **核实原帖评论**：确需完整楼层、具体基准数据或规范原帖链接时，按客户端规则使用浏览器新建任务页读取，用完即关。`search_web` 返回的重定向代理链先用 `node scripts/collect-pages.mjs "<url>" --resolve-only` 还原干净原链，再决定是否开页。
 - **精简只读提取（避开浏览器自动翻译双语重复）**：浏览器开启网页翻译时，`shreddit-post`/`shreddit-comment` 的 `innerText` 会同时带原文与译文。优先读取属性与正文 slot（截断长度、只取所需）：
 
