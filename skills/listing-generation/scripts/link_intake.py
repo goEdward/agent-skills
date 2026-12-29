@@ -29,19 +29,28 @@ HOST_MARKETS = {
     for name in (host, f"www.{host}", f"m.{host}")
 }
 SHORT_HOSTS = {"a.co", "amzn.to", "amzn.eu"}
-ASIN = re.compile(r"[A-Z0-9]{10}")
+ASIN = re.compile(r"[A-Z0-9]{10}", re.I)
 PRODUCT_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?=/|$)", re.I)
 SHORT_PATH = re.compile(r"/(?:d/)?[A-Za-z0-9_-]+/?")
 ROLES = ("competitor", "main", "target")
 MODES = ("consensus_only", "target_anchored")
 
 
-def public_link(value):
-    """Return a query-free URL, optional marketplace, and optional path ASIN."""
+def public_link(value, default_marketplace="US"):
+    """Return a query-free URL, optional marketplace, and optional path ASIN.
+
+    A bare ASIN is mapped to the explicit/default marketplace product URL.
+    """
     if not isinstance(value, str):
         return None
+    value = value.strip()
+    if ASIN.fullmatch(value):
+        if default_marketplace not in MARKETPLACES:
+            return None
+        host = MARKETPLACES[default_marketplace][0]
+        return f"https://www.{host}/dp/{value.upper()}", default_marketplace, value.upper()
     try:
-        url = urlsplit(value.strip())
+        url = urlsplit(value)
         if url.scheme not in ("http", "https") or url.username or url.password or url.port:
             return None
     except ValueError:
@@ -56,12 +65,12 @@ def public_link(value):
     return None
 
 
-def link_record(item, number):
-    original = public_link(item.get("url"))
+def link_record(item, number, default_marketplace="US"):
+    original = public_link(item.get("url"), default_marketplace)
     if original is None:
         return None
     if "resolved_url" in item:
-        resolved = public_link(item["resolved_url"])
+        resolved = public_link(item["resolved_url"], default_marketplace)
         if resolved is None or resolved[1] is None:
             return None
     else:
@@ -115,7 +124,7 @@ def plan(data):
     groups = {}
     unreadable_urls = []
     for number, item in enumerate(inputs, 1):
-        record = link_record(item, number)
+        record = link_record(item, number, data.get("marketplace", "US"))
         if record is None:
             unreadable_urls.append(number)
             continue

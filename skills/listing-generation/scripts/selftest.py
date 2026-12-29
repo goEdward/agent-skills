@@ -91,6 +91,28 @@ class LinkIntakeTests(unittest.TestCase):
         self.assertEqual([item["role"] for item in result["links"]], ["target", "main"])
         self.assertFalse(result["needs_more_competitors"])
 
+    def test_bare_asin_defaults_to_us_product_url(self):
+        result = link_intake.plan({"links": [{"url": "b000000001"}, {"url": "B000000002"}]})
+        self.assertEqual([item["url"] for item in result["links"]], [
+            "https://www.amazon.com/dp/B000000001", "https://www.amazon.com/dp/B000000002"
+        ])
+        self.assertEqual(result["links"][0]["read_url"],
+                         "https://www.amazon.com/dp/B000000001?language=en_US")
+        self.assertFalse(result["needs_more_competitors"])
+
+    def test_bare_asin_uses_explicit_german_marketplace(self):
+        result = link_intake.plan({"marketplace": "DE", "links": [{"url": "b000000001"}]})
+        self.assertEqual(result["links"][0]["url"], "https://www.amazon.de/dp/B000000001")
+        self.assertEqual(result["links"][0]["read_url"],
+                         "https://www.amazon.de/dp/B000000001?language=de_DE")
+
+    def test_bare_asin_deduplicates_with_matching_product_url(self):
+        result = link_intake.plan({"links": [
+            {"url": "b000000001"}, {"url": "https://amazon.com/gp/product/B000000001"}
+        ]})
+        self.assertEqual(len(result["links"]), 1)
+        self.assertEqual(result["links"][0]["numbers"], [1, 2])
+
     def test_single_competitor_does_not_claim_consensus(self):
         result = link_intake.plan({"links": [{"url": "https://www.amazon.com/dp/B000000001"}]})
         self.assertTrue(result["needs_more_competitors"])
