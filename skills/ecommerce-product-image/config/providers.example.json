@@ -1,0 +1,37 @@
+{
+  "default": "gemini",
+  "providers": {
+    "gemini": {
+      "enabled": false,
+      "base_url": "",
+      "api_key_env": "GEMINI_API_KEY",
+      "model": "",
+      "version": "",
+      "protocol": "",
+      "auth": {},
+      "headers": {},
+      "body_map": {},
+      "response_map": {},
+      "capabilities": {},
+      "timeout_seconds": 90,
+      "pricing": {},
+      "idempotency": false
+    },
+    "gpt_image": {
+      "enabled": false,
+      "base_url": "",
+      "api_key_env": "GPT_IMAGE_API_KEY",
+      "model": "",
+      "version": "",
+      "protocol": "",
+      "auth": {},
+      "headers": {},
+      "body_map": {},
+      "response_map": {},
+      "capabilities": {},
+      "timeout_seconds": 90,
+      "pricing": {},
+      "idempotency": false
+    }
+  }
+}

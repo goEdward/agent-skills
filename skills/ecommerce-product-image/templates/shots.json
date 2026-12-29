@@ -1,0 +1,15 @@
+{
+  "main":["A","Identify exactly the included product","Seamless pure white, no added graphic or prop"],
+  "main_scene":["E","White product view with a small in-use photograph","Separate compact scene and white product area"],
+  "main_effect":["E","Pair a documented result with the actual item","Real effect photograph plus a white product area"],
+  "effect":["A","Show the actual observed result","Keep the full verified result photograph; do not synthesize performance"],
+  "white":["A","Inspect the entire item","Neutral white sweep"],
+  "lifestyle":["B","Show the primary use in context","Create an empty matching environment, reserve the footprint"],
+  "dimensions":["E","Check clearance before purchase","Orthogonal view, room for external dimension ticks"],
+  "detail":["A","Inspect finish and construction","Native detail photograph with soft raking light"],
+  "feature":["E","Explain one evidenced benefit","One hierarchy, leave space for a short local caption"],
+  "interaction":["C","Show contact and a second use","Match support plane, edit only the named contact zone"],
+  "contents":["E","Identify included pieces","One real group photo, no cloned units"],
+  "comparison":["E","Compare verified options","Independent columns for substantiated, authorized data"],
+  "a-plus":["E","Answer a remaining purchase objection","Use the selected module safe area, native text where possible"]
+}

@@ -1,0 +1,13 @@
+{
+  "premium": {
+    "full": {"desktop":[1464,600], "mobile":[600,450], "count":1},
+    "dual": {"desktop":[650,350], "count":2},
+    "carousel": {"desktop":[1464,600], "mobile":[600,450], "count":3}
+  },
+  "basic": {
+    "header": {"desktop":[970,600], "count":1},
+    "overlay": {"desktop":[970,300], "count":1},
+    "three": {"desktop":[300,300], "count":3},
+    "four": {"desktop":[220,200], "count":4}
+  }
+}

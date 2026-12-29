@@ -1,0 +1,771 @@
+"""SKU-local storage, evidence and production plans. Inputs are never rewritten."""
+
+import hashlib
+import io
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parents[1]
+KINDS = ["self_photos", "supplier_photos", "competitor_refs", "backgrounds", "masks"]
+FIELDS = [
+    "shape",
+    "contour",
+    "aspect",
+    "thickness",
+    "structure",
+    "color",
+    "material",
+    "texture",
+    "reflectance",
+    "component_count",
+    "connections",
+    "holes",
+    "ports",
+    "openings",
+    "buttons",
+    "print_direction",
+    "logo",
+    "text",
+    "package",
+    "accessories",
+    "usage",
+    "angles",
+    "width",
+    "height",
+    "depth",
+    "features",
+]
+MAX_PIXELS = 50_000_000
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def save(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, delete=False, mode="w", encoding="utf8", newline="\n"
+    ) as f:
+        f.write(data)
+    os.replace(f.name, path)
+
+
+def digest(x):
+    return hashlib.sha256(
+        json.dumps(x, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1048576), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def picture(path):
+    from PIL import Image, ImageCms, ImageOps
+
+    require(path.stat().st_size <= 150_000_000, "input too large")
+    with Image.open(path, formats=["PNG", "JPEG", "WEBP", "TIFF", "BMP"]) as im:
+        require(
+            im.width * im.height <= MAX_PIXELS and getattr(im, "n_frames", 1) == 1,
+            "oversized or multi-frame",
+        )
+        src = ImageOps.exif_transpose(im)
+        alpha = src.convert("RGBA").getchannel("A")
+        profile = src.info.get("icc_profile")
+        if profile:
+            src = ImageCms.profileToProfile(
+                src if src.mode in ("CMYK", "L", "RGB") else src.convert("RGB"),
+                io.BytesIO(profile),
+                ImageCms.createProfile("sRGB"),
+                outputMode="RGB",
+            )
+        else:
+            require(src.mode != "CMYK", "CMYK requires a profile")
+        out = src.convert("RGB")
+        out.putalpha(alpha)
+        out.info.clear()
+        return out
+
+
+def valid_slot(name):
+    require(
+        isinstance(name, str)
+        and re.fullmatch(r"MAIN|PT[0-9]{2}|A-PLUS(?:-[0-9]{2})?", name),
+        "invalid slot",
+    )
+    return name
+
+
+def config(root):
+    return read(root / "settings.json")
+
+
+def init(root):
+    require(not (root / "state.json").exists(), "already initialized")
+    require(
+        not root.exists()
+        or all(x.name in ("input", ".studio.lock") for x in root.iterdir()),
+        "use a fresh SKU directory with input/ only",
+    )
+    if (root / "input/product_info.json").exists():
+        require(
+            read(root / "input/product_info.json")["sku"] == root.name, "SKU mismatch"
+        )
+    for sub in [
+        *["input/" + k for k in KINDS],
+        "analysis",
+        "assets/previews",
+        "assets/cutouts",
+        "assets/masks",
+        "assets/retouched",
+        "prompts",
+        "source_files",
+        "candidates",
+        "reports",
+        "logs",
+        "rejected",
+        "output",
+    ]:
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    info = root / "input/product_info.json"
+    if not info.exists():
+        save(
+            info,
+            {
+                "sku": root.name,
+                "parent": None,
+                "variant": None,
+                "confirmed": {},
+                "notes": [],
+            },
+        )
+    require(read(info)["sku"] == root.name, "SKU mismatch")
+    save(root / "settings.json", read(HOME / "config/defaults.json"))
+    save(root / "rights.json", {})
+    save(
+        root / "state.json",
+        {
+            "sku": root.name,
+            "created": time.time(),
+            "active_seconds": 0,
+            "jobs": {},
+            "usage": {
+                "agent_input": None,
+                "agent_output": None,
+                "cached": None,
+                "reasoning": None,
+                "agent_cost": None,
+            },
+        },
+    )
+    return scan(root)
+
+
+def inventory(root):
+    info = read(root / "input/product_info.json")
+    require(
+        info["sku"] == root.name == read(root / "state.json")["sku"], "SKU mismatch"
+    )
+    assets = {}
+    for kind in KINDS:
+        for f in sorted((root / "input" / kind).iterdir()):
+            if f.name.startswith("."):
+                continue
+            require(
+                f.is_file() and not f.is_symlink(),
+                "use regular files in flat input folders",
+            )
+            assets[kind + "/" + f.name] = sha(f)
+    return info, assets
+
+
+def scan(root):
+    info, assets = inventory(root)
+    a = root / "analysis"
+    old = (
+        read(a / "asset_manifest.json")["files"]
+        if (a / "asset_manifest.json").exists()
+        else {}
+    )
+    files = {}
+    for key, h in assets.items():
+        cached = old.get(key, {})
+        thumb = root / "assets/previews" / (h + ".png")
+        if (
+            cached.get("sha256") == h
+            and thumb.exists()
+            and sha(thumb) == cached.get("preview_sha")
+        ):
+            files[key] = cached
+            continue
+        path = root / "input" / key
+        try:
+            im = picture(path)
+            size = im.size
+            im.thumbnail((640, 640))
+            im.save(thumb)
+            files[key] = {
+                "sha256": h,
+                "size": size,
+                "preview": thumb.relative_to(root).as_posix(),
+                "preview_sha": sha(thumb),
+            }
+        except Exception as e:  # noqa: BLE001 - isolate image decoder failures per input
+            files[key] = {"sha256": h, "error": type(e).__name__}
+    manifest = {"sku": root.name, "files": files, "revision": digest([info, assets])}
+    save(a / "asset_manifest.json", manifest)
+    defaults = {
+        "product_identity": {
+            "sku": root.name,
+            "facts": {k: {"source": "unknown", "value": None} for k in FIELDS},
+            "conflicts": [],
+            "reviewed": [],
+            "observations": {},
+        },
+        "product_constraints": {
+            "angle_mode": "Strict",
+            "protect": [
+                "silhouette",
+                "connections",
+                "surface",
+                "print",
+                "text",
+                "quantity",
+            ],
+            "forbid": ["new surfaces", "mirror", "invented claims"],
+        },
+        "competitor_analysis": {"studies": []},
+        "visual_brief": {
+            "positioning": "",
+            "audience": "",
+            "benefits": [],
+            "environment": "",
+            "palette": [],
+            "typography": "",
+            "lighting": "",
+            "camera": "",
+            "layout": "",
+            "assumptions": [],
+        },
+    }
+    for name, data in defaults.items():
+        if not (a / (name + ".json")).exists():
+            save(a / (name + ".json"), data)
+    return {
+        "revision": manifest["revision"],
+        "count": len(files),
+        "errors": [k for k, v in files.items() if "error" in v],
+        "changed": sorted(
+            k for k in set(old) | set(files) if old.get(k) != files.get(k)
+        ),
+    }
+
+
+MIXED = ("main_scene", "main_effect")
+HERO = ("main", *MIXED)
+REGIONS = ("product_box", "panel_box", "caption_box")
+
+
+def snapshot(root):
+    a = root / "analysis"
+    info, inventory_hashes = inventory(root)
+    m = read(a / "asset_manifest.json")
+    require(
+        m["revision"] == digest([info, inventory_hashes])
+        and inventory_hashes == {k: v["sha256"] for k, v in m["files"].items()},
+        "inputs changed; scan and review",
+    )
+    require(
+        not any("error" in v for v in m["files"].values()), "resolve unreadable inputs"
+    )
+    profile, constraints, studies, brief = [
+        read(a / (n + ".json"))
+        for n in (
+            "product_identity",
+            "product_constraints",
+            "competitor_analysis",
+            "visual_brief",
+        )
+    ]
+    require(
+        profile["sku"] == root.name
+        and profile.get("revision") == m["revision"]
+        and set(profile["reviewed"]) == set(inventory_hashes),
+        "review every asset and bind profile revision",
+    )
+    require(
+        not any(not row.get("resolution") for row in profile["conflicts"]),
+        "unresolved product conflict",
+    )
+    expected = {
+        k
+        for k in inventory_hashes
+        if k.startswith(("self_photos/", "supplier_photos/", "competitor_refs/"))
+    }
+    observations = list(profile.get("observations", {}).items())
+    require(
+        all(
+            k.startswith(("self_photos/", "supplier_photos/")) for k, _ in observations
+        ),
+        "store competitor observations with their studies",
+    )
+    for item in studies["studies"]:
+        require(item["asset"].startswith("competitor_refs/"), "invalid reference")
+        require("observation" in item, "missing image observations: " + item["asset"])
+        observations.append((item["asset"], item["observation"]))
+    missing = expected - {k for k, _ in observations}
+    require(not missing, "missing image observations: " + ", ".join(sorted(missing)))
+    for key, note in observations:
+        require(
+            isinstance(note, dict)
+            and key in inventory_hashes
+            and note.get("sha256") == inventory_hashes[key]
+            and note.get("original_checked") is True,
+            f"review missing or stale original: {key}",
+        )
+        require(
+            any(
+                isinstance(v, str) and v.strip()
+                for k, v in note.items()
+                if k not in ("sha256", "original_checked")
+            ),
+            "record visual notes: " + key,
+        )
+    facts = {}
+    require(set(FIELDS) <= profile["facts"].keys(), "missing identity fields")
+    for key, row in profile["facts"].items():
+        src = row["source"]
+        require(
+            src in ("user", "photo", "supplier", "inference", "unknown"),
+            "unknown evidence class",
+        )
+        value = row["value"]
+        if src == "photo":
+            asset = row.get("asset", "")
+            require(
+                asset in inventory_hashes and asset.startswith("self_photos/"),
+                "invalid photo evidence",
+            )
+        if src == "user":
+            require(
+                key in info["confirmed"] and info["confirmed"][key] == value,
+                "missing user evidence: " + key,
+            )
+        if src in ("user", "photo") and value is not None and value != "":
+            facts[key] = value
+    require(
+        facts and brief["audience"] and brief["lighting"] and brief["camera"],
+        "incomplete identity or brief",
+    )
+    require(
+        constraints["angle_mode"]
+        in ["Strict", "Conservative", "Multi-view", "3D-assisted"],
+        "invalid angle mode",
+    )
+    refs = {k for k in inventory_hashes if k.startswith("competitor_refs/")}
+    require(
+        refs
+        == {
+            x["asset"]
+            for x in studies["studies"]
+            if (x.get("kind") and x.get("layout"))
+            or (x.get("buyer_question") and x.get("new_design"))
+        },
+        "complete competitor studies",
+    )
+    return {
+        "sku": root.name,
+        "revision": m["revision"],
+        "hashes": inventory_hashes,
+        "facts": facts,
+        "brief": brief,
+        "constraints": constraints,
+        "rights": read(root / "rights.json"),
+        "review_hash": digest([profile, studies]),
+    }
+
+
+def asset(root, s, key, role="product"):
+    require(key in s["hashes"], "unknown asset in this SKU")
+    kind = key.split("/")[0]
+    if role == "product":
+        require(kind in KINDS[:2], "only own or licensed supplier products")
+    elif role == "background":
+        require(kind == "backgrounds", "independent background required")
+    else:
+        require(kind == "masks", "mask folder required")
+    h = s["hashes"][key]
+    grant = s["rights"].get(key, {})
+    if kind in ("supplier_photos", "backgrounds") or any(
+        v == h and k.startswith(("supplier_photos/", "competitor_refs/"))
+        for k, v in s["hashes"].items()
+    ):
+        require(
+            grant.get("sha256") == h
+            and grant.get("commercial_edit") is True
+            and grant.get("evidence"),
+            "commercial edit rights missing",
+        )
+    require(grant.get("blocked") is not True, "blocked asset")
+    path = root / "input" / key
+    require(sha(path) == h, "asset changed")
+    return path
+
+
+def plan(root, kinds=None, sequence=False):
+    if kinds == ["a-plus"]:
+        from aplus import module_plan
+
+        return module_plan(root)
+    require("a-plus" not in (kinds or []), "use aplus separately")
+    require(
+        not (sequence and kinds), "choose ordered references or explicit shot types"
+    )
+    a = root / "analysis"
+    s = snapshot(root)
+    shots = read(HOME / "templates/shots.json")
+    cfg = config(root)
+    analysis = read(a / "competitor_analysis.json")
+    studies = analysis["studies"]
+    references = []
+    if sequence:
+        references = [
+            item
+            for item in studies
+            if item.get("use", True) and item.get("kind") != "a-plus"
+        ]
+        require(
+            references
+            and all(item.get("kind") and item.get("layout") for item in references),
+            "choose a reference sequence and tag each kind and layout",
+        )
+        kinds = [item["kind"] for item in references]
+    elif not kinds and analysis.get("designs"):
+        references = analysis["designs"]
+        allowed = {item["asset"] for item in studies if item.get("use", True)}
+        kinds = []
+        for item in references:
+            require(
+                item.get("layout")
+                and item.get("objective")
+                and item["kind"] != "a-plus",
+                "complete independent Listing designs",
+            )
+            require(
+                set(item.get("inspired_by", [])) <= allowed,
+                "unknown or excluded reference",
+            )
+            kinds.append(item["kind"])
+    elif not kinds and studies:
+        # Preserve useful category coverage without inheriting another product's copy or sequence.
+        available = {x.get("kind") for x in studies if x.get("use", True)}
+        kinds = [
+            k
+            for k in (
+                "main",
+                "lifestyle",
+                "feature",
+                "dimensions",
+                "detail",
+                "interaction",
+                "contents",
+                "comparison",
+                "effect",
+                "white",
+            )
+            if k in available or (k == "main" and available.intersection(MIXED))
+        ]
+    if not kinds:
+        kinds = [
+            "main",
+            "lifestyle",
+            "dimensions",
+            "detail",
+            "feature",
+            "interaction",
+            "contents",
+        ]
+    sources = [k for k in s["hashes"] if k.startswith("self_photos/")]
+    rows = {}
+    for i, k in enumerate(kinds):
+        require(k in shots, "unknown shot " + k)
+        name = "MAIN" if k in HERO else f"PT{len(rows) + 1 - int('MAIN' in rows):02}"
+        valid_slot(name)
+        require(name not in rows, "choose one primary reference per plan")
+        route, objective, scene = shots[k]
+        rows[name] = {
+            "kind": k,
+            "route": route,
+            "objective": objective,
+            "scene": scene,
+            "size": cfg["size"],
+            "source": sources[0] if len(sources) == 1 else "",
+            "roles": {},
+            "edit": "background only",
+            "layout": s["brief"]["layout"],
+            "mode": "Strict"
+            if k in (*HERO, "white", "effect")
+            else s["constraints"]["angle_mode"],
+            "ready": False,
+        }
+        if references:
+            ref = references[i]
+            row = rows[name]
+            row["layout"] = ref["layout"]
+            if sequence:
+                row["reference"] = ref["asset"]
+            else:
+                row["inspired_by"] = ref.get("inspired_by", [])
+            if k in (*MIXED, "lifestyle", "interaction", "effect"):
+                require(ref.get("scene"), "describe the matching setting or effect")
+            if ref.get("scene") and k not in ("main", "white"):
+                row["scene"] = ref["scene"]
+            if k == "lifestyle" and ref.get("requires_contact"):
+                row.update(
+                    route="C",
+                    requires_contact=True,
+                    edit="Preserve actual loaded subject and contact edges. No invented occlusion.",
+                )
+            for field in ("camera", "lighting", "objective"):
+                if ref.get(field):
+                    row[field] = ref[field]
+            for key in REGIONS:
+                if key in ref and (k not in ("main", "white") or key == "product_box"):
+                    row[key] = ref[key]
+        if (
+            not references
+            and k == "lifestyle"
+            and any(
+                ref.get("requires_contact")
+                and ref.get("use", True)
+                and ref.get("kind") == k
+                for ref in studies
+            )
+        ):
+            rows[name].update(requires_contact=True, route="C")
+        if k in MIXED:
+            rows[name].update(
+                panel_source="",
+                edit="Use two verified photographs on white. No invented effect.",
+            )
+        elif k == "effect":
+            rows[name].update(
+                edit="Preserve the observed effect and all supporting evidence."
+            )
+    hero = next((r for r in rows.values() if r["kind"] == "lifestyle"), None)
+    if hero:
+        hero["priority"] = "hero"
+    path = a / "image_plan.json"
+    if path.exists():
+        previous = read(path)
+        save(a / ("previous-" + digest(previous)[:16] + ".json"), previous)
+        if previous["profile"] == digest(s):
+            rows.update(
+                {k: v for k, v in previous["shots"].items() if v["kind"] == "a-plus"}
+            )
+    save(path, {"profile": digest(s), "shots": rows})
+    return [k for k, v in rows.items() if v["kind"] != "a-plus"]
+
+
+def job(root, slot):
+    valid_slot(slot)
+    s = snapshot(root)
+    plan = read(root / "analysis/image_plan.json")
+    require(plan["profile"] == digest(s), "profile changed; replan")
+    row = plan["shots"][slot]
+    require(row["ready"] is True, "finish shot design and set ready")
+    require((slot == "MAIN") == (row["kind"] in HERO), "main slot mismatch")
+    require(row["kind"] in read(HOME / "templates/shots.json"), "unknown kind")
+    require(
+        row["mode"] in ("Strict", s["constraints"]["angle_mode"]),
+        "angle exceeds constraints",
+    )
+    require(row["route"] in ("A", "B", "C", "D", "E", "F"), "route")
+    if row["kind"] in ("main", "white"):
+        require(row["mode"] == "Strict" and row["route"] == "A", "strict white only")
+    if row.get("requires_contact"):
+        require(
+            row.get("full_photo") or row.get("loaded_subject_verified") is True,
+            "need real loaded subject or full scene photo",
+        )
+    if row.get("full_photo"):
+        require(
+            row["kind"] in ("lifestyle", "interaction")
+            and row["route"] == "A"
+            and row["mode"] == "Strict",
+            "full photo requires a real, unmodified scene",
+        )
+    if row["kind"] in (*MIXED, "effect"):
+        require(
+            row["mode"] == "Strict"
+            and row["route"] == ("E" if row["kind"] in MIXED else "A"),
+            "use real images for effect and inset",
+        )
+    asset(root, s, row["source"])
+    if row.get("panel_source"):
+        require(row["kind"] in MIXED, "unexpected panel")
+        asset(root, s, row["panel_source"])
+        require(
+            s["hashes"][row["source"]] != s["hashes"][row["panel_source"]],
+            "use a distinct scene or effect photo",
+        )
+    for field in REGIONS:
+        if field in row:
+            box = row[field]
+            require(
+                isinstance(box, list)
+                and len(box) == 4
+                and all(type(x) in (int, float) for x in box)
+                and 0 <= box[0] < box[2] <= 1
+                and 0 <= box[1] < box[3] <= 1,
+                "invalid " + field,
+            )
+    w, h = row["size"]
+    if row["kind"] == "a-plus" and "tier" in row:
+        from aplus import validate
+
+        validate(row)
+    floor = 200 if row["kind"] == "a-plus" else 256
+    require(
+        all(type(n) == int and floor <= n <= 8192 for n in (w, h))
+        and w * h <= 24000000,
+        "invalid output size",
+    )
+    require(row["source"] not in row["roles"], "primary already linked")
+    for key in row["roles"]:
+        asset(root, s, key)
+    if row.get("background"):
+        asset(root, s, row["background"], "background")
+    if row.get("mask"):
+        asset(root, s, row["mask"], "mask")
+    if row["route"] in ("C", "D"):
+        refs = [row["source"], *row["roles"]]
+        require(
+            len(refs) <= 3 and len({s["hashes"][k] for k in refs}) == len(refs),
+            "use up to three distinct references",
+        )
+        require(
+            all(isinstance(v, str) and v.strip() for v in row["roles"].values()),
+            "describe complementary references",
+        )
+        if row["route"] == "D":
+            require(len(refs) >= 2, "multiple views needed")
+    return s, row
+
+
+def prompt(root, slot, s, row):
+    cfg = config(root)
+    bg = row["route"] == "B"
+    modules = {
+        "Product identity": s["facts"]
+        if not bg
+        else "Empty plate only. Product added locally.",
+        "Source image roles": ["no product uploads"]
+        if bg
+        else [
+            row.get("source_role", "primary identity"),
+            *row["roles"].values(),
+            *(
+                ["verified " + row["kind"] + " photo"]
+                if row.get("panel_source")
+                else []
+            ),
+        ],
+        "Preservation": s["constraints"],
+        "Objective": row["objective"],
+        "Audience": s["brief"]["audience"],
+        "Scene": row["scene"],
+        "Perspective": row.get("camera", s["brief"]["camera"]),
+        "Lighting": row.get("lighting") or s["brief"]["lighting"],
+        "Composition": row["layout"],
+        "Frame regions (left, top, right, bottom)": {
+            k: row[k] for k in REGIONS if k in row
+        },
+        "Appearance": "physical surface and coherent reflections"
+        if bg
+        else s["facts"].get("texture", "match the evidence"),
+        "Editable": row["edit"],
+        "Protected": "reserved negative space" if bg else s["constraints"]["protect"],
+        "Originality": "Independent set, props, lighting and layout. No reference trade dress.",
+        "Avoid": "no generated text, claims, graphic overlays or extra items"
+        + (", no product" if bg else ""),
+        "Output": [cfg["market"], cfg["language"], row["size"], slot],
+        "Correction": row.get("repair", "none"),
+    }
+    data = "\n".join(
+        k + ": " + json.dumps(v, ensure_ascii=False) for k, v in modules.items()
+    )
+    if row.get("art_direction"):
+        require(not bg or not row.get("roles"), "background is text only")
+        protected = (
+            "shape",
+            "width",
+            "height",
+            "length",
+            "depth",
+            "dimensions",
+            "size",
+            "aspect",
+            "material",
+            "color",
+            "texture",
+            "component_count",
+            "print_direction",
+        )
+        keys = dict.fromkeys(
+            [
+                *row.get("fact_keys", s["facts"]),
+                *(k for k in protected if k in s["facts"]),
+            ]
+        )
+        facts = [] if bg else [f"{k}: {s['facts'][k]}" for k in keys]
+        refs = (
+            [
+                "Image 1: "
+                + row.get(
+                    "source_role", "Primary product appearance and relative scale."
+                ),
+                *[f"Image {i}: {v}" for i, v in enumerate(row["roles"].values(), 2)],
+            ]
+            if not bg
+            else []
+        )
+        lines = [
+            row["objective"],
+            *refs,
+            ", ".join(facts),
+            row["scene"],
+            row["art_direction"],
+            s["brief"].get("series_style", "") if not row.get("isolated") else "",
+            row.get("repair", ""),
+            "No text, watermark or overlays.",
+        ]
+        data = "\n".join(line.strip() for line in lines if line.strip())
+    elif not row.get("isolated") and s["brief"].get("series_style"):
+        data += "\nSeries style: " + s["brief"]["series_style"]
+    if row.get("variant_direction"):
+        data += "\nShot direction: " + row["variant_direction"]
+    if row.get("ratio"):
+        data += f"\nCompose for {row['ratio']} and final crop {row['size'][0]}x{row['size'][1]}. Keep product and important details inside the crop."
+    elif row.get("art_direction") and row["size"][0] == row["size"][1]:
+        data += "\nSquare photograph."
+    path = root / "prompts" / (slot + "-" + digest(data)[:16] + ".txt")
+    if not path.exists():
+        path.write_text(data, encoding="utf8")
+    require(path.read_text(encoding="utf8") == data, "prompt altered")
+    return data

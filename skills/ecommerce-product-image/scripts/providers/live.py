@@ -1,0 +1,541 @@
+"""Optional, single-shot image generation. Credentials stay outside SKU data."""
+
+import base64
+import http.client
+import io
+import json
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from PIL import Image, ImageOps
+from project import asset, config, digest, job, prompt, read, require, save, sha
+
+PRIVATE = Path.home() / ".config" / "agent-secrets" / "ecommerce-product-image"
+
+
+def profile(provider=None):
+    settings = read(PRIVATE / "providers.json")
+    name = provider or settings["default"]
+    require(name in ("gemini", "gpt_image"), "invalid provider")
+    spec = settings["providers"][name]
+    host = urlsplit(spec["base_url"])
+    require(
+        spec["enabled"] is True
+        and host.scheme == "https"
+        and host.hostname
+        and host.username is None
+        and host.path in ("", "/")
+        and not host.query
+        and not host.fragment,
+        "expected enabled HTTPS origin",
+    )
+    require(re.fullmatch(r"[\w.-]+", spec["model"]), "invalid model")
+    require(
+        spec["protocol"] == name and spec["auth"] == {"type": "bearer"},
+        "unsupported protocol",
+    )
+    return name, spec
+
+
+class ProviderError(ValueError):
+    """Store the HTTP status only, never vendor error messages."""
+
+
+def send(spec, path, body):
+    values = dict(
+        line.split("=", 1)
+        for line in (PRIVATE / "config.env")
+        .read_text(encoding="utf-8-sig")
+        .splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    key = values[spec["api_key_env"]].strip()
+    require(key and key.isascii() and key.isprintable(), "missing or invalid key")
+    conn = http.client.HTTPSConnection(
+        urlsplit(spec["base_url"]).netloc, timeout=spec["timeout_seconds"]
+    )
+    try:
+        conn.request(
+            "POST",
+            path,
+            body,
+            {"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        )
+        response = conn.getresponse()
+        if response.status != 200:
+            detail = response.read(4096).lower()
+            kind = next(
+                (
+                    tag
+                    for tag in (
+                        "quota",
+                        "too large",
+                        "rate limit",
+                        "permission",
+                        "access denied",
+                        "cloudflare",
+                        "forbidden",
+                        "no available channel",
+                        "invalid token",
+                    )
+                    if tag.encode() in detail
+                ),
+                "other",
+            )
+            raise ProviderError(response.status, kind)
+        return json.loads(response.read(40 * 1024 * 1024))
+    finally:
+        conn.close()
+
+
+def encode(root, s, k, origin, adaptive=False, edge=None):
+    path = asset(root, s, k)
+    h = s["hashes"][k]
+    grant = s["rights"].get(k, {})
+    require(
+        grant.get("sha256") == h and grant.get("upload_to") == origin,
+        "missing hash-bound upload consent",
+    )
+    require(
+        not any(
+            v == h and n.startswith("competitor_refs/") for n, v in s["hashes"].items()
+        ),
+        "competitor image",
+    )
+    buf = io.BytesIO()
+    with Image.open(path) as im:
+        clean = ImageOps.exif_transpose(im).convert("RGBA")
+        clean.info.clear()
+        if edge is not None:
+            require(type(edge) == int and edge >= 512, "invalid reference size")
+            clean.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        fmt = "PNG"
+        if adaptive and im.format == "JPEG":
+            clean = clean.convert("RGB")
+            clean.info.clear()
+            clean.save(buf, "JPEG", quality=95, subsampling=0)
+            fmt = "JPEG"
+        else:
+            clean.save(buf, "PNG")
+        # Keep the native dimensions while possible. Leave space for base64 and text.
+        while adaptive and buf.tell() > adaptive:
+            factor = min(0.9, (adaptive / buf.tell()) ** 0.5)
+            require(min(clean.size) > 256, "reference too large")
+            clean.thumbnail(
+                tuple(max(1, int(v * factor)) for v in clean.size),
+                Image.Resampling.LANCZOS,
+            )
+            buf = io.BytesIO()
+            clean.save(buf, fmt, quality=95, subsampling=0)
+    return {
+        "inlineData": {
+            "mimeType": "image/" + fmt.lower(),
+            "data": base64.b64encode(buf.getvalue()).decode(),
+        }
+    }
+
+
+RATIOS = {
+    "1:1": "1024x1024",
+    "3:2": "1536x1024",
+    "4:3": "1536x1152",
+    "16:9": "1536x864",
+    "21:9": "2016x864",
+    "4:1": "2304x768",
+}
+
+
+def payload(name, model, text, images, ratio="1:1"):
+    require(ratio in RATIOS, "unsupported aspect ratio")
+    if name == "gpt_image":
+        require(not images, "GPT supports background generation only")
+        return "/v1/images/generations", {
+            "model": model,
+            "prompt": text,
+            "n": 1,
+            "size": RATIOS[ratio],
+        }
+    return f"/v1beta/models/{model}:generateContent", {
+        "contents": [{"role": "user", "parts": [{"text": text}, *images]}],
+        "generationConfig": {
+            "responseModalities": ["IMAGE"],
+            "imageConfig": {"aspectRatio": ratio},
+        },
+    }
+
+
+def unpack(name, response, ratio="1:1"):
+    if name == "gpt_image":
+        data = response["data"][0]["b64_json"]
+    else:
+        parts = response["candidates"][0]["content"]["parts"]
+        data = next(
+            p["inlineData"]["data"]
+            for p in parts
+            if "inlineData" in p and not p.get("thought")
+        )
+    with Image.open(
+        io.BytesIO(base64.b64decode(data, validate=True)),
+        formats=["PNG", "JPEG", "WEBP"],
+    ) as im:
+        w, h = map(int, ratio.split(":"))
+        expected = 3 if name == "gpt_image" and ratio == "4:1" else w / h
+        require(
+            min(im.size) >= 256
+            and max(im.size) <= 8192
+            and im.width * im.height <= 25000000
+            and abs(im.width / im.height / expected - 1) < 0.035,
+            "unexpected image dimensions",
+        )
+        result = im.convert("RGBA")
+        result.info.clear()
+        return result
+
+
+def directions(row):
+    values = row.get("variants")
+    if values is None:
+        extras = {"hero": 2, "important": 1, "standard": 0}[
+            row.get("priority", "standard")
+        ]
+        return [
+            "",
+            *[
+                "Show more environmental context with restrained supporting props.",
+                "Use closer framing with soft directional lighting to emphasize finish.",
+            ][:extras],
+        ]
+    require(
+        isinstance(values, list)
+        and 1 <= len(values) <= 3
+        and all(isinstance(x, str) and x.strip() for x in values)
+        and len({x.strip().casefold() for x in values}) == len(values),
+        "provide one to three distinct shot directions",
+    )
+    return values
+
+
+def prepare(root, slot, provider=None):
+    name, spec = profile(provider)
+    base, sep, index = slot.partition("~")
+    require(not sep or index in ("2", "3"), "invalid variant")
+    s, row = job(root, base)
+    choices = directions(row)
+    n = int(index or "1")
+    require(n <= len(choices), "unplanned variant")
+    row = dict(row, variant_direction=choices[n - 1])
+    cfg = config(root)
+    route = row["route"]
+    require(route in ("B", "C", "D"), "generation requires route B/C/D")
+    ratio = row.get("ratio", "1:1")
+    require(ratio in RATIOS, "unsupported aspect ratio")
+    rw, rh = map(int, ratio.split(":"))
+    target = row["size"][0] / row["size"][1]
+    require(0.79 <= target / (rw / rh) <= 1.25, "choose a nearer source aspect ratio")
+    focus = row.get("focus", [0.5, 0.5])
+    require(
+        isinstance(focus, list)
+        and len(focus) == 2
+        and all(type(x) in (float, int) and 0 <= x <= 1 for x in focus),
+        "invalid crop focus",
+    )
+    if name == "gpt_image" and ratio == "4:1":
+        row["ratio"] = "3:1"
+    require(
+        not row.get("panel_source")
+        and not row.get("background")
+        and not row.get("mask"),
+        "extra inputs unsupported",
+    )
+    refs = [] if route == "B" else [row["source"], *row["roles"]]
+    require(not refs or cfg["allow_upload"] is True, "uploads disabled")
+    text = prompt(root, slot, s, row)
+    per_ref = 14_500_000 // max(1, len(refs)) if row.get("art_direction") else 0
+    images = [
+        encode(root, s, k, spec["base_url"], per_ref, row.get("reference_edge"))
+        for k in refs
+    ]
+    path, params = payload(name, spec["model"], text, images, ratio)
+    body = json.dumps(params, ensure_ascii=False).encode()
+    require(len(body) < 20_000_000, "request too large")
+    info = {
+        "slot": slot,
+        "provider": name,
+        "model": spec["model"],
+        "origin": spec["base_url"],
+        "references": refs,
+    }
+    if ratio != "1:1" or row["size"][0] != row["size"][1]:
+        info.update(ratio=ratio, focus=focus, target=row["size"])
+    token = digest([root.name, info, path, params])
+    return token, info, spec, path, body, row["size"], text
+
+
+def execute(root, request):
+    token, info, spec, path, body, size, _ = request
+    dest = root / "candidates" / "live" / (info["slot"] + "-" + token + ".png")
+    start = time.monotonic()
+    result = dict(info, status="unknown", cost=None, started=time.time())
+    try:
+        response = send(spec, path, body)
+        result["response_seconds"] = round(time.monotonic() - start, 3)
+        usage = response.get("usageMetadata", response.get("usage", {}))
+        if isinstance(usage, dict):
+            result["usage"] = {
+                k: v
+                for k, v in usage.items()
+                if k
+                in (
+                    "promptTokenCount",
+                    "totalTokenCount",
+                    "candidatesTokenCount",
+                    "total_tokens",
+                    "input_tokens",
+                    "output_tokens",
+                )
+                and type(v) == int
+            }
+        im = unpack(info["provider"], response, info.get("ratio", "1:1"))
+        native_size = list(im.size)
+        original = dest
+        if native_size != size:
+            original = dest.with_suffix(".native.png")
+            with original.open("xb") as f:
+                im.save(f, "PNG")
+            im = ImageOps.fit(
+                im,
+                tuple(size),
+                Image.Resampling.LANCZOS,
+                centering=tuple(info.get("focus", (0.5, 0.5))),
+            )
+        with dest.open("xb") as f:
+            im.save(f, "PNG")
+        result.update(
+            status="candidate",
+            file=dest.relative_to(root).as_posix(),
+            sha256=sha(dest),
+            size=list(im.size),
+            native_file=original.relative_to(root).as_posix(),
+            native_size=native_size,
+            upscaled=im.width > native_size[0] or im.height > native_size[1],
+        )
+    except Exception as exc:  # noqa: BLE001 -- preserve sibling results without exposing provider data
+        result["error"] = type(exc).__name__
+        if isinstance(exc, ProviderError):
+            result["http_status"] = exc.args[0]
+            result["reason"] = exc.args[1] if len(exc.args) > 1 else "unknown"
+    result["elapsed"] = round(time.monotonic() - start, 3)
+    return result
+
+
+def dispatch(root, requests, entries, parallel):
+    # One process holds the SKU lock. Only this coordinator ever writes the ledger.
+    cfg = config(root)["budget"]
+    require(
+        all(cfg[k] is None for k in ("max_cost_per_image", "max_cost_per_task")),
+        "cannot guarantee monetary limits",
+    )
+    limit = cfg["max_images_per_task"]
+    require(
+        limit is None or len(entries) + len(requests) <= limit, "image budget exhausted"
+    )
+    require(
+        all(v["status"] == "candidate" for v in entries.values()),
+        "reconcile prior request first",
+    )
+    require(type(parallel) == int and parallel >= 1, "parallel limit")
+    folder = root / "candidates" / "live"
+    folder.mkdir(parents=True, exist_ok=True)
+    ledger = root / "logs/live.json"
+    for token, info, *_ in requests:
+        require(
+            token not in entries and not any(folder.glob("*-" + token + "*.png")),
+            "candidate already exists",
+        )
+    with ThreadPoolExecutor(max_workers=min(parallel, len(requests))) as pool:
+        for start in range(0, len(requests), parallel):
+            wave = requests[start : start + parallel]
+            for token, info, *_ in wave:
+                entries[token] = dict(info, status="unknown", cost=None)
+            save(ledger, entries)
+            futures = {pool.submit(execute, root, req): req[0] for req in wave}
+            for future in as_completed(futures):
+                entries[futures[future]] = future.result()
+                save(ledger, entries)
+            if any(entries[req[0]]["status"] != "candidate" for req in wave):
+                break
+
+
+def generate(root, slot, provider=None, submit=None):
+    req = prepare(root, slot, provider)
+    token, info = req[:2]
+    ledger = root / "logs/live.json"
+    entries = read(ledger) if ledger.exists() else {}
+    if token in entries:
+        return entries[token]
+    if not submit:
+        return dict(info, preview=token, prompt=req[-1])
+    require(submit == token, "preview changed")
+    dispatch(root, [req], entries, 1)
+    require(
+        entries[token]["status"] == "candidate",
+        "generation unresolved; check provider billing before further requests",
+    )
+    return entries[token]
+
+
+def series(root, slots, mode="smart", provider=None, submit=None):
+    require(
+        slots and len(slots) == len(set(slots)) and mode in ("smart", "fast", "fine"),
+        "check mode and unique slots",
+    )
+    require(all("~" not in slot for slot in slots), "pass base slots only")
+    path = root / "analysis/image_plan.json"
+    if path.exists():
+        rows = read(path)["shots"]
+        slots = [
+            key
+            for slot in slots
+            for key in [
+                slot,
+                *[f"{slot}~{i}" for i in range(2, len(directions(rows[slot])) + 1)],
+            ]
+        ]
+    cfg = config(root)["budget"]
+    parallel = cfg["max_parallel_requests"]
+    require(type(parallel) == int and parallel > 0, "invalid concurrency")
+    ledger = root / "logs/live.json"
+    entries = read(ledger) if ledger.exists() else {}
+    approved = root / "analysis/series_reviews.json"
+    reviews = read(approved) if approved.exists() else {}
+    pending = []
+    completed = {}
+    tokens = []
+    waiting = []
+    for slot in slots:
+        req = prepare(root, slot, provider)
+        token = req[0]
+        tokens.append(token)
+        if token in entries:
+            e = entries[token]
+            require(e["status"] == "candidate", "reconcile unknown request")
+            require(
+                e["file"] == f"candidates/live/{slot}-{token}.png",
+                "unexpected candidate path",
+            )
+            require(
+                sha(root / e["file"]) == e.get("sha256"),
+                "candidate changed or legacy candidate requires verification",
+            )
+            require(e["size"] == req[5], "size changed, resize cached file locally")
+            completed[slot] = e["file"]
+            if mode == "fine" or (mode == "smart" and slot == slots[0]):
+                review = reviews.get(token, {})
+                if (
+                    review.get("approved") is not True
+                    or not review.get("notes")
+                    or review.get("sha256") != e["sha256"]
+                ):
+                    waiting.append(
+                        {"slot": slot, "token": token, "sha256": e["sha256"]}
+                    )
+        else:
+            pending.append(req)
+        if mode == "smart" and slot == slots[0] and (waiting or pending):
+            break
+        if mode == "fine" and len(pending) + len(waiting) >= min(parallel, 2):
+            break
+    if waiting or not pending:
+        require(not submit, "no matching pending preview")
+        return {"completed": completed, "review_required": waiting}
+    require(
+        all(e["status"] == "candidate" for e in entries.values()),
+        "reconcile prior request first",
+    )
+    reserve = cfg.get("reserve_images", 0)
+    limit = cfg["max_images_per_task"]
+    require(
+        type(reserve) == int
+        and reserve >= 0
+        and type(limit) == int
+        and len(entries) + len(pending) + reserve <= limit,
+        "set sufficient image budget including reserve",
+    )
+    preview = digest(
+        [slots, tokens, [req[0] for req in pending], mode, parallel, limit, reserve]
+    )
+    details = [
+        dict(req[1], prompt=req[-1], bytes=len(req[4]), token=req[0]) for req in pending
+    ]
+    if not submit:
+        return {
+            "preview": preview,
+            "requests": details,
+            "completed": completed,
+            "parallel": min(parallel, len(pending)),
+            "planned_including_cached": len(slots),
+            "new_requests_this_wave": len(pending),
+        }
+    require(submit == preview, "preview changed")
+    save(root / "prompts" / ("series-" + preview + ".json"), details)
+    start = time.monotonic()
+    dispatch(root, pending, entries, parallel)
+    return {
+        "seconds": round(time.monotonic() - start, 3),
+        "results": {
+            req[1]["slot"]: entries.get(req[0], {"status": "not_sent"})
+            for req in pending
+        },
+    }
+
+
+def choose(root, token, evidence):
+    """Stage one reviewed candidate, retaining the originals and prior decisions."""
+    require(evidence.strip(), "specify visual evidence")
+    if "-" in token:
+        from studio import verify
+
+        report = verify(root, token)
+        base = token.rsplit("-", 1)[0]
+        state, row = job(root, base)
+        require(
+            report["profile"] == digest(state)
+            and all(report["recipe"].get(k) == v for k, v in row.items()),
+            "candidate from different design",
+        )
+        path = root / "candidates" / (token + ".png")
+    else:
+        require(
+            re.fullmatch("[a-f0-9]{64}", token),
+            "specify candidate token and evidence",
+        )
+        record = read(root / "logs/live.json")[token]
+        require(record["status"] == "candidate", "unresolved request")
+        slot = record["slot"]
+        base = slot.split("~")[0]
+        req = prepare(root, slot, record["provider"])
+        require(
+            req[0] == token and req[5] == record["size"],
+            "candidate from different design",
+        )
+        require(
+            record["references"], "composite the product before selecting a background"
+        )
+        path = root / "candidates/live" / (slot + "-" + token + ".png")
+        require(sha(path) == record["sha256"], "candidate changed")
+    folder = root / "candidates/selection"
+    folder.mkdir(exist_ok=True)
+    chosen = folder / (base + ".jpg")
+    with Image.open(path) as im:
+        im.convert("RGB").save(chosen, quality=98, subsampling=0)
+    decision = {
+        "slot": base,
+        "token": token,
+        "evidence": evidence,
+        "sha256": sha(chosen),
+    }
+    save(root / "reports" / ("choice-" + digest(decision)[:16] + ".json"), decision)
+    return decision

@@ -1,0 +1,1145 @@
+"""Behavioral tests. Deliberately synthetic; no network, licensed photos or credentials."""
+
+import sys
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+
+missing = [m for m in ("PIL", "cv2", "numpy") if find_spec(m) is None]
+if missing:
+    raise unittest.SkipTest(
+        "Image integration suite requires requirements.txt: " + ", ".join(missing)
+    )
+from PIL import Image, ImageDraw
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+from product import locked
+from project import asset, init, job, plan, prompt, read, save, scan, sha, snapshot
+from providers import Adapter, Request, select
+from studio import check, matte, render
+from workflow import best, export, repair, review_version, simulate
+
+OWN = "self_photos/item.png"
+
+
+class Studio(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name) / "SKU-RED"
+        self.a = self.root / "analysis"
+        self.file = self.a / "image_plan.json"
+        init(self.root)
+        self.make(OWN)
+
+    def test_browser_handoff(self):
+        from references_inbox import canonical, ingest, links
+
+        url = "https://amazon.com/title/dp/EXAMPLE001/ref/?source=sample"
+        clean = "https://www.amazon.com/dp/EXAMPLE001"
+        self.assertEqual(links(self.root, [url, clean]), [clean])
+        self.assertRaises(
+            ValueError, canonical, "https://amazon.com.example.org/dp/EXAMPLE001"
+        )
+        folder = self.root / "incoming"
+        Image.new("RGB", (360, 360), "coral").save(folder / "one.png")
+        rows = [
+            {"section": s, "file": "one.png", "selected": True}
+            for s in ("main", "gallery", "ads", "variation")
+        ]
+        page = {
+            "url": clean,
+            "current": clean,
+            "status": "ok",
+            "assets": rows,
+            "variant_checked": False,
+        }
+        save(folder / "pages.json", [page])
+        self.assertFalse(ingest(self.root)["added"])
+        page.update(variant_checked=True, current=clean[:-1] + "2")
+        save(folder / "pages.json", [page])
+        self.assertFalse(ingest(self.root)["added"])
+        page.update(current=clean)
+        save(folder / "pages.json", [page])
+        r = ingest(self.root)
+        self.assertEqual(len(r["added"]), 1)
+        self.assertEqual(len(r["skipped"]), 2)
+        self.assertEqual(len(r["pages"][clean]["assets"]), 2)
+        self.assertFalse(ingest(self.root)["added"])
+        rows[0]["file"] = "../one.png"
+        save(folder / "pages.json", [page])
+        self.assertRaises(ValueError, ingest, self.root)
+
+    def test_independent_listing_designs(self):
+        self.reference_plan(["lifestyle", "lifestyle", "detail"])
+        self.assertEqual(plan(self.root), ["PT01", "PT02"])
+        f = self.a / "competitor_analysis.json"
+        d = read(f)
+        d["designs"] = [
+            {
+                "kind": "lifestyle",
+                "scene": "Original studio",
+                "objective": "Show scale",
+                "layout": "offset",
+                "inspired_by": [v["asset"] for v in d["studies"]],
+            }
+        ]
+        save(f, d)
+        self.assertEqual(plan(self.root), ["PT01"])
+        row = read(self.file)["shots"]["PT01"]
+        self.assertEqual(len(row["inspired_by"]), 3)
+        self.assertEqual(row["priority"], "hero")
+        self.assertNotIn("Kitchen", str(row))
+        d["studies"][0]["use"] = False
+        save(f, d)
+        self.assertRaises(ValueError, plan, self.root)
+
+    def test_aplus_append_and_proofs(self):
+        from aplus import module_plan, proof
+
+        self.bind()
+        before = read(self.file)["shots"]
+        slots = module_plan(self.root, ["full", "dual", "carousel"])
+        self.assertEqual(len(slots), 10)
+        self.assertEqual(read(self.file)["shots"]["MAIN"], before["MAIN"])
+        self.assertRaises(ValueError, module_plan, self.root)
+        folder = self.root / "candidates/selection"
+        folder.mkdir(exist_ok=True)
+        for slot in slots:
+            self.edit(slot, ready=True, alt='item "demo"', headline="<test>")
+            row = job(self.root, slot)[1]
+            self.assertEqual(row["tier"], "premium")
+            Image.new("RGB", tuple(row["size"]), "crimson").save(
+                folder / (slot + ".jpg")
+            )
+        out = Path(proof(self.root)["directory"])
+        for device in ("desktop", "mobile"):
+            html = (out / (device + ".html")).read_text(encoding="utf8")
+            self.assertIn("&lt;test&gt;", html)
+            self.assertEqual(html.count("<article>"), 6)
+            self.assertIn('src="' + device + "/A-PLUS-", html)
+        self.assertIn('src="desktop/A-PLUS-03.jpg"', html)
+        original = out / "desktop" / (slots[0] + ".jpg")
+        previous = sha(original)
+        Image.new("RGB", (1464, 600), "blue").save(folder / (slots[0] + ".jpg"))
+        (folder / (slots[-1] + ".jpg")).unlink()
+        self.assertRaises(ValueError, proof, self.root)
+        self.assertEqual(sha(original), previous)
+        self.assertEqual(list(out.parent.iterdir()), [out])
+        self.edit(slots[0], size=[600, 600])
+        self.assertRaises(ValueError, job, self.root, slots[0])
+
+    def test_aplus_basic_and_opt_in(self):
+        from aplus import module_plan
+
+        self.bind()
+        self.assertNotIn("A-PLUS", str(read(self.file)))
+        slots = module_plan(self.root, ["four", "overlay"], "basic")
+        self.edit(slots[0], ready=True)
+        self.assertEqual(job(self.root, slots[0])[1]["size"], [220, 200])
+        self.assertEqual(read(self.file)["shots"][slots[-1]]["ratio"], "4:1")
+        self.assertEqual(plan(self.root, ["main"]), ["MAIN"])
+        self.assertIn(slots[0], read(self.file)["shots"])
+
+    def test_live_variants_multi_photo_wide(self):
+        import base64
+        import json
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from aplus import module_plan
+        from providers import live
+
+        extra = "self_photos/macro.png"
+        self.make(extra, "purple")
+        origin = "https://example.invalid"
+        save(
+            self.root / "rights.json",
+            {
+                k: {"sha256": sha(self.root / "input" / k), "upload_to": origin}
+                for k in (OWN, extra)
+            },
+        )
+        cfg = read(self.root / "settings.json")
+        self.assertEqual(cfg["budget"]["max_parallel_requests"], 10)
+        cfg.update(allow_upload=True)
+        cfg["budget"]["max_images_per_task"] = 3
+        save(self.root / "settings.json", cfg)
+        self.bind()
+        slot = module_plan(self.root, ["full"])[0]
+        self.edit(
+            slot,
+            source=OWN,
+            roles={extra: "Finish only"},
+            route="D",
+            ready=True,
+            art_direction="Side light",
+            fact_keys=[],
+        )
+        buf = BytesIO()
+        Image.new("RGB", (1680, 720), "navy").save(buf, "PNG")
+        mock = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "inlineData": {
+                                    "data": base64.b64encode(buf.getvalue()).decode()
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        with (
+            patch.object(
+                live,
+                "profile",
+                return_value=("gemini", {"model": "sample", "base_url": origin}),
+            ),
+            patch.object(live, "send", return_value=mock) as send,
+        ):
+            peek = live.series(self.root, [slot], "fast")
+            self.assertEqual(peek["parallel"], 3)
+            self.assertEqual(len({r["prompt"] for r in peek["requests"]}), 3)
+            self.assertIn("shape: fixture", peek["requests"][0]["prompt"])
+            self.assertIn("Image 2: Finish only", peek["requests"][0]["prompt"])
+            send.assert_not_called()
+            done = live.series(self.root, [slot], "fast", submit=peek["preview"])
+            self.assertEqual(send.call_count, 3)
+            body = json.loads(send.call_args.args[-1])
+            self.assertEqual(
+                body["generationConfig"]["imageConfig"]["aspectRatio"], "21:9"
+            )
+            self.assertEqual(len(body["contents"][0]["parts"]), 3)
+            for rec in done["results"].values():
+                self.assertEqual(rec["native_size"], [1680, 720])
+                self.assertEqual(rec["size"], [1464, 600])
+            token = peek["requests"][-1]["token"]
+            self.assertEqual(
+                live.choose(self.root, token, "scale and finish checked")["slot"], slot
+            )
+            self.assertEqual(
+                len(live.series(self.root, [slot], "fast")["completed"]), 3
+            )
+            self.assertEqual(send.call_count, 3)
+            self.edit(slot, scene="different shot")
+            self.assertRaises(ValueError, live.choose, self.root, token, "changed")
+            self.assertRaises(ValueError, live.series, self.root, [slot], "fast")
+        self.assertRaises(ValueError, live.unpack, "gemini", mock)
+        self.assertRaises(ValueError, live.directions, {"variants": ["same", " Same "]})
+
+    def test_local_selection_for_proof(self):
+        from aplus import module_plan, proof
+        from providers.live import choose
+
+        self.bind()
+        slots = module_plan(self.root, ["dual"])
+        for slot in slots:
+            self.edit(slot, ready=True, alt="a test panel")
+            with self.assertRaisesRegex(ValueError, "choose"):
+                proof(self.root)
+            v = render(self.root, slot)
+            self.assertEqual(choose(self.root, v, "check shape")["slot"], slot)
+        self.assertTrue(
+            (
+                Path(proof(self.root)["directory"]) / "desktop" / (slot + ".jpg")
+            ).is_file()
+        )
+        self.edit(slot, scene="a different use")
+        self.assertRaises(ValueError, choose, self.root, v, "stale")
+
+    def test_reference_limit_and_dimensions(self):
+        more = [f"self_photos/view{i}.png" for i in range(3)]
+        for i, k in enumerate(more):
+            self.make(k, (10 + i, 48, 70, 255))
+        slot = self.bind("lifestyle", route="D", roles=dict.fromkeys(more, "side"))
+        self.assertRaises(ValueError, job, self.root, slot)
+        self.edit(
+            slot,
+            roles={more[0]: "texture", more[1]: "side"},
+            art_direction="Window",
+            fact_keys=[],
+        )
+        state, row = job(self.root, slot)
+        state["facts"]["width"] = "40 cm"
+        self.assertIn("width: 40 cm", prompt(self.root, slot, state, row))
+
+    def test_live_photo_permission(self):
+        import base64
+        from io import BytesIO
+
+        from PIL.PngImagePlugin import PngInfo
+        from providers.live import encode
+
+        path = self.root / "input" / OWN
+        meta = PngInfo()
+        meta.add_text("Private", "exclude")
+        with Image.open(path) as im:
+            im.load()
+            im.save(path, pnginfo=meta)
+        origin = "https://example.invalid"
+        state = {"hashes": {OWN: sha(path)}, "rights": {}}
+        self.assertRaises(ValueError, encode, self.root, state, OWN, origin)
+        state["rights"][OWN] = {"sha256": sha(path), "upload_to": origin}
+        self.assertRaises(ValueError, encode, self.root, state, OWN, origin + "/other")
+        part = encode(self.root, state, OWN, origin)
+        with Image.open(
+            BytesIO(base64.b64decode(part["inlineData"]["data"]))
+        ) as cleaned:
+            self.assertNotIn("Private", cleaned.info)
+        state["hashes"]["competitor_refs/copy.png"] = sha(path)
+        self.assertRaises(ValueError, encode, self.root, state, OWN, origin)
+
+    def test_generation(self):
+        import base64
+        from unittest.mock import patch
+
+        from providers import live
+
+        slot = self.bind("lifestyle")
+        conf = read(SKILL / "config/providers.example.json")
+        for name, entry in conf["providers"].items():
+            entry.update(
+                enabled=True,
+                protocol=name,
+                model="fixture",
+                auth={"type": "bearer"},
+                base_url="https://example.invalid",
+            )
+        save(self.root / "providers.json", conf)
+        from io import BytesIO
+
+        buf = BytesIO()
+        Image.new("RGB", (512, 512)).save(buf, "PNG")
+        data = base64.b64encode(buf.getvalue()).decode()
+        with (
+            patch.object(live, "PRIVATE", self.root),
+            patch.object(live, "send") as send,
+        ):
+            self.edit(slot, route="C")
+            self.assertRaises(ValueError, live.generate, self.root, slot)
+            self.edit(slot, route="B")
+            preview = live.generate(self.root, slot)
+            self.assertEqual(preview["provider"], "gemini")
+            self.assertRaises(ValueError, live.generate, self.root, slot, None, "wrong")
+            send.assert_not_called()
+            send.return_value = {
+                "candidates": [{"content": {"parts": [{"inlineData": {"data": data}}]}}]
+            }
+            token = preview["preview"]
+            result = live.generate(self.root, slot, submit=token)
+            with Image.open(self.root / result["file"]) as candidate:
+                self.assertEqual(candidate.size, (500, 500))
+            with Image.open(self.root / result["native_file"]) as original:
+                self.assertEqual(original.size, (512, 512))
+            self.assertFalse(result["upscaled"])
+            self.assertEqual(result, live.generate(self.root, slot, submit=token))
+            send.assert_called_once()
+            self.assertIn("generateContent", send.call_args.args[1])
+            self.edit(slot, size=read(self.root / "settings.json")["size"])
+            other = live.generate(self.root, slot, "gpt_image")
+            send.return_value = {"data": [{"b64_json": data}]}
+            gpt = live.generate(self.root, slot, "gpt_image", other["preview"])
+            self.assertTrue(gpt["upscaled"])
+            with Image.open(self.root / gpt["file"]) as candidate:
+                self.assertEqual(candidate.size, (2000, 2000))
+            self.assertEqual(send.call_args.args[1], "/v1/images/generations")
+            self.edit(slot, scene="different")
+            token = live.generate(self.root, slot)["preview"]
+            send.side_effect = TimeoutError
+            self.assertRaises(ValueError, live.generate, self.root, slot, None, token)
+            self.assertEqual(
+                live.generate(self.root, slot, submit=token)["status"], "unknown"
+            )
+            self.assertEqual(send.call_count, 3)
+
+    def test_live_series_coordinator(self):
+        import time
+        from threading import Lock
+        from unittest.mock import patch
+
+        from providers.live import dispatch
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"].update(
+            max_images_per_task=8,
+            max_cost_per_image=None,
+            max_cost_per_task=None,
+        )
+        save(self.root / "settings.json", cfg)
+        requests = [
+            (
+                str(i),
+                {"slot": f"PT{i:02}"},
+                "spec",
+                "/generate",
+                b"x",
+                (512, 512),
+                "prompt",
+            )
+            for i in range(5)
+        ]
+        gate = Lock()
+        active = 0
+        peak = 0
+
+        def fake_execute(root, request):
+            nonlocal active, peak
+            with gate:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.04)
+            with gate:
+                active -= 1
+            return {"status": "candidate", "slot": request[1]["slot"]}
+
+        with patch("providers.live.execute", side_effect=fake_execute):
+            dispatch(self.root, requests, {}, 2)
+        ledger = read(self.root / "logs/live.json")
+        self.assertEqual(len(ledger), 5)
+        self.assertEqual(peak, 2)
+        self.assertTrue(all(item["status"] == "candidate" for item in ledger.values()))
+
+    def test_live_series_stops_on_partial_batch_failure(self):
+        from unittest.mock import patch
+
+        from providers.live import dispatch
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"].update(
+            max_images_per_task=8,
+            max_cost_per_image=None,
+            max_cost_per_task=None,
+        )
+        save(self.root / "settings.json", cfg)
+        requests = [
+            (
+                str(i),
+                {"slot": f"PT{i:02}"},
+                "spec",
+                "/generate",
+                b"x",
+                (512, 512),
+                "prompt",
+            )
+            for i in range(3)
+        ]
+
+        def fake_execute(root, request):
+            return {
+                "status": "unknown" if request[0] == "1" else "candidate",
+                "slot": request[1]["slot"],
+            }
+
+        with patch("providers.live.execute", side_effect=fake_execute) as execute:
+            dispatch(self.root, requests, {}, 2)
+        self.assertEqual(execute.call_count, 2)
+
+    def test_series_pilot_and_budget(self):
+        from unittest.mock import patch
+
+        from providers import live
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"].update(max_images_per_task=3, reserve_images=1)
+        save(self.root / "settings.json", cfg)
+
+        def request(root, slot, provider):
+            return (slot, {"slot": slot}, None, None, b"fixture", [500, 500], "brief")
+
+        def execute(root, req):
+            path = root / "candidates/live" / f"{req[0]}-{req[0]}.png"
+            Image.new("RGB", (500, 500)).save(path)
+            return {
+                "file": path.relative_to(root).as_posix(),
+                "size": [500, 500],
+                "sha256": sha(path),
+                "status": "candidate",
+            }
+
+        slots = ["PT01", "PT02", "PT03"]
+        with (
+            patch.object(live, "prepare", side_effect=request),
+            patch.object(live, "execute", side_effect=execute) as sent,
+        ):
+            preview = live.series(self.root, slots)
+            self.assertEqual(len(preview["requests"]), 1)
+            self.assertRaises(ValueError, live.series, self.root, slots, "fast")
+            live.series(self.root, slots, submit=preview["preview"])
+            gate = live.series(self.root, slots)["review_required"][0]
+            self.assertEqual(sent.call_count, 1)
+            self.assertRaises(
+                ValueError, live.series, self.root, slots, submit=preview["preview"]
+            )
+            save(
+                self.a / "series_reviews.json",
+                {gate["token"]: dict(gate, approved=True, notes="verified")},
+            )
+            self.assertRaises(ValueError, live.series, self.root, slots)
+            cfg["budget"]["reserve_images"] = 0
+            save(self.root / "settings.json", cfg)
+            resume = live.series(self.root, slots)
+            self.assertEqual(len(resume["requests"]), 2)
+            live.series(self.root, slots, submit=resume["preview"])
+            self.assertEqual(len(live.series(self.root, slots)["completed"]), 3)
+            self.assertEqual(sent.call_count, 3)
+            (self.root / "candidates/live/PT01-PT01.png").write_bytes(b"changed")
+            self.assertRaises(ValueError, live.series, self.root, slots)
+
+    def test_series_review_binding(self):
+        from collection_review import board
+
+        slot = self.bind("lifestyle")
+        folder = self.root / "candidates/selection"
+        folder.mkdir()
+        self.assertEqual(board(self.root)["attention"], [slot])
+        image = Image.new("RGB", (500, 500), "white")
+        image.putpixel((200, 200), (100, 100, 100))
+        image.save(folder / (slot + ".jpg"), quality=100)
+        report = board(self.root)
+        path = self.root / "reports/collection" / report["review"]
+        review = read(path)
+        review["items"][slot].update(
+            identity=True, facts=True, style=True, evidence="synthetic"
+        )
+        review.update(scores=dict.fromkeys(review["scores"], 90), notes="reviewed")
+        save(path, review)
+        self.assertEqual(board(self.root)["status"], "reviewed")
+        review["items"][slot]["facts"] = False
+        save(path, review)
+        self.assertEqual(board(self.root)["status"], "candidate")
+        image.putpixel((201, 200), (20, 20, 20))
+        image.save(folder / (slot + ".jpg"), quality=100)
+        self.assertIsNone(board(self.root)["score"])
+
+    def test_series_unresolved_blocks_resubmit(self):
+        from unittest.mock import patch
+
+        from providers import live
+
+        requests = [
+            ("t", {"slot": "PT01"}, None, None, b"fixture", [500, 500], "brief")
+        ]
+        with patch.object(live, "execute") as sent:
+            self.assertRaises(
+                ValueError,
+                live.dispatch,
+                self.root,
+                requests,
+                {"old": {"status": "unknown"}},
+                1,
+            )
+            sent.assert_not_called()
+
+    def make(self, name, color="crimson", kind="panel"):
+        im = Image.new("RGBA", (500, 420))
+        d = ImageDraw.Draw(im)
+        if kind == "hook":
+            d.arc((100, 70, 390, 360), -60, 245, fill=color, width=55)
+        elif kind == "vine":
+            d.line((30, 312, 450, 90), fill=color, width=3)
+            for i in range(12):
+                d.ellipse(
+                    (30 + i * 35, 295 - i * 18, 61 + i * 35, 328 - i * 18), fill=color
+                )
+        else:
+            d.rectangle((40, 38, 459, 381), fill=color)
+            d.ellipse((70, 70, 100, 100), fill=(0, 0, 0, 0))
+            d.text((155, 71), "PRINT -> 7A / 12 pcs", fill="black")
+        im.save(self.root / "input" / name)
+
+    def bind(self, kind="main", **fields):
+        scan(self.root)
+        m = read(self.a / "asset_manifest.json")
+        p = read(self.a / "product_identity.json")
+        p["facts"]["shape"] = {"source": "photo", "asset": OWN, "value": "fixture"}
+        p.update(reviewed=list(m["files"]), revision=m["revision"])
+        notes = {
+            k: {
+                "sha256": v["sha256"],
+                "original_checked": True,
+                "notes": "synthetic sample",
+            }
+            for k, v in m["files"].items()
+        }
+        p["observations"] = {
+            k: v
+            for k, v in notes.items()
+            if k.startswith(("self_photos/", "supplier_photos/"))
+        }
+        cp = self.a / "competitor_analysis.json"
+        studies = read(cp)
+        for item in studies["studies"]:
+            item["observation"] = notes[item["asset"]]
+        save(cp, studies)
+        save(self.a / "product_identity.json", p)
+        save(
+            self.a / "visual_brief.json",
+            {
+                "audience": "test",
+                "camera": "front",
+                "lighting": "soft",
+                "layout": "center",
+            },
+        )
+        slot = plan(self.root, [kind])[0]
+        self.edit(
+            slot,
+            source=OWN,
+            size=[1000, 1000] if kind == "main" else [500, 500],
+            ready=True,
+        )
+        self.edit(slot, **fields)
+        return slot
+
+    def edit(self, slot, **changes):
+        plan_data = read(self.file)
+        plan_data["shots"][slot].update(changes)
+        save(self.file, plan_data)
+
+    def draw(self, *args, **kw):
+        return render(self.root, self.bind(*args, **kw))
+
+    def report(self, v):
+        return read(self.root / "reports" / (v + ".json"))
+
+    def decide(self, v, points=92, **checks):
+        f = self.root / "reports" / (v + ".review.json")
+        r = read(f)
+        r.update(
+            reviewer="synthetic",
+            evidence="test only",
+            scores=dict.fromkeys(r["scores"], points),
+            checks=dict.fromkeys(r["checks"], True),
+        )
+        r["checks"].update(checks)
+        save(f, r)
+        return review_version(self.root, v)
+
+    def test_legacy_missing_all_notes(self):
+        self.bind()
+        file = self.a / "product_identity.json"
+        profile = read(file)
+        profile.pop("observations")
+        save(file, profile)
+        with self.assertRaisesRegex(ValueError, "missing image observations"):
+            plan(self.root)
+
+    def test_original_vs_toned_layer(self):
+        v = self.draw("detail", ev=-0.8)
+        report = self.report(v)
+        self.assertEqual(report["changed_pixels"], 0)
+        self.assertIn("tone_or_color", report["identity"]["flags"])
+        self.assertEqual(
+            report["identity"]["source_sha256"], sha(self.root / "input" / OWN)
+        )
+        self.assertFalse(self.decide(v, 100)["passed"])
+        self.assertRaises(ValueError, export, self.root, v, "png")
+        file = self.root / "reports" / (v + ".review.json")
+        res = read(file)
+        res["identity_review"] = "Synthetic, changed beyond tolerance."
+        res["checks"]["material"] = False
+        save(file, res)
+        self.assertIn("material", review_version(self.root, v)["veto"])
+
+    def test_outline_changed_by_matte(self):
+        k = "masks/wrong.png"
+        mask = Image.new("L", (500, 420))
+        ImageDraw.Draw(mask).rectangle((40, 38, 459, 381), fill=255)
+        mask.save(self.root / "input" / k)
+        v = self.draw("white", mask=k)
+        self.assertIn("source_alpha_changed", self.report(v)["identity"]["flags"])
+
+    def test_both_axes(self):
+        f = self.a / "product_identity.json"
+        p = read(f)
+        dims = {"width": "9 1/2 in", "height": "4 5/8 in"}
+        for k, v in dims.items():
+            p["facts"][k] = {"source": "user", "value": v}
+        save(f, p)
+        save(
+            self.root / "input/product_info.json",
+            {"sku": self.root.name, "confirmed": dims},
+        )
+        v = self.draw("dimensions", orthogonal=True, axis="both")
+        self.assertEqual(self.report(v)["labels"], list(dims.values()))
+        self.assertEqual(self.report(v)["errors"], [])
+
+    def test_loaded_reference(self):
+        self.reference_plan(["lifestyle"])
+        f = self.a / "competitor_analysis.json"
+        d = read(f)
+        d["studies"][0]["requires_contact"] = True
+        save(f, d)
+        plan(self.root, sequence=True)
+        self.edit("PT01", ready=True)
+        with self.assertRaisesRegex(ValueError, "loaded subject"):
+            job(self.root, "PT01")
+        self.edit("PT01", loaded_subject_verified=True)
+        self.assertEqual(job(self.root, "PT01")[1]["route"], "C")
+
+    def test_metal_hook(self):
+        self.make(OWN, "silver", "hook")
+        v = self.draw()
+        self.assertFalse(self.report(v)["errors"])
+        self.assertGreater(self.report(v)["occupancy"], 0.85)
+
+    def test_printed_flag(self):
+        self.assertRaises(ValueError, self.draw, rotate=2)
+        v = self.draw()
+        self.assertEqual(self.report(v)["changed_pixels"], 0)
+        self.assertFalse(self.decide(v, 100, logo_print=False)["passed"])
+
+    def test_transparent_gift_bag(self):
+        self.make(OWN, (130, 170, 200, 102))
+        v = self.draw("white")
+        self.assertIn("warning", self.report(v))
+        self.assertGreater(self.report(v)["translucent_fraction"], 0.95)
+        im = Image.new("RGBA", (400, 400))
+        ImageDraw.Draw(im).rectangle((25, 25, 372, 372), fill=(220, 221, 222, 110))
+        im.save(self.root / "input" / OWN)
+        clear = self.draw("white")
+        self.assertEqual(self.report(clear)["protected_pixels"], 0)
+        self.assertIn("warning", self.report(clear))
+
+    def test_dust_is_local(self):
+        k = "masks/dust.png"
+        im = Image.new("L", (500, 420))
+        im.putpixel((200, 200), 255)
+        im.save(self.root / "input" / k)
+        self.assertRaises(ValueError, self.draw, dust=k)
+        v = self.draw(dust=k, dust_verified=True)
+        self.assertEqual(self.report(v)["changed_pixels"], 0)
+        self.assertRaises(ValueError, self.draw, dust=k)
+        im.putpixel((2, 2), 255)
+        im.save(self.root / "input" / k)
+        self.assertRaises(ValueError, self.draw, dust=k, dust_verified=True)
+
+    def test_christmas_vine(self):
+        self.make(OWN, "green", "vine")
+        v = self.draw("detail")
+        self.assertGreater(self.report(v)["empty_fraction"], 0.9)
+        self.assertGreater(self.report(v)["protected_pixels"], 0)
+
+    def test_storage_bin_dimensions(self):
+        self.assertRaises(
+            ValueError, self.draw, "dimensions", orthogonal=True, axis="width"
+        )
+        p = read(self.a / "product_identity.json")
+        p["facts"]["width"] = {"source": "user", "value": "15 cm"}
+        save(self.a / "product_identity.json", p)
+        self.assertRaises(ValueError, self.bind)
+        info = self.root / "input/product_info.json"
+        save(info, {"sku": self.root.name, "confirmed": {"width": "15 cm"}})
+        v = self.draw("dimensions", orthogonal=True, axis="width")
+        self.assertEqual(self.report(v)["labels"], ["15 cm"])
+        self.assertIn(
+            "15 cm", (self.root / "source_files" / v / "layout.svg").read_text()
+        )
+
+    def test_printed_packaging_tamper(self):
+        v = self.draw("contents")
+        f = self.root / "candidates" / (v + ".png")
+        with Image.open(f) as im:
+            im.putpixel((250, 250), (1, 2, 3))
+            im.save(f)
+        result = check(f, self.root / "source_files" / v, self.report(v)["recipe"])
+        self.assertIn("product", result["errors"])
+        self.assertRaises(ValueError, export, self.root, v, "png")
+
+    def test_variant_isolation(self):
+        self.bind()
+        b = self.root.parent / "SKU-BLUE"
+        init(b)
+        self.assertRaises(ValueError, job, b, "MAIN")
+        self.assertRaises(
+            ValueError,
+            asset,
+            self.root,
+            snapshot(self.root),
+            "../SKU-BLUE/input/" + OWN,
+        )
+        self.assertEqual(
+            read(b / "analysis/product_identity.json")["facts"]["shape"]["source"],
+            "unknown",
+        )
+        with locked(self.root), self.assertRaises(ValueError), locked(self.root):
+            pass
+
+    def test_single_view(self):
+        self.assertRaises(ValueError, self.draw, "detail", route="D")
+        self.assertRaises(ValueError, self.draw, "main", caption_key="shape")
+
+    def test_multi_view(self):
+        second = "self_photos/side.png"
+        self.make(second, "purple")
+        self.bind("detail", route="D", roles={second: "side"})
+        self.assertEqual(len(simulate(self.root, "PT01", "multi_reference", "ab")), 2)
+
+    def test_supplier_conflict(self):
+        k = "supplier_photos/unverified.png"
+        self.make(k, "blue")
+        self.assertRaises(ValueError, self.draw, source=k)
+        p = read(self.a / "product_identity.json")
+        p["conflicts"] = [{"field": "color", "resolution": ""}]
+        save(self.a / "product_identity.json", p)
+        self.assertRaises(ValueError, snapshot, self.root)
+        p["conflicts"][0]["resolution"] = "ignore supplier"
+        p["facts"]["material"] = {"source": "supplier", "value": "fiction"}
+        save(self.a / "product_identity.json", p)
+        self.bind()
+        self.assertNotIn("fiction", prompt(self.root, "MAIN", *job(self.root, "MAIN")))
+
+    def test_competitor_no_pixels(self):
+        k = "competitor_refs/other.png"
+        self.make(k, "blue")
+        self.assertRaises(ValueError, self.bind)
+        save(
+            self.a / "competitor_analysis.json",
+            {
+                "studies": [
+                    {"asset": k, "buyer_question": "how?", "new_design": "independent"}
+                ]
+            },
+        )
+        self.assertRaises(ValueError, self.draw, source=k)
+        self.assertRaises(ValueError, self.draw, "lifestyle", background=k)
+
+    def test_real_api_unavailable(self):
+        for name in ("gemini", "gpt_image"):
+            self.assertRaises(ValueError, Adapter(name).validate_provider)
+            self.assertRaises(
+                ValueError, select, Request("text_to_image", "test", (512, 512)), name
+            )
+
+    def test_timeout_no_resubmission(self):
+        self.bind()
+        for fault in ("timeout", None):
+            self.assertRaises(
+                ValueError, simulate, self.root, "MAIN", "edit", fault=fault
+            )
+        record = next(iter(read(self.root / "logs/mock.json").values()))
+        self.assertEqual(record["status"], "unknown")
+        self.assertEqual(len(record["attempts"]), 1)
+
+    def test_retry_resume_and_budget(self):
+        self.bind()
+        f = self.root / "settings.json"
+        cfg = read(f)
+        cfg["budget"].update(max_cost_per_task=0.02, max_images_per_task=1)
+        save(f, cfg)
+        r = simulate(self.root, "MAIN", "edit", fault="offline")
+        self.assertEqual(len(r[0]["attempts"]), 2)
+        self.assertEqual(r, simulate(self.root, "MAIN", "edit"))
+        self.assertRaises(ValueError, simulate, self.root, "MAIN", "edit", "mock-a")
+
+    def test_rework_preserves_best(self):
+        first = self.draw()
+        self.assertEqual(review_version(self.root, first)["status"], "pending_review")
+        self.assertRaises(ValueError, export, self.root, first, "png")
+        self.decide(first, 96)
+        self.edit("MAIN", fill=0.87)
+        second = render(self.root, "MAIN")
+        self.decide(second, 86)
+        self.assertEqual(best(self.root, "MAIN")[1], first)
+        self.assertTrue((self.root / export(self.root, first, "png")).exists())
+        self.assertEqual(
+            check(self.root / export(self.root, first, "jpg"))["format"], "JPEG"
+        )
+        self.edit("MAIN", fill=0.6)
+        bad = render(self.root, "MAIN")
+        self.assertIn("coverage", self.report(bad)["errors"])
+        self.assertRaises(ValueError, export, self.root, bad, "png")
+        proposal = repair(self.root, bad, "coverage")
+        self.assertEqual(read(self.root / "rejected" / proposal)["fill"], 0.9)
+        self.assertIn("stop", repair(self.root, bad, "unrecoverable"))
+
+    def test_background_rights_and_stale_assets(self):
+        k = "backgrounds/plate.png"
+        Image.new("RGB", (400, 400), "beige").save(self.root / "input" / k)
+        self.assertRaises(ValueError, self.draw, "lifestyle", background=k)
+        save(
+            self.root / "rights.json",
+            {
+                k: {
+                    "sha256": sha(self.root / "input" / k),
+                    "commercial_edit": True,
+                    "evidence": "test",
+                }
+            },
+        )
+        v = self.draw("lifestyle", background=k, shadow="floor")
+        self.assertFalse(self.report(v)["errors"])
+        self.make(OWN, "blue")
+        self.assertRaises(ValueError, render, self.root, "PT01")
+
+    def test_corrupt(self):
+        (self.root / "input" / OWN).write_bytes(b"invalid")
+        self.assertEqual(scan(self.root)["errors"], [OWN])
+        self.assertRaises(ValueError, self.bind)
+
+    def test_batch_and_feedback(self):
+        import argparse
+
+        from product import run
+
+        v = self.draw()
+        projects = [str(self.root), str(self.root.parent / "absent")]
+        result = run(
+            argparse.Namespace(
+                project=".", command="batch", projects=projects, slot="MAIN", font=None
+            )
+        )
+        self.assertEqual(result[0]["version"], v)
+        self.assertIn("blocked", result[1])
+        self.decide(v)
+        run(
+            argparse.Namespace(
+                project=str(self.root),
+                command="feedback",
+                version=v,
+                action="reject",
+                reason="wrong angle",
+            )
+        )
+        self.assertIsNone(best(self.root, "MAIN"))
+        self.assertRaises(ValueError, export, self.root, v, "png")
+
+    def test_auto_coverage_only(self):
+        bad = self.draw(fill=0.5)
+        new = repair(self.root, bad, "coverage", apply=True)
+        self.assertFalse(self.report(new)["errors"])
+        self.assertEqual(self.report(new)["recipe"]["previous"], bad)
+        self.assertEqual(self.report(new)["recipe"]["round"], 1)
+        self.assertTrue(self.report(bad)["errors"])
+        self.assertRaises(ValueError, repair, self.root, new, "coverage", apply=True)
+        self.assertRaises(ValueError, repair, self.root, new, "structure", apply=True)
+
+    def test_ab_preflight(self):
+        self.bind()
+        f = self.root / "settings.json"
+        cfg = read(f)
+        cfg["budget"]["max_cost_per_task"] = 0.04
+        save(f, cfg)
+        self.assertRaises(ValueError, simulate, self.root, "MAIN", "edit", "ab")
+        self.assertFalse((self.root / "logs/mock.json").exists())
+
+    def test_bad_mask_and_duplicate_views(self):
+        k = "masks/rgba.png"
+        self.make(k, "green")
+        self.assertRaises(ValueError, self.draw, mask=k)
+        self.assertRaises(
+            ValueError,
+            select,
+            Request(
+                "multi_reference",
+                "same image",
+                (600, 600),
+                (("same", "primary"), ("same", "back")),
+            ),
+        )
+
+    def test_tone_and_conservative(self):
+        f = self.a / "product_constraints.json"
+        c = read(f)
+        c["angle_mode"] = "Conservative"
+        save(f, c)
+        v = self.draw("detail", rotate=4, ev=0.1, gains=[1.01, 1, 1])
+        self.assertFalse(self.report(v)["errors"])
+        self.assertRaises(ValueError, self.draw, "detail", rotate=6)
+        self.assertRaises(ValueError, self.draw, "detail", ev=3)
+
+    def reference_plan(self, kinds):
+        refs = []
+        for i, k in enumerate(kinds):
+            asset = f"competitor_refs/{20 - i}.png"
+            self.make(asset, (i, 72, 200, 255))
+            refs.append(
+                {
+                    "asset": asset,
+                    "kind": k,
+                    "layout": f"layout {i}",
+                    "scene": f"Kitchen counter {i}",
+                    "camera": "table height",
+                }
+            )
+        save(self.a / "competitor_analysis.json", {"studies": refs})
+        self.bind()
+        plan(self.root, sequence=True)
+        return read(self.file)["shots"]
+
+    def test_four_kitchens_in_reference_order(self):
+        kinds = ["main"] + ["lifestyle"] * 4 + ["effect"]
+        rows = self.reference_plan(kinds)
+        self.assertEqual([r["kind"] for r in rows.values()], kinds)
+        self.assertTrue(all(r["size"] == [2000, 2000] for r in rows.values()))
+        self.assertEqual(rows["PT04"]["layout"], "layout 4")
+        self.edit("PT04", ready=True)
+        data = prompt(self.root, "PT04", *job(self.root, "PT04"))
+        self.assertIn("Kitchen counter 4", data)
+        self.assertIn("table height", data)
+        self.assertNotIn("competitor_refs", data)
+        self.assertNotIn("Kitchen counter 3", data)
+
+    def test_reference_standard_order(self):
+        kinds = ["main", "lifestyle", "feature", "detail", "dimensions"]
+        self.assertEqual(
+            [r["kind"] for r in self.reference_plan(kinds).values()], kinds
+        )
+        self.assertEqual(plan(self.root, ["white"]), ["PT01"])
+        self.assertEqual(read(self.file)["shots"]["PT01"]["kind"], "white")
+
+    def test_scene_and_effect_hero(self):
+        other = "self_photos/installed.png"
+        Image.new("RGB", (400, 300), "navy").save(self.root / "input" / other)
+        for kind in ("main_scene", "main_effect"):
+            self.reference_plan([kind, "lifestyle"])
+            self.edit("MAIN", source=OWN, panel_source=other, ready=True)
+            mixed = render(self.root, "MAIN")
+            self.assertEqual(self.report(mixed)["changed_pixels"], 0)
+            self.assertIn("amazon_mixed_main", self.decide(mixed)["veto"])
+            self.assertRaises(ValueError, export, self.root, mixed, "png")
+            pure = render(self.root, "MAIN", white=True)
+            self.assertNotEqual(pure, mixed)
+            self.assertNotIn("panel_bounds", self.report(pure)["recipe"])
+            self.assertTrue(self.decide(pure)["passed"])
+            self.assertEqual(list(read(self.file)["shots"]), ["MAIN", "PT01"])
+            self.edit("MAIN", panel_source="competitor_refs/20.png")
+            self.assertRaises(ValueError, render, self.root, "MAIN")
+
+    def test_regions_and_photo(self):
+        self.reference_plan(["effect", "feature"])
+        f = self.a / "competitor_analysis.json"
+        data = read(f)
+        data["studies"][0]["product_box"] = [0.05, 0.1, 0.45, 0.9]
+        data["studies"][1].update(
+            product_box=[0.05, 0.1, 0.45, 0.9], caption_box=[0.5, 0.4, 0.95, 0.6]
+        )
+        save(f, data)
+        plan(self.root, sequence=True)
+        self.edit("PT01", ready=True)
+        v = render(self.root, "PT01")
+        width = read(self.file)["shots"]["PT01"]["size"][0]
+        self.assertLessEqual(self.report(v)["bounds"][2], width * 0.45)
+        self.edit("PT02", ready=True, caption_key="shape")
+        v = render(self.root, "PT02")
+        self.assertEqual(self.report(v)["labels"], ["fixture"])
+        self.assertFalse(self.report(v)["errors"])
+        self.edit("PT02", product_box=[1, 1, 0, 0])
+        self.assertRaises(ValueError, render, self.root, "PT02")
+
+    def test_full_scene_and_override(self):
+        f = self.root / "settings.json"
+        cfg = read(f)
+        cfg.update(size=[1200, 900])
+        save(f, cfg)
+        Image.new("RGB", (500, 400), "navy").save(self.root / "input" / OWN)
+        self.reference_plan(["lifestyle"])
+        self.edit("PT01", ready=True, route="A", full_photo=True)
+        v = render(self.root, "PT01")
+        self.assertEqual(self.report(v)["size"], [1200, 900])
+        self.assertEqual(self.report(v)["changed_pixels"], 0)
+
+    def test_mattes(self):
+        im = Image.new("RGB", (280, 250), "white")
+        ImageDraw.Draw(im).ellipse((31, 21, 225, 220), fill="indigo")
+        for method in ["white", "grabcut"]:
+            mask = matte(im, method, {})
+            self.assertEqual(
+                (mask.getpixel((0, 0)), mask.getpixel((120, 120))), (0, 255)
+            )
+
+    def test_mask_and_routing(self):
+        k = "masks/subject.png"
+        with Image.open(self.root / "input" / OWN) as im:
+            im.getchannel("A").save(self.root / "input" / k)
+        v = self.draw(mask=k)
+        self.assertEqual(render(self.root, "MAIN"), v)
+        self.assertRaises(
+            ValueError, simulate, self.root, "MAIN", "mask_edit", "mock-b"
+        )
+        self.assertEqual(simulate(self.root, "MAIN", "mask_edit")[0]["status"], "done")
+
+
+class OriginalComparison(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.ref = self.folder / "reference.png"
+        self.test = self.folder / "candidate.png"
+        self.source = Image.new("RGBA", (160, 140))
+        ImageDraw.Draw(self.source).rectangle((25, 25, 134, 114), fill="crimson")
+        self.source.save(self.ref)
+
+    def compare(self, image, **opts):
+        from fidelity import compare
+
+        image.save(self.test)
+        return compare(self.ref, self.test, same_view=True, **opts)
+
+    def test_translated_and_colored(self):
+        image = Image.new("RGBA", (340, 280))
+        image.paste(self.source, (90, 110))
+        report = self.compare(image)
+        self.assertEqual(report["flags"], [])
+        self.assertFalse(report["approved"])
+        ImageDraw.Draw(image).rectangle((120, 150, 210, 215), fill="navy")
+        report = self.compare(image)
+        self.assertIn("tone_or_color", report["flags"])
+        self.assertTrue(report["difference_boxes"])
+
+    def test_hole_and_extra_piece(self):
+        image = self.source.copy()
+        d = ImageDraw.Draw(image)
+        d.rectangle((50, 43, 60, 53), fill=(0, 0, 0, 0))
+        result = self.compare(image)
+        self.assertEqual(result["missing_pixels"], 121)
+        self.assertIn("outline", result["flags"])
+        d.rectangle((4, 57, 13, 70), fill="crimson")
+        self.assertIn("aspect_ratio", self.compare(image)["flags"])
+
+    def test_inconclusive(self):
+        from fidelity import compare
+
+        self.assertEqual(compare(self.ref, self.ref)["status"], "inconclusive")
+        rgb = self.source.convert("RGB")
+        rgb.save(self.test)
+        self.assertIn(
+            "reference_mask_required",
+            compare(self.test, self.test, same_view=True)["flags"],
+        )
+        self.assertIn(
+            "candidate_mask_required", self.compare(rgb.resize((300, 250)))["flags"]
+        )
+        self.assertRaises(
+            ValueError, compare, self.ref, self.test, self.test, None, True
+        )
+
+    def test_single_pixel(self):
+        image = self.source.copy()
+        image.putpixel((40, 48), (10, 10, 10, 255))
+        result = self.compare(image, exact=True)
+        self.assertIn("exact_difference", result["flags"])
+        self.assertEqual(result["difference_boxes"], [[40, 48, 41, 49]])
+
+    def test_batch_inspect_partial_failure(self):
+        from argparse import Namespace
+
+        from product import run
+
+        items = run(
+            Namespace(
+                project=".",
+                command="inspect",
+                file=self.ref,
+                more=[self.test, self.ref],
+            )
+        )
+        self.assertEqual(items[0], items[2])
+        self.assertTrue(items[1]["errors"])
