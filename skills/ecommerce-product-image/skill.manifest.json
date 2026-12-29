@@ -1,6 +1,6 @@
 {
   "name": "ecommerce-product-image",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Plan, compose and inspect ecommerce listing images from documented product evidence.",
   "agents": [
     "codex",

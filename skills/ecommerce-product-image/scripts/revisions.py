@@ -1,0 +1,173 @@
+"""Same-shot revisions. Keep a fixed edit source and merge corrections by attribute."""
+
+import re
+
+from project import digest, job, read, require, save, sha
+
+FIELD = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+
+
+def edit_source(root, slot, row, origin):
+    revision = row["revision"]
+    token = revision["token"]
+    require(re.fullmatch("[a-f0-9]{64}", token), "invalid edit source")
+    record = read(root / "logs/live.json")[token]
+    from recovery import optional
+
+    require(
+        optional(root, "analysis/decisions.json").get(token, {}).get("verdict")
+        != "regression",
+        "choose a stable edit source",
+    )
+    source_slot = record["slot"]
+    require(source_slot in (slot, slot + "~2", slot + "~3"), "different shot")
+    file = f"candidates/live/{source_slot}-{token}.png"
+    path = root / file
+    require(
+        record["status"] == "candidate"
+        and record.get("references")
+        and record["file"] == file
+        and record["size"] == row["size"]
+        and record.get("ratio", "1:1") == row.get("ratio", "1:1")
+        and record.get("focus", [0.5, 0.5]) == row.get("focus", [0.5, 0.5]),
+        "edit requires a matching product candidate and framing",
+    )
+    require(
+        path.is_file()
+        and path.resolve() == root.resolve() / file
+        and path.stat().st_nlink == 1
+        and sha(path) == record["sha256"] == revision["sha256"],
+        "edit source changed",
+    )
+    require(
+        origin and origin == revision["upload_to"] == record["origin"],
+        "edit source upload not authorized for this origin",
+    )
+    require(
+        row["route"] in ("C", "D") and len(row["roles"]) <= 1,
+        "retain one or two original product photos for editing",
+    )
+    return {"token": token, "sha256": record["sha256"], "file": file}
+
+
+def revise(root, slot, changes, *, base=None, upload_to=None, keep=(), drop=()):
+    """Stage an edit locally. This never submits or grants production approval."""
+    _, row = job(root, slot)
+    previous = row.get("revision", {})
+    current = dict(previous)
+    if base is not None and base != previous.get("token"):
+        require(upload_to, "confirm upload destination for this edit source")
+        record = read(root / "logs/live.json")[base]
+        current.update(token=base, sha256=record["sha256"], upload_to=upload_to)
+        if row.get("edit_mask", {}).get("target_sha256") != record["sha256"]:
+            row.pop("edit_mask", None)
+        # An explicit rollback restores that candidate's own correction set.
+        if previous or record.get("corrections"):
+            previous = {
+                "changes": record.get("corrections", {}),
+                "keep": record.get("preserve", []),
+                "retired": record.get("retired", []),
+            }
+    require(current.get("token"), "select a base candidate for the first edit")
+    require(not upload_to or upload_to == current["upload_to"], "changed destination")
+    edits = dict(previous.get("changes", {}))
+    for key in drop:
+        require(key in edits, "unknown correction")
+        del edits[key]
+    for key, value in changes:
+        require(
+            FIELD.fullmatch(key) and value.strip(),
+            "use a stable field and a specific correction",
+        )
+        edits[key] = value.strip()
+    require(edits, "no corrections")
+    current.update(
+        changes=edits,
+        keep=list(dict.fromkeys([*previous.get("keep", []), *keep])),
+        retired=sorted((set(previous.get("retired", [])) | set(drop)) - set(edits)),
+    )
+    row["revision"] = current
+    edit_source(root, slot, row, current["upload_to"])
+    plan = root / "analysis/image_plan.json"
+    data = read(plan)
+    if data["shots"][slot] != row:
+        save(plan.with_name("previous-" + digest(data)[:16] + ".json"), data)
+        data["shots"][slot] = row
+        save(plan, data)
+    return {"slot": slot, "revision": current, "submitted": False}
+
+
+def edit_prompt(row):
+    revision = row["revision"]
+    changes = revision["changes"]
+    require(
+        changes
+        and all(
+            FIELD.fullmatch(k) and isinstance(v, str) and v.strip()
+            for k, v in changes.items()
+        ),
+        "incomplete edit instructions",
+    )
+    lines = [
+        "Edit image 1 in place. Return one complete image with the same framing.",
+        "Change only the listed attributes. Preserve all other regions, camera, background, object positions, silhouettes, spacing, typography and lighting unless explicitly changed below.",
+        "Images 2 onward are original product photos for physical accuracy only. Do not copy their backgrounds or composition.",
+    ]
+    if row.get("_anchor_index"):
+        lines[-1] = (
+            "Image 2 is the original product photo for physical accuracy. "
+            "Image 3 is the approved series style only. Neither replaces image 1 as the edit target."
+        )
+    if revision.get("keep"):
+        lines.append(
+            "Keep unchanged except where explicitly corrected: "
+            + " | ".join(revision["keep"])
+        )
+    if row.get("edit_mask"):
+        lines.append(
+            "Restrict changes to transparent mask regions. Preserve opaque areas."
+        )
+    lines.extend(f"Correct {key}: {value}" for key, value in sorted(changes.items()))
+    if row.get("approved_labels"):
+        lines.append("Exact approved labels: " + " | ".join(row["approved_labels"]))
+    if row["kind"] in ("main", "white"):
+        lines.append("Only the included product on pure white. No props or added text.")
+    lines.append("Preserve existing product markings. Add no other text or watermark.")
+    return "\n".join(lines)
+
+
+def restore(root, token):
+    """Select a prior version locally. Do not alter fees, approval or the ledger."""
+    from recovery import candidate, optional
+
+    record = read(root / "logs/live.json")[token]
+    candidate(root, token, record)
+    slot = record["slot"].split("~")[0]
+    decisions = optional(root, "analysis/decisions.json")
+    review = decisions.get(token, {})
+    require(
+        review.get("verdict") not in ("regression", "revise"),
+        "rejected candidate; use revise for further edits",
+    )
+    plan_file = root / "analysis/image_plan.json"
+    plan = read(plan_file)
+    snap = optional(root, "reports/recipes/" + token + ".json")
+    selected = optional(root, "analysis/working_versions.json")
+    selected[slot] = {"token": token, "sha256": record["sha256"]}
+    restored = False
+    if (
+        snap
+        and snap["profile"] == plan["profile"]
+        and snap["shot"]["kind"] == plan["shots"][slot]["kind"]
+    ):
+        save(plan_file.with_name("previous-" + digest(plan)[:16] + ".json"), plan)
+        plan["shots"][slot] = snap["shot"]
+        save(plan_file, plan)
+        restored = True
+    save(root / "analysis/working_versions.json", selected)
+    return {
+        "slot": slot,
+        "token": token,
+        "recipe_restored": restored,
+        "submitted": False,
+    }

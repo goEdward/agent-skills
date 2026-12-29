@@ -598,6 +598,9 @@ def job(root, slot):
     s = snapshot(root)
     plan = read(root / "analysis/image_plan.json")
     require(plan["profile"] == digest(s), "profile changed; replan")
+    from features import apply
+
+    s = apply(root, s)
     row = plan["shots"][slot]
     require(row["ready"] is True, "finish shot design and set ready")
     require((slot == "MAIN") == (row["kind"] in HERO), "main slot mismatch")
@@ -762,7 +765,11 @@ def prompt(root, slot, s, row):
         )
         keys = dict.fromkeys(
             [
-                *row.get("fact_keys", s["facts"]),
+                *(
+                    k
+                    for k in row.get("fact_keys", s["facts"])
+                    if k in s["facts"] or k not in s.get("updates", {})
+                ),
                 *(k for k in protected if k in s["facts"]),
             ]
         )
@@ -803,6 +810,14 @@ def prompt(root, slot, s, row):
         data += f"\nCompose for {row['ratio']} and final crop {row['size'][0]}x{row['size'][1]}. Keep product and important details inside the crop."
     elif row.get("art_direction") and row["size"][0] == row["size"][1]:
         data += "\nSquare photograph."
+    if "revision" in row:
+        from revisions import edit_prompt
+
+        data = edit_prompt(row)
+    if not bg and s.get("updates"):
+        from features import instructions
+
+        data += instructions(s)
     path = root / "prompts" / (slot + "-" + digest(data)[:16] + ".txt")
     if not path.exists():
         path.write_text(data, encoding="utf8")

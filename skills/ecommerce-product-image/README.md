@@ -2,6 +2,14 @@
 
 面向 Codex、Antigravity 和 Claude Code 的共享 Agent Skill。优先 Amazon US。适合从手机实拍做白底图、场景图、宽高尺寸图、Listing 策划及验收。只用配置的外部生图接口制作整图。支持首张风格验证、参考图按任务选择、分批并发、整套评分与总览。识图、竞品归纳、商业策划和最终视觉判断由具备看图能力的宿主 Agent 执行。
 
+## 断点续做
+
+在已有项目中先执行 `python scripts/product.py -p P resume --brief`。预览和恢复均不调用生图接口。完整记录保存在项目内。遇到会话或图片接口报错时见[恢复与轻量审阅](references/recovery.md)。
+
+## 连续改图
+
+“把这张的反光减弱，再把颜色调深一点”会保留指定底图及先前有效修正。用 [revise](references/production.md#同图连续修改) 记录变更，预览后按原授权流程单张生成。用 feature 单独保存商品事实更正，用 decide 记录每轮验收。接口可能改动未指定区域，需逐轮比对。退步时优先恢复已有通过版。
+
 ## 首次确认
 
 先看原图，同步速览图库。只汇报关键证据、疑点、精简分镜和建议先验的画面。目标 1–2 分钟，慢页单列。确认方向后再建档、写完整提示词并复核外发与费用。原样复测仅用原始输入，旧结论不作为新会话提示。
@@ -62,10 +70,10 @@ py -3.12 -m venv $V
 
 ## 最小操作流程
 
-1. `python scripts/product.py -p P init` 建项目，先复制图片到 input，见 [输入例](examples/input/product_info.json)。实拍放 self_photos，供应商放 supplier_photos，竞品放 competitor_refs，独立空景放 backgrounds，蒙版放 masks。现有素材由 Agent 归类，只有授权或商品身份不清时需要补充。原始供应商和竞品图片默认不能商用。SKU、变体与可核实规格放 product_info.json。
+1. `python scripts/product.py -p P init` 建项目，先复制图片到 input，见 [输入例](examples/input/product_info.json)。实拍放 self_photos，供应商放 supplier_photos，竞品放 competitor_refs，获准使用的编辑蒙版放在项目的 assets/masks。现有素材由 Agent 归类，只有授权或商品身份不清时需要补充。原始供应商和竞品图片默认不能商用。SKU、变体与可核实规格放 product_info.json。
 2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。无实拍仍可研究竞品与缺口。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
 3. 同一前缀 `python scripts/product.py -p P` 接 `plan main` 只做主图，接 `plan` 读取原创分镜，`plan --sequence` 采用指定顺序，另用 `aplus` 追加高级模块。按[制作参数](references/production.md)完善每个槽位。
-4. 先确认实物、分镜和授权，按[接口说明](references/providers.md)预览 series，验首张再并发。按[验收表](references/quality.md)运行 choose、board 和 deliver。status 检查耗时及费用记录。旧版渲染和模拟代码只留离线回归，制作入口禁用。
+4. 先确认实物、分镜和授权，按[接口说明](references/providers.md)预览 series，验首张再并发。按[验收表](references/quality.md)运行 decide、choose、board 和 deliver。status 检查耗时及费用记录。旧版渲染和模拟代码只留离线回归，制作入口禁用。
 
 可直接说“把这些生成图逐张对照原始实拍，重点检查提孔、印花、颜色和件数，只做质检”。宿主按 SKU、颜色、视角配对。仅核对已有图片时无需建立项目，也不调用生图服务。
 

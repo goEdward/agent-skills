@@ -34,6 +34,36 @@ class Studio(unittest.TestCase):
         init(self.root)
         self.make(OWN)
 
+    def approve_scope(self, name, spec):
+        from providers.preflight import scope
+
+        save(
+            self.a / "approval.json",
+            {
+                "scope": scope(self.root, name, spec),
+                "identity": "sample",
+                "storyboard": "sample",
+                "consent": "offline",
+            },
+        )
+
+    def test_explicit_unlimited_is_distinct_from_missing_budget(self):
+        from providers.preflight import within_budget
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "mock"
+            init(root)
+            self.assertFalse(within_budget(root, 1))
+            save(
+                root / "analysis/approval.json",
+                {"unlimited_requests": "explicit test permission"},
+            )
+            self.assertTrue(within_budget(root, 100))
+            cfg = read(root / "settings.json")
+            cfg["budget"]["max_images_per_task"] = 2
+            save(root / "settings.json", cfg)
+            self.assertFalse(within_budget(root, 3))
+
     def test_browser_handoff(self):
         from references_inbox import canonical, ingest, links
 
@@ -135,12 +165,135 @@ class Studio(unittest.TestCase):
             conn.connect.side_effect = [TimeoutError, None]
             conn.getresponse.side_effect = TimeoutError
             self.assertRaises(
-                TimeoutError, live.send, spec, "/v1beta/models/example", b"{}"
+                ValueError, live.send, spec, "/v1beta/models/example", b"{}"
+            )
+            client.assert_not_called()
+            self.assertRaises(
+                TimeoutError,
+                live.send,
+                spec,
+                "/v1beta/models/example",
+                b"{}",
+                permit=live._CHECKED,
             )
             self.assertEqual(conn.connect.call_count, 2)
             conn.request.assert_called_once()
             conn.sock.settimeout.assert_called_once_with(300)
             self.assertEqual(client.call_args.kwargs["timeout"], 10)
+
+    def test_continuous_same_shot_edits(self):
+        import base64
+        import json
+        from unittest.mock import patch
+
+        from providers import live
+        from revisions import revise
+
+        origin = "https://example.invalid"
+        cfg = read(self.root / "settings.json")
+        cfg["allow_upload"] = True
+        cfg["budget"]["max_images_per_task"] = 6
+        save(self.root / "settings.json", cfg)
+        save(
+            self.root / "rights.json",
+            {OWN: {"sha256": sha(self.root / "input" / OWN), "upload_to": origin}},
+        )
+        slot = self.bind(
+            "lifestyle", route="C", scene="obsolete styling", repair="obsolete fix"
+        )
+        token = "a" * 64
+        path = self.root / "candidates/live" / f"{slot}-{token}.png"
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (500, 500), "seagreen").save(path)
+        record = {
+            "slot": slot,
+            "status": "candidate",
+            "file": path.relative_to(self.root).as_posix(),
+            "origin": origin,
+            "size": [500, 500],
+            "sha256": sha(path),
+            "references": [OWN],
+        }
+        ledger = self.root / "logs/live.json"
+        save(ledger, {token: record})
+        changes = [("material", "flat sheet"), ("finish", "light blue")]
+        self.assertRaises(
+            ValueError,
+            revise,
+            self.root,
+            slot,
+            changes,
+            base=token,
+            upload_to="https://other.invalid",
+        )
+        save(ledger, {token: dict(record, slot="PT02")})
+        self.assertRaises(
+            ValueError, revise, self.root, slot, changes, base=token, upload_to=origin
+        )
+        save(ledger, {token: record})
+        revise(self.root, slot, changes, base=token, upload_to=origin, keep=["framing"])
+        for name in ("gemini", "gpt_image"):
+            spec = {"model": "fixture", "base_url": origin}
+            with (
+                patch.object(live, "profile", return_value=(name, spec)),
+                patch.object(live, "send") as send,
+            ):
+                revise(self.root, slot, [("finish", "light blue")])
+                first = live.series(self.root, [slot])
+                revise(self.root, slot, [("finish", "deep blue")])
+                self.assertRaises(
+                    ValueError, live.series, self.root, [slot], submit=first["preview"]
+                )
+                wave = live.series(self.root, [slot])
+                self.assertEqual(len(wave["requests"]), 1)
+                request = wave["requests"][0]
+                self.assertEqual(request["edit_source"]["token"], token)
+                self.assertEqual(request["references"], [OWN])
+                for phrase in ("deep blue", "flat sheet", "framing"):
+                    self.assertIn(phrase, request["prompt"])
+                for phrase in ("light blue", "obsolete"):
+                    self.assertNotIn(phrase, request["prompt"])
+                expected = live.encode_image(path, 7250000, None)["inlineData"]["data"]
+                live_req = live.prepare(self.root, slot)
+                body = live_req[4]
+                if name == "gemini":
+                    parts = json.loads(body)["contents"][0]["parts"]
+                    self.assertEqual(parts[1]["inlineData"]["data"], expected)
+                    self.assertEqual(len(parts), 3)
+                else:
+                    self.assertEqual(body.count(b'name="image[]"'), 2)
+                    self.assertLess(
+                        body.index(base64.b64decode(expected)),
+                        body.index(b"reference-2."),
+                    )
+                if name == "gpt_image":
+                    region = Image.new("RGBA", (500, 500), "white")
+                    region.putpixel((10, 10), (255, 255, 255, 0))
+                    mask = self.root / "assets/masks/sample.png"
+                    region.save(mask)
+                    self.edit(
+                        slot,
+                        edit_mask={
+                            "file": mask.name,
+                            "upload_to": origin,
+                            "sha256": sha(mask),
+                            "target_sha256": sha(path),
+                        },
+                    )
+                    self.assertRaises(ValueError, live.prepare, self.root, slot)
+                    spec["capabilities"] = {"mask_edit": True}
+                    masked = live.prepare(self.root, slot)
+                    self.assertIn(b'name="mask"', masked[4])
+                    mask.write_bytes(b"altered")
+                    self.assertRaises(ValueError, live.prepare, self.root, slot)
+                send.assert_not_called()
+        attempts = {
+            str(i): {"edit_source": {"token": token}, "slot": slot} for i in range(3)
+        }
+        with self.assertRaisesRegex(ValueError, "edit limit"):
+            live.dispatch(self.root, [live_req], attempts, 1)
+        path.write_bytes(b"tampered")
+        self.assertRaises(ValueError, revise, self.root, slot, changes)
 
     def test_locked_pilot_on_both_providers(self):
         import base64
@@ -184,6 +337,10 @@ class Studio(unittest.TestCase):
                 patch.object(live, "profile", return_value=(provider, spec)),
                 patch.object(live, "send", return_value=response) as send,
             ):
+                self.edit(pilot, redesign_reason="compare two authorized providers")
+                self.edit("PT02", redesign_reason="compare providers")
+                self.edit("PT03", redesign_reason="compare providers")
+                self.approve_scope(provider, spec)
                 first = live.series(self.root, slots)
                 live.series(self.root, slots, submit=first["preview"])
                 gate = live.series(self.root, slots)["review_required"][0]
@@ -217,9 +374,54 @@ class Studio(unittest.TestCase):
                     self.assertNotEqual(parts[1], parts[2])
                 else:
                     self.assertEqual(body.count(b'name="image[]"'), 2)
+                ledger = read(self.root / "logs/live.json")
+                outgoing = live.prepare(self.root, "PT02")
+                altered = list(outgoing)
+                altered[4] = outgoing[4].replace(b"Image 2", b"Image 9", 1)
+                with self.assertRaisesRegex(ValueError, "payload changed"):
+                    live.dispatch(self.root, [tuple(altered)], ledger, 1)
+                self.assertRaises(ValueError, live.execute, self.root, outgoing)
+                self.assertRaises(
+                    ValueError, live.dispatch, self.root, [outgoing], {}, 1
+                )
+                save(path, {})
+                from argparse import Namespace
+
+                from product import api_series
+
+                args = Namespace(
+                    command="generate", slot="PT02", provider=provider, submit=None
+                )
+                with self.assertRaisesRegex(ValueError, "approve pilot"):
+                    api_series(self.root, args)
+                skipped = live.prepare(self.root, "PT02")
+                with self.assertRaisesRegex(ValueError, "missing approved pilot"):
+                    live.dispatch(self.root, [skipped], ledger, 1)
+                save(path, {token: approval})
                 send.assert_called_once()
                 live.series(self.root, slots, submit=wave["preview"])
                 child = wave["requests"][0]["token"]
+                from recovery import decide
+                from revisions import revise
+
+                before_revision = read(self.file)
+                revise(
+                    self.root,
+                    "PT02",
+                    [("tone", "reduce glare")],
+                    base=child,
+                    upload_to=origin,
+                )
+                edit = api_series(self.root, args)["requests"][0]
+                self.assertEqual(edit["edit_source"]["token"], child)
+                self.assertEqual(edit["visual_anchor"]["token"], token)
+                self.assertEqual(edit["references"], [OWN])
+                self.assertIn("Image 3 is the approved", edit["prompt"])
+                decide(self.root, child, "regression", "lost an earlier correction")
+                self.assertRaisesRegex(
+                    ValueError, "stable edit source", api_series, self.root, args
+                )
+                save(self.file, before_revision)
                 save(
                     path,
                     {
@@ -235,6 +437,98 @@ class Studio(unittest.TestCase):
                     b"changed"
                 )
                 self.assertRaises(ValueError, live.prepare, self.root, "PT02")
+
+    def test_feature_certainty_and_board(self):
+        from shutil import copyfile
+
+        from collection_review import board
+        from features import update
+        from providers.preflight import scope
+
+        slot = self.bind(
+            "lifestyle", route="C", art_direction="soft", fact_keys=["shape"]
+        )
+        spec = {"model": "fixture", "base_url": "https://example.invalid"}
+        before = scope(self.root, "gemini", spec)
+        update(self.root, "shape", "five units", "approximate", "user estimate", "user")
+        self.assertNotEqual(scope(self.root, "gemini", spec), before)
+        text = prompt(self.root, slot, *job(self.root, slot))
+        self.assertIn("approximately five units", text)
+        self.assertNotIn("shape: fixture", text)
+        update(self.root, "shape", "private notes", "unknown", "insufficient", "user")
+        self.assertNotIn(
+            "private notes", prompt(self.root, slot, *job(self.root, slot))
+        )
+        update(self.root, "shape", "flat sheet", "confirmed", OWN, "photo")
+        self.assertIn("flat sheet", prompt(self.root, slot, *job(self.root, slot)))
+        plan_data = read(self.file)
+        plan_data["shots"]["PT02"] = plan_data["shots"][slot]
+        save(self.file, plan_data)
+        folder = self.root / "candidates/selection"
+        folder.mkdir()
+        with Image.open(self.root / "input" / OWN) as im:
+            im.convert("RGB").save(folder / (slot + ".jpg"))
+        copyfile(folder / (slot + ".jpg"), folder / "PT02.jpg")
+        report = board(self.root)
+        self.assertIn("features.shape", report["attention"])
+        self.assertIn("collection.distinct_scenes", report["attention"])
+        self.assertIn("duplicate:PT01/PT02", report["attention"])
+
+    def test_preview_resume_and_rollback(self):
+        from recovery import decide, preview, resume
+        from revisions import restore
+
+        slot = self.bind("lifestyle", route="C")
+        plan_data = read(self.file)
+        folder = self.root / "candidates/live"
+        folder.mkdir()
+        entries = {}
+        for i, token in enumerate(("a" * 64, "b" * 64)):
+            path = folder / f"{slot}-{token}.png"
+            Image.effect_noise((1500, 1200), 100).save(path)
+            entries[token] = {
+                "slot": slot,
+                "file": path.relative_to(self.root).as_posix(),
+                "status": "candidate",
+                "sha256": sha(path),
+                "corrections": {"tone": "dark"} if not i else {},
+            }
+            save(
+                self.root / "reports/recipes" / (token + ".json"),
+                {
+                    "profile": plan_data["profile"],
+                    "shot": dict(plan_data["shots"][slot], scene=str(i)),
+                },
+            )
+        ledger = self.root / "logs/live.json"
+        save(ledger, dict(entries, pending={"status": "unknown", "slot": "PT02"}))
+        before = sha(ledger)
+        result = preview(self.root, [slot, OWN])
+        self.assertLessEqual(result["bytes"], 600000)
+        self.assertEqual(preview(self.root, [slot])["bytes"], 0)
+        self.assertRaises(ValueError, preview, self.root, [slot] * 3)
+        self.assertEqual(
+            preview(self.root, [slot], crop=[0, 0, 160, 240])["previews"][0]["size"],
+            [160, 240],
+        )
+        self.assertRaises(ValueError, preview, self.root, [slot], crop=[-2, 0, 12, 20])
+        self.assertEqual(resume(self.root)["review"], [slot])
+        decide(self.root, "a" * 64, "pass", "accurate")
+        self.assertRaises(
+            ValueError, decide, self.root, "b" * 64, "pass", "missing previous feature"
+        )
+        verdict = decide(self.root, "b" * 64, "regression", "color drift", ["tone"])
+        self.assertEqual(verdict["restore"], "a" * 64)
+        restored = resume(self.root)["slots"][slot]
+        self.assertEqual(restored["current"], "a" * 64)
+        self.assertEqual(restored["status"], "restored")
+        self.assertEqual(restored["latest"], "b" * 64)
+        self.assertEqual(read(self.file)["shots"][slot]["scene"], "0")
+        self.assertRaises(ValueError, restore, self.root, "b" * 64)
+        self.assertEqual(len(resume(self.root)["unknown"]), 1)
+        self.assertEqual(sha(ledger), before)
+        path.write_bytes(b"broken")
+        self.assertEqual(resume(self.root)["damaged"], ["b" * 64])
 
     def test_approved_switch_with_reference(self):
         import base64
@@ -275,7 +569,10 @@ class Studio(unittest.TestCase):
         ):
             self.assertRaises(ValueError, api_series, self.root, args)
             live.reserve_switch(self.root, ["prior"], "explicit test approval")
+            args.brief = True
             preview = api_series(self.root, args)
+            self.assertNotIn("prompt", preview["requests"][0])
+            self.assertIn("prompt", read(self.root / preview["details"])[0])
             args.submit = preview["preview"]
             approval = {
                 "scope": "wrong",
@@ -478,7 +775,44 @@ class Studio(unittest.TestCase):
             self.assertIn("shape: fixture", peek["requests"][0]["prompt"])
             self.assertIn("Image 2: Finish only", peek["requests"][0]["prompt"])
             send.assert_not_called()
-            done = live.series(self.root, [slot], "fast", submit=peek["preview"])
+            from argparse import Namespace
+
+            from product import api_series
+
+            with self.assertRaisesRegex(
+                ValueError, "competitors are for local analysis"
+            ):
+                api_series(self.root, Namespace(command="generate", slot=slot))
+            self.edit(slot, roles={extra: "Finish only"})
+            peek = live.series(self.root, [slot], "fast")
+            self.approve_scope("gemini", {"model": "sample", "base_url": origin})
+            self.assertRaisesRegex(
+                ValueError,
+                "one pilot",
+                live.series,
+                self.root,
+                [slot],
+                "fast",
+                submit=peek["preview"],
+            )
+            send.assert_not_called()
+            first = live.series(self.root, [slot])
+            live.series(self.root, [slot], submit=first["preview"])
+            gate = live.series(self.root, [slot])["review_required"][0]
+            save(
+                self.a / "series_reviews.json",
+                {
+                    gate["token"]: dict(
+                        gate,
+                        approved=True,
+                        notes="verified",
+                        anchor_for="aplus",
+                        upload_to=origin,
+                    )
+                },
+            )
+            wave = live.series(self.root, [slot])
+            done = live.series(self.root, [slot], submit=wave["preview"])
             self.assertEqual(send.call_count, 3)
             body = json.loads(send.call_args.args[-2])
             self.assertEqual(
@@ -489,7 +823,7 @@ class Studio(unittest.TestCase):
             for rec in done["results"].values():
                 self.assertEqual(rec["native_size"], [1680, 720])
                 self.assertEqual(rec["size"], [1464, 600])
-            token = peek["requests"][-1]["token"]
+            token = wave["requests"][-1]["token"]
             self.assertEqual(
                 live.choose(self.root, token, "scale and finish checked")["slot"], slot
             )
@@ -571,6 +905,10 @@ class Studio(unittest.TestCase):
 
         from providers import live
 
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 3
+        cfg["allow_upload"] = True
+        save(self.root / "settings.json", cfg)
         slot = self.bind("lifestyle")
         conf = read(SKILL / "config/providers.example.json")
         for name, entry in conf["providers"].items():
@@ -602,6 +940,30 @@ class Studio(unittest.TestCase):
                 "candidates": [{"content": {"parts": [{"inlineData": {"data": data}}]}}]
             }
             token = preview["preview"]
+            self.approve_scope("gemini", conf["providers"]["gemini"])
+            self.assertRaisesRegex(
+                ValueError,
+                "original product",
+                live.generate,
+                self.root,
+                slot,
+                submit=token,
+            )
+            send.assert_not_called()
+            save(
+                self.root / "rights.json",
+                {
+                    OWN: {
+                        "sha256": sha(self.root / "input" / OWN),
+                        "upload_to": "https://example.invalid",
+                    }
+                },
+            )
+            slot = self.bind(
+                "lifestyle", route="C", redesign_reason="mock provider comparison"
+            )
+            self.approve_scope("gemini", conf["providers"]["gemini"])
+            token = live.generate(self.root, slot)["preview"]
             result = live.generate(self.root, slot, submit=token)
             with Image.open(self.root / result["file"]) as candidate:
                 self.assertEqual(candidate.size, (500, 500))
@@ -614,14 +976,16 @@ class Studio(unittest.TestCase):
             self.edit(slot, size=read(self.root / "settings.json")["size"])
             other = live.generate(self.root, slot, "gpt_image")
             send.return_value = {"data": [{"b64_json": data}]}
+            self.approve_scope("gpt_image", conf["providers"]["gpt_image"])
             gpt = live.generate(self.root, slot, "gpt_image", other["preview"])
             self.assertTrue(gpt["upscaled"])
             with Image.open(self.root / gpt["file"]) as candidate:
                 self.assertEqual(candidate.size, (2000, 2000))
-            self.assertEqual(send.call_args.args[1], "/v1/images/generations")
+            self.assertEqual(send.call_args.args[1], "/v1/images/edits")
             self.edit(slot, scene="different")
             token = live.generate(self.root, slot)["preview"]
             send.side_effect = TimeoutError
+            self.approve_scope("gemini", conf["providers"]["gemini"])
             self.assertRaises(ValueError, live.generate, self.root, slot, None, token)
             self.assertEqual(
                 live.generate(self.root, slot, submit=token)["status"], "unknown"
@@ -693,7 +1057,7 @@ class Studio(unittest.TestCase):
         active = 0
         peak = 0
 
-        def fake_execute(root, request):
+        def fake_execute(root, request, **kwargs):
             nonlocal active, peak
             with gate:
                 active += 1
@@ -703,7 +1067,10 @@ class Studio(unittest.TestCase):
                 active -= 1
             return {"status": "candidate", "slot": request[1]["slot"]}
 
-        with patch("providers.live.execute", side_effect=fake_execute):
+        with (
+            patch("providers.live.execute", side_effect=fake_execute),
+            patch("providers.preflight.validate_batch"),
+        ):
             dispatch(self.root, requests, {}, 2)
         ledger = read(self.root / "logs/live.json")
         self.assertEqual(len(ledger), 5)
@@ -735,13 +1102,16 @@ class Studio(unittest.TestCase):
             for i in range(3)
         ]
 
-        def fake_execute(root, request):
+        def fake_execute(root, request, **kwargs):
             return {
                 "status": "unknown" if request[0] == "1" else "candidate",
                 "slot": request[1]["slot"],
             }
 
-        with patch("providers.live.execute", side_effect=fake_execute) as execute:
+        with (
+            patch("providers.live.execute", side_effect=fake_execute) as execute,
+            patch("providers.preflight.validate_batch"),
+        ):
             dispatch(self.root, requests, {}, 2)
         self.assertEqual(execute.call_count, 2)
 
@@ -757,7 +1127,7 @@ class Studio(unittest.TestCase):
         def request(root, slot, provider):
             return (slot, {"slot": slot}, None, None, b"fixture", [500, 500], "brief")
 
-        def execute(root, req):
+        def execute(root, req, **kwargs):
             path = root / "candidates/live" / f"{req[0]}-{req[0]}.png"
             Image.new("RGB", (500, 500)).save(path)
             return {
@@ -770,6 +1140,7 @@ class Studio(unittest.TestCase):
         slots = ["PT01", "PT02", "PT03"]
         with (
             patch.object(live, "prepare", side_effect=request),
+            patch("providers.preflight.validate_batch"),
             patch.object(live, "execute", side_effect=execute) as sent,
         ):
             preview = live.series(self.root, slots)

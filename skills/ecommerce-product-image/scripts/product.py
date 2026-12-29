@@ -92,12 +92,31 @@ def api_series(root, args):
         )
         require(row["route"] in ("C", "D"), "whole images with product references only")
     from providers.live import profile
+    from providers.preflight import pilot_for
+    from providers.preflight import scope as approval_scope
 
-    name, spec = profile(args.provider)
-    budget = read(root / "settings.json")["budget"]
-    scope = digest(
-        [design, list(design["shots"]), name, spec["model"], spec["base_url"], budget]
+    pilot = pilot_for(design, slots[0])
+    require(
+        all(pilot_for(design, s) == pilot for s in slots),
+        "preview each group separately",
     )
+    if slots[0] != pilot:
+        from recovery import optional
+
+        group = "aplus" if pilot.startswith("A-PLUS") else "listing"
+        reviews = optional(root, "analysis/series_reviews.json")
+        entries = optional(root, "logs/live.json")
+        require(
+            any(
+                r.get("anchor_for") == group
+                and r.get("approved") is True
+                and entries.get(t, {}).get("slot") == pilot
+                for t, r in reviews.items()
+            ),
+            f"review and approve pilot {pilot} first",
+        )
+    name, spec = profile(args.provider)
+    scope = approval_scope(root, name, spec)
     if args.submit:
         path = root / "analysis/approval.json"
         require(path.is_file(), "record approval in analysis/approval.json")
@@ -111,7 +130,15 @@ def api_series(root, args):
             "confirm product, storyboard, uploads and budget for this scope",
         )
     result = series(root, slots, "smart", name, args.submit)
-    return dict(result, scope=scope)
+    if result.get("requests") and getattr(args, "brief", False):
+        local = "prompts/series-" + result["preview"] + ".json"
+        save(root / local, result["requests"])
+        result["details"] = local
+        result["requests"] = [
+            {k: v for k, v in req.items() if k != "prompt"}
+            for req in result["requests"]
+        ]
+    return dict(result, scope=scope, pilot=pilot)
 
 
 def deliver(root):
@@ -126,10 +153,30 @@ def deliver(root):
         decision = read(path)
         choices[(decision["slot"], decision["sha256"])] = decision["token"]
     files = {}
-    for slot in read(root / "analysis/image_plan.json")["shots"]:
+    from providers.preflight import pilot_for
+    from recovery import candidate, optional
+
+    design = read(root / "analysis/image_plan.json")
+    decisions = optional(root, "analysis/decisions.json")
+    for slot in design["shots"]:
         source = root / "candidates/selection" / (slot + ".jpg")
         token = choices[(slot, sha(source))]
         record = ledger[token]
+        if record["slot"] != pilot_for(design, slot):
+            require(
+                record.get("visual_anchor", {}).get("token"),
+                "unanchored legacy image requires review",
+            )
+        decision = decisions.get(token, {})
+        require(
+            not decision
+            or (
+                decision.get("verdict") == "pass"
+                and decision.get("sha256") == record["sha256"]
+            ),
+            "rejected selection",
+        )
+        candidate(root, token, record)
         require(
             record["status"] == "candidate"
             and record["references"]
@@ -197,7 +244,46 @@ def run(args):
         require(state["sku"] == root.name, "SKU mismatch")
         key = getattr(args, "slot", getattr(args, "version", "project"))
         try:
-            if cmd == "scan":
+            if cmd == "resume":
+                from recovery import resume
+
+                result = resume(root)
+                if args.brief:
+                    result = {
+                        **{
+                            k: result[k]
+                            for k in (
+                                "requests",
+                                "next",
+                                "review",
+                                "without_candidate",
+                                "unanchored",
+                            )
+                        },
+                        "unknown_count": len(result["unknown"]),
+                        "damaged_count": len(result["damaged"]),
+                    }
+            elif cmd == "restore":
+                from revisions import restore
+
+                result = restore(root, args.token)
+            elif cmd == "preview":
+                from recovery import preview
+
+                result = preview(root, args.keys, args.crop, args.repeat, args.detail)
+            elif cmd == "feature":
+                from features import update
+
+                result = update(
+                    root, args.key, args.value, args.status, args.evidence, args.source
+                )
+            elif cmd == "decide":
+                from recovery import decide
+
+                result = decide(
+                    root, args.token, args.verdict, args.evidence, args.regression
+                )
+            elif cmd == "scan":
                 result = scan(root)
             elif cmd == "plan":
                 require(
@@ -223,6 +309,18 @@ def run(args):
                 result = board(root)
             elif cmd in ("series", "generate"):
                 result = api_series(root, args)
+            elif cmd == "revise":
+                from revisions import revise
+
+                result = revise(
+                    root,
+                    args.slot,
+                    args.change,
+                    base=args.base,
+                    upload_to=args.upload_to,
+                    keep=args.keep,
+                    drop=args.drop,
+                )
             elif cmd == "reserve-switch":
                 result = reserve_switch(root, args.tokens, args.evidence)
             elif cmd == "prompt":
@@ -313,6 +411,31 @@ def run(args):
                 times = state.setdefault("command_seconds", {})
                 times[cmd] = times.get(cmd, 0) + elapsed
                 save(root / "state.json", state)
+                if cmd in (
+                    "restore",
+                    "feature",
+                    "revise",
+                    "choose",
+                    "decide",
+                    "board",
+                    "generate",
+                    "series",
+                    "reserve-switch",
+                    "plan",
+                    "aplus",
+                    "deliver",
+                ):
+                    from recovery import resume
+
+                    try:
+                        resume(root)
+                    except (ValueError, KeyError, TypeError, OSError) as exc:
+                        import sys
+
+                        print(
+                            f"Checkpoint incomplete ({type(exc).__name__}). Inspect ledger before resuming.",
+                            file=sys.stderr,
+                        )
 
 
 def main(argv=None):
@@ -323,6 +446,11 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd in (
         "init",
+        "resume",
+        "restore",
+        "preview",
+        "feature",
+        "decide",
         "scan",
         "status",
         "plan",
@@ -335,6 +463,7 @@ def main(argv=None):
         "generate",
         "series",
         "reserve-switch",
+        "revise",
         "deliver",
         "board",
         "inspect",
@@ -345,15 +474,53 @@ def main(argv=None):
         "feedback",
     ):
         p = sub.add_parser(cmd)
+        if cmd == "restore":
+            p.add_argument("token")
+        if cmd == "resume":
+            p.add_argument("--brief", action="store_true")
+        if cmd == "preview":
+            p.add_argument("keys", nargs="+")
+            p.add_argument("--crop", nargs=4, type=int)
+            p.add_argument("--detail", action="store_true")
+            p.add_argument("--repeat", action="store_true")
+        if cmd == "feature":
+            p.add_argument("key")
+            p.add_argument("value")
+            p.add_argument(
+                "--status",
+                choices=("confirmed", "approximate", "unknown"),
+                required=True,
+            )
+            p.add_argument("--source", choices=("user", "photo"), required=True)
+            p.add_argument("--evidence", required=True)
+        if cmd == "decide":
+            p.add_argument("token")
+            p.add_argument("verdict", choices=("pass", "revise", "regression"))
+            p.add_argument("--evidence", required=True)
+            p.add_argument("--regression", action="append", default=[])
         if cmd == "series":
             p.add_argument("slots", nargs="+")
             p.add_argument("--mode", choices=["smart"], default="smart")
+        if cmd == "revise":
+            p.add_argument("slot")
+            p.add_argument("--base")
+            p.add_argument("--upload-to")
+            p.add_argument(
+                "--change",
+                nargs=2,
+                metavar=("FIELD", "INSTRUCTION"),
+                action="append",
+                default=[],
+            )
+            p.add_argument("--keep", action="append", default=[])
+            p.add_argument("--drop", action="append", default=[])
         if cmd == "reserve-switch":
             p.add_argument("tokens", nargs="+")
             p.add_argument("--evidence", required=True)
         if cmd in ("generate", "series"):
             p.add_argument("--provider", choices=("gemini", "gpt_image"))
             p.add_argument("--submit")
+            p.add_argument("--brief", action="store_true")
         if cmd in ("generate", "prompt", "best"):
             p.add_argument("slot")
         if cmd in ("review", "repair", "feedback"):

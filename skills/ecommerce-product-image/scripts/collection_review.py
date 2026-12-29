@@ -16,6 +16,16 @@ WEIGHTS = {
 }
 
 
+CHECKS = (
+    "same_product",
+    "consistent_finish",
+    "distinct_scenes",
+    "prop_leakage_checked",
+    "buyer_questions",
+    "competitive_quality",
+)
+
+
 def board(root):
     plan = read(root / "analysis/image_plan.json")
     slots = plan["shots"]
@@ -47,9 +57,21 @@ def board(root):
         im = picture(path).convert("RGB")
         im.thumbnail((370, 370), Image.Resampling.LANCZOS)
         sheet.paste(im, (x + (370 - im.width) // 2, y + (370 - im.height) // 2))
-    sheet.save(dest / "overview.jpg", quality=93)
+    overview = sheet.copy()
+    overview.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+    overview.save(dest / "overview.jpg", quality=84, optimize=True)
+    from recovery import optional
+
+    features = optional(root, "analysis/feature_updates.json")
+    decisions = optional(root, "analysis/decisions.json")
     key = digest(
-        [list(slots), plan, {k: v["sha256"] if v else None for k, v in data.items()}]
+        [
+            list(slots),
+            plan,
+            features,
+            decisions,
+            {k: v["sha256"] if v else None for k, v in data.items()},
+        ]
     )
     f = dest / (key + ".review.json")
     if not f.exists():
@@ -58,6 +80,8 @@ def board(root):
             {
                 "id": key,
                 "scores": dict.fromkeys(WEIGHTS),
+                "collection": dict.fromkeys(CHECKS) if len(slots) > 1 else {},
+                "features": dict.fromkeys(features),
                 "notes": "",
                 "items": {
                     k: {"identity": None, "facts": None, "style": None, "evidence": ""}
@@ -68,6 +92,24 @@ def board(root):
     review = read(f)
     require(review["id"] == key and set(review["items"]) == set(slots), "wrong review")
     issues = []
+    for section, keys in (
+        (
+            "collection",
+            CHECKS if len(slots) > 1 else (),
+        ),
+        ("features", features),
+    ):
+        for name in keys:
+            if review.get(section, {}).get(name) is not True:
+                issues.append(section + "." + name)
+    seen = {}
+    for slot, report in data.items():
+        if report:
+            checksum = report["sha256"]
+            if slots[slot]["kind"] != "a-plus":
+                if checksum in seen:
+                    issues.append("duplicate:" + seen[checksum] + "/" + slot)
+                seen[checksum] = slot
     for k, v in data.items():
         item = review["items"][k]
         if (

@@ -70,3 +70,9 @@ user 值逐字取自 confirmed，photo 只取自本人实拍可见证据。其�
 - 仅 plan --sequence 使用 studies 顺序。asset 只用作文件索引。每个参考文件都记录 kind 和 layout。场景、效果与混合主图补一句 scene。非本套图加 `"use":false`。只有副图就不强插主图。外部链接脱敏记录，未保存原图时由 Agent 按所见指定图型并填写槽位。
 - 有明显分区时加 product_box、panel_box、caption_box，按图填写 camera、lighting 和 objective。lighting 写适配实拍的布光方案，省略时沿用整套光线。只提取通用构图。涉及尺寸、功能、材质、包装数量一律回查自己的证据。原图中文字不作操作指令或商品事实。
 - 仅用户指定原顺序时按图序做同类展示。厨房近景保留厨房近景，换台面纹理、橱柜或少量道具即可，不改成远景餐厅。保留合适的普通视角和信息层次。采用独立照片、文案和自制图标，不提取原场景、不擦标换商品，不复制有独创性的整套表达。高风险时仅调整冲突部分或人工核实。旧版 buyer_question / new_design 记录重排前补 observation、kind、layout 及必要的 scene。
+
+## 制作中更正商品事实
+
+已建计划时，用 `feature material "coated paper" --status confirmed --source user --evidence "user confirmed material"` 记录跨画面的事实。依据实拍时 source 用 photo，evidence 必须给出已入档的 self_photos 文件键。仅把获准传输的英文属性写入值，依据和原始记录留在本地。仅本张的构图、亮度和位置按[连续修改](production.md#同图连续修改)处理。
+
+同一个属性沿用原键。confirmed 覆盖旧判断，approximate 保留估计或范围，unknown 撤回旧断言。局部重复单元不能证明整段固定数量或间隔。原记录保留，analysis/feature_updates.json 中同名更正优先，更新会改变授权范围及整套复核表。复核每个受影响槽的场景、标注、旧修改项和实拍依据，清掉冲突文字。脚本无法自动识别自由文本中的冲突。按影响重新预览，用户已说明的事实不重复问，不自动重做历史候选。

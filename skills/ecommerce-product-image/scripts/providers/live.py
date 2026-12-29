@@ -45,7 +45,8 @@ class ProviderError(ValueError):
     """Store the HTTP status only, never vendor error messages."""
 
 
-def send(spec, path, body, content_type="application/json"):
+def send(spec, path, body, content_type="application/json", *, permit=None):
+    require(permit is _CHECKED, "use the validated batch coordinator")
     values = dict(
         line.split("=", 1)
         for line in (PRIVATE / "config.env")
@@ -164,7 +165,7 @@ RATIOS = {
 }
 
 
-def payload(name, model, text, images, ratio="1:1"):
+def payload(name, model, text, images, ratio="1:1", mask=None):
     require(ratio in RATIOS, "unsupported aspect ratio")
     if name == "gpt_image":
         boundary = "----CodexImage" + secrets.token_hex(16)
@@ -189,6 +190,12 @@ def payload(name, model, text, images, ratio="1:1"):
             parts.append(
                 f'--{boundary}\r\nContent-Disposition: form-data; name="image[]"; filename="reference-{index + 1}.{ext}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
                 + data
+                + b"\r\n"
+            )
+        if mask is not None:
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="mask"; filename="region.png"\r\nContent-Type: image/png\r\n\r\n'.encode()
+                + mask
                 + b"\r\n"
             )
         parts.append(f"--{boundary}--\r\n".encode())
@@ -235,6 +242,8 @@ def unpack(name, response, ratio="1:1"):
 
 
 def directions(row):
+    if row.get("revision"):
+        return [""]
     values = row.get("variants")
     if values is None:
         extras = {"hero": 2, "important": 1, "standard": 0}[
@@ -280,6 +289,10 @@ def visual_anchor(root, slot, name, spec, cache):
     require(pilot.startswith("A-PLUS") == (group == "aplus"), "wrong pilot group")
     if slot == pilot:
         return None
+    from recovery import optional
+
+    verdict = optional(root, "analysis/decisions.json").get(token, {}).get("verdict")
+    require(verdict in (None, "pass"), "rejected pilot")
     require(
         entry.get("status") == "candidate"
         and entry.get("references")
@@ -356,26 +369,79 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
         if original or not refs
         else visual_anchor(root, slot, name, spec, anchor_cache)
     )
-    count = len(refs) + int(bool(anchor))
+    target_image = None
+    if "revision" in row:
+        from revisions import edit_source
+
+        target_image = edit_source(root, slot, row, spec["base_url"])
+    count = len(refs) + int(bool(anchor)) + int(bool(target_image))
+    require(
+        count <= 3,
+        "edit target plus originals and optional style pilot must fit three inputs",
+    )
     if anchor:
-        require(count <= 3, "choose one or two original photos plus the approved pilot")
         row["_anchor_index"] = count
     text = prompt(root, slot, s, row)
-    per_ref = 14_500_000 // max(1, count) if anchor or row.get("art_direction") else 0
+    per_ref = (
+        14_500_000 // max(1, count)
+        if anchor or target_image or row.get("art_direction")
+        else 0
+    )
     images = [
         encode(root, s, k, spec["base_url"], per_ref, row.get("reference_edge"))
         for k in refs
     ]
+    if target_image:
+        images.insert(0, encode_image(root / target_image["file"], per_ref, None))
     if anchor:
         edge = row.get("reference_edge")
         cache_key = (anchor["token"], per_ref, edge)
         if cache_key not in anchor_cache:
             anchor_cache[cache_key] = encode_image(root / anchor["file"], per_ref, edge)
         images.append(anchor_cache[cache_key])
+    mask = None
+    if row.get("edit_mask"):
+        require(
+            target_image
+            and name == "gpt_image"
+            and spec.get("capabilities", {}).get("mask_edit") is True,
+            "explicit GPT mask-edit support required",
+        )
+        grant = row["edit_mask"]
+        mask_file = root / "assets/masks" / grant["file"]
+        require(
+            re.fullmatch(r"[a-zA-Z0-9_-]+\.png", grant["file"])
+            and mask_file.resolve() == root.resolve() / "assets/masks" / grant["file"]
+            and mask_file.stat().st_nlink == 1
+            and grant["sha256"] == sha(mask_file)
+            and grant["target_sha256"] == target_image["sha256"]
+            and grant["upload_to"] == spec["base_url"],
+            "invalid edit mask or permission",
+        )
+        with (
+            Image.open(mask_file, formats=["PNG"]) as region,
+            Image.open(
+                io.BytesIO(base64.b64decode(images[0]["inlineData"]["data"]))
+            ) as source,
+        ):
+            require(
+                region.mode == "RGBA"
+                and region.size == source.size
+                and region.getchannel("A").getextrema() == (0, 255),
+                "mask must match image one and include clear and opaque pixels",
+            )
+            clean = Image.new("RGBA", region.size, "white")
+            clean.putalpha(region.getchannel("A"))
+            buf = io.BytesIO()
+            clean.save(buf, "PNG")
+            mask = buf.getvalue()
     path, params, content_type = (
-        payload(name, spec["model"], text, images, ratio)
+        payload(name, spec["model"], text, images, ratio, mask)
         if name == "gpt_image"
-        else (*payload(name, spec["model"], text, images, ratio), "application/json")
+        else (
+            *payload(name, spec["model"], text, images, ratio, mask),
+            "application/json",
+        )
     )
     body = (
         params
@@ -390,6 +456,14 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if target_image:
+        if mask is not None:
+            info["edit_mask"] = row["edit_mask"]["sha256"]
+        info["edit_source"] = target_image
+        info["corrections"] = row["revision"]["changes"]
+        info["preserve"] = row["revision"]["keep"]
+        if row["revision"].get("retired"):
+            info["retired"] = row["revision"]["retired"]
     if anchor:
         info["visual_anchor"] = anchor
     if ratio != "1:1" or row["size"][0] != row["size"][1]:
@@ -407,15 +481,19 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
     return token, info, spec, path, body, row["size"], text, content_type
 
 
-def execute(root, request):
-    token, info, spec, path, body, size, _ = request[:7]
+_CHECKED = object()
+
+
+def execute(root, request, *, permit=None):
+    require(permit is _CHECKED, "use the validated batch coordinator")
+    token, info, spec, path, body, size, _, content_type = request
     dest = root / "candidates" / "live" / (info["slot"] + "-" + token + ".png")
     start = time.monotonic()
-    result = dict(info, status="unknown", cost=None, started=time.time())
+    result = dict(
+        info, status="unknown", cost=None, started=time.time(), body_bytes=len(body)
+    )
     try:
-        response = send(
-            spec, path, body, request[7] if len(request) > 7 else "application/json"
-        )
+        response = send(spec, path, body, content_type, permit=permit)
         result["response_seconds"] = round(time.monotonic() - start, 3)
         usage = response.get("usageMetadata", response.get("usage", {}))
         if isinstance(usage, dict):
@@ -493,6 +571,40 @@ def reserve_switch(root, tokens, evidence):
 
 def dispatch(root, requests, entries, parallel):
     # One process holds the SKU lock. Only this coordinator ever writes the ledger.
+    for _, info, *_ in requests:
+        if info.get("edit_source"):
+            require(
+                len(requests) == 1, "review each same-shot edit before more submissions"
+            )
+            attempts = sum(
+                1
+                for item in entries.values()
+                if item.get("slot") == info["slot"]
+                and item.get("edit_source", {}).get("token")
+                == info["edit_source"]["token"]
+            )
+            require(
+                attempts < min(3, config(root).get("max_rework", 3)),
+                "edit limit for this source reached; inspect results before continuing",
+            )
+    from providers.preflight import validate_batch
+
+    validate_batch(root, requests, entries, parallel)
+    plan_path = root / "analysis/image_plan.json"
+    if plan_path.exists():
+        plan = read(plan_path)
+        for token, info, *_ in requests:
+            slot = info["slot"].split("~")[0]
+            require(re.fullmatch("[a-f0-9]{64}", token), "invalid request token")
+            save(
+                root / "reports/recipes" / (token + ".json"),
+                {"shot": plan["shots"][slot], "profile": plan["profile"]},
+            )
+    _run_waves(root, requests, entries, parallel, permit=_CHECKED)
+
+
+def _run_waves(root, requests, entries, parallel, *, permit=None):
+    require(permit is _CHECKED, "batch preflight required")
     cfg = config(root)["budget"]
     require(
         all(cfg[k] is None for k in ("max_cost_per_image", "max_cost_per_task")),
@@ -526,7 +638,9 @@ def dispatch(root, requests, entries, parallel):
             for token, info, *_ in wave:
                 entries[token] = dict(info, status="unknown", cost=None)
             save(ledger, entries)
-            futures = {pool.submit(execute, root, req): req[0] for req in wave}
+            futures = {
+                pool.submit(execute, root, req, permit=_CHECKED): req[0] for req in wave
+            }
             for future in as_completed(futures):
                 entries[futures[future]] = future.result()
                 save(ledger, entries)
@@ -579,17 +693,26 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     pending = []
     completed = {}
     tokens = []
+    first_anchor = None
     waiting = []
     # One preview or submission only. Never reuse cached bytes across approvals.
     options = {"anchor_cache": {}} if path.exists() else {}
     for slot in slots:
         req = prepare(root, slot, provider, **options)
         token = req[0]
-        if mode == "smart" and path.exists() and slot != slots[0]:
+        if (
+            mode == "smart"
+            and path.exists()
+            and slot != slots[0]
+            and not req[1].get("edit_source")
+        ):
             require(
-                req[1].get("visual_anchor", {}).get("token") == tokens[0],
+                req[1].get("visual_anchor", {}).get("token")
+                == (first_anchor or tokens[0]),
                 "lock the approved first shot as visual anchor before continuing",
             )
+        if not tokens:
+            first_anchor = req[1].get("visual_anchor", {}).get("token")
         tokens.append(token)
         if token in entries:
             e = entries[token]
@@ -604,7 +727,9 @@ def series(root, slots, mode="smart", provider=None, submit=None):
             )
             require(e["size"] == req[5], "size changed, resize cached file locally")
             completed[slot] = e["file"]
-            if mode == "fine" or (mode == "smart" and slot == slots[0]):
+            if mode == "fine" or (
+                mode == "smart" and slot == slots[0] and not first_anchor
+            ):
                 review = reviews.get(token, {})
                 if (
                     review.get("approved") is not True
@@ -616,7 +741,12 @@ def series(root, slots, mode="smart", provider=None, submit=None):
                     )
         else:
             pending.append(req)
-        if mode == "smart" and slot == slots[0] and (waiting or pending):
+        if (
+            mode == "smart"
+            and slot == slots[0]
+            and not first_anchor
+            and (waiting or pending)
+        ):
             break
         if mode == "fine" and len(pending) + len(waiting) >= min(parallel, 2):
             break
@@ -632,13 +762,14 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         all(settled(e) for e in entries.values()),
         "reconcile prior request first",
     )
+    if any(req[1].get("edit_source") for req in pending):
+        require(len(pending) == 1, "preview only the shot being revised")
     reserve = cfg.get("reserve_images", 0)
     limit = cfg["max_images_per_task"]
+    from providers.preflight import within_budget
+
     require(
-        type(reserve) == int
-        and reserve >= 0
-        and type(limit) == int
-        and len(entries) + len(pending) + reserve <= limit,
+        within_budget(root, len(entries) + len(pending)),
         "set sufficient image budget including reserve",
     )
     preview = digest(
@@ -655,6 +786,8 @@ def series(root, slots, mode="smart", provider=None, submit=None):
             "parallel": min(parallel, len(pending)),
             "planned_including_cached": len(slots),
             "new_requests_this_wave": len(pending),
+            "limit": limit,
+            "already_used": len(entries),
         }
     require(submit == preview, "preview changed")
     save(root / "prompts" / ("series-" + preview + ".json"), details)
@@ -690,6 +823,17 @@ def choose(root, token, evidence):
             "specify candidate token and evidence",
         )
         record = read(root / "logs/live.json")[token]
+        from recovery import optional
+
+        decision = optional(root, "analysis/decisions.json").get(token, {})
+        require(
+            not decision
+            or (
+                decision.get("verdict") == "pass"
+                and decision.get("sha256") == record.get("sha256")
+            ),
+            "candidate rejected or superseded",
+        )
         require(record["status"] == "candidate", "unresolved request")
         slot = record["slot"]
         base = slot.split("~")[0]
