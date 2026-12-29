@@ -178,8 +178,8 @@ class Studio(unittest.TestCase):
                 },
                 competitor: {
                     "sha256": sha(self.root / "input" / competitor),
-                    "commercial_edit": True,
-                    "evidence": "synthetic test grant",
+                    "upload_approved": True,
+                    "approval_evidence": "synthetic user approval",
                     "upload_to": origin,
                 },
             },

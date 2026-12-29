@@ -415,7 +415,14 @@ def asset(root, s, key, role="product"):
         require(kind == "masks", "mask folder required")
     h = s["hashes"][key]
     grant = s["rights"].get(key, {})
-    if kind in ("supplier_photos", "backgrounds", "competitor_refs") or any(
+    if kind == "competitor_refs":
+        require(
+            grant.get("sha256") == h
+            and grant.get("upload_approved") is True
+            and grant.get("approval_evidence"),
+            "user approval for competitor upload missing",
+        )
+    elif kind in ("supplier_photos", "backgrounds") or any(
         v == h and k.startswith(("supplier_photos/", "competitor_refs/"))
         for k, v in s["hashes"].items()
     ):
