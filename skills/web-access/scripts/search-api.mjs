@@ -4,8 +4,8 @@ import { isDirectRun, readConfigPreference } from './user-data.mjs';
 
 const LEGACY = ['exa', 'tavily'];
 const PROVIDERS = ['keenable', ...LEGACY];
+const SUMMARY_ONLY_SITES = ['wearesellers.com', 'linux.do'];
 const MODES = ['parallel', 'deep', 'both', 'auto', ...PROVIDERS];
-const RESTRICTED = ['wearesellers.com', 'linux.do'];
 const DEFAULT_TIMEOUT_MS = 12000;
 
 function responseError(provider, response) {
@@ -48,7 +48,12 @@ async function request(provider, query, key, { site, fetchImpl = fetch, timeoutM
     if (key) headers['x-api-key'] = key;
     else headers['x-keenable-title'] = 'web-access';
     // A nonempty exclusion list keeps URL-like queries in search mode.
-    body = { query, max_results: maxResults, disable_cards: true, exclude_domains: RESTRICTED };
+    body = {
+      query,
+      max_results: maxResults,
+      disable_cards: true,
+      exclude_domains: SUMMARY_ONLY_SITES.filter(domain => !site || !matches(site, domain)),
+    };
     if (site) body.site = site;
   } else if (provider === 'exa') {
     headers['x-api-key'] = key;
@@ -73,7 +78,9 @@ async function request(provider, query, key, { site, fetchImpl = fetch, timeoutM
     }
     const results = normalizeSearchResponse(provider, payload, maxResults).filter(item => {
       const host = new URL(item.url).hostname.toLowerCase().replace(/\.$/, '');
-      return !RESTRICTED.some(domain => matches(host, domain)) && (!site || matches(host, site));
+      const excluded = SUMMARY_ONLY_SITES.some(domain =>
+        matches(host, domain) && (!site || !matches(site, domain)));
+      return !excluded && (!site || matches(host, site));
     });
     return { results, rawCount: payload.results.length };
   } catch (error) {
@@ -141,8 +148,6 @@ function validateQuery(query, site, provider) {
   }
   if (site && !/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/.test(site)) throw new Error('Expected a domain for site');
   if (site && /\bsite:/i.test(query)) throw new Error('Use site or inline site filters, not both');
-  if (RESTRICTED.some(domain => matches(site, domain)) || /\b(?:wearesellers\.com|linux\.do)\b/i.test(query))
-    throw new Error('Use the dedicated site workflow');
   if (/(?:https?:\/\/|^\/\/)|^(?:site:)?[^\s/]+\.[^\s/]+\/\S*$/i.test(query))
     throw new Error('Use keywords instead of URLs');
   return { query, site, provider };

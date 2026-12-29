@@ -236,7 +236,7 @@ class InstallModes(unittest.TestCase):
                     self.assertIn(term, entry)
                 self.assertLess(entry.index("小红书"), entry.index("普通公开查询"))
                 if key == "codexSkills":
-                    self.assertRegex(entry, r"知无不言.*全程用浏览器.*禁静态抓取")
+                    self.assertRegex(entry, r"知无不言.*原帖用浏览器.*受限时 AI 搜索摘要")
                     self.assertNotIn("未登录或不可用改本地 CDP", entry)
                     self.assertNotIn("必须用本地浏览器", entry)
                     self.assertIn("默认用 Codex 内置浏览器", entry)
@@ -275,8 +275,10 @@ class InstallModes(unittest.TestCase):
         self.assertIn("Amazon Seller Forums 与相关 Reddit 作为辅助来源", guide)
         self.assertIn("仍要对后两处做窄范围查询", guide)
         self.assertIn("每处至少做一次针对性查找", guide)
-        self.assertIn("检查候选 URL 的实际主机名", guide)
-        self.assertIn("出现越域结果时不能算该站已查", guide)
+        self.assertIn("逐条检查候选 URL 主机名", guide)
+        self.assertIn("越域结果不能算该站命中", guide)
+        self.assertIn("无登录态或浏览器不可用时用 AI 搜索摘要", guide)
+        self.assertIn("仅搜索摘要", guide)
         self.assertIn("用户明确限定来源时只查指定范围", guide)
         for client in ("codex", "antigravity"):
             route = (base / f"agents/{client}/rules/web-access-routing.md").read_text(encoding="utf-8")
@@ -301,13 +303,26 @@ class InstallModes(unittest.TestCase):
         source_root = self.repo / "skills/web-access"
         reddit = (source_root / "references/site-patterns/reddit.com.md").read_text(encoding="utf-8")
         routing = (source_root / "references/search-source-routing.md").read_text(encoding="utf-8")
+        linux = (source_root / "references/site-patterns/linux.do.md").read_text(encoding="utf-8")
+        wearesellers = (source_root / "references/site-patterns/wearesellers.com.md").read_text(encoding="utf-8")
+        xiaohongshu = (source_root / "references/site-patterns/xiaohongshu.com.md").read_text(encoding="utf-8")
         self.assertIn("默认用 `node scripts/search-api.mjs` 搜 Reddit", reddit)
         self.assertIn("Reddit 默认用 `node scripts/search-api.mjs`", routing)
+        self.assertIn("Linux.do、知无不言无登录态或浏览器不可用时", routing)
+        self.assertIn("小红书与 X/Twitter 默认 AI 搜索公开摘要", routing)
+        self.assertIn("未登录或浏览器不可用时", linux)
+        self.assertIn("仅搜索摘要，未读原帖", linux)
+        self.assertIn("browser_only: true", linux)
+        self.assertIn("无登录态或浏览器不可用", wearesellers)
+        self.assertIn("仅搜索摘要，未读原帖", wearesellers)
+        self.assertIn("默认用 `node scripts/search-api.mjs`", xiaohongshu)
         for client in ("codex", "antigravity"):
             client_entry = (source_root / f"agents/{client}/SKILL.md").read_text(encoding="utf-8")
             client_route = (source_root / f"agents/{client}/rules/web-access-routing.md").read_text(encoding="utf-8")
-            self.assertIn("Reddit 默认 `search-api.mjs`", client_entry)
-            self.assertIn("Reddit 默认用 `search-api.mjs`", client_route)
+            self.assertIn("Reddit/1688 按站点规则", client_entry)
+            self.assertIn("受限时 AI 摘要", client_entry)
+            self.assertIn("无登录态", client_route)
+            self.assertIn("AI 搜索摘要", client_route)
         domains = ["AI", "数码", "服装", "电商", "金融", "法律", "税务", "医疗", "交通", "新闻"]
         policies = []
         for key in ("codexSkills", "antigravitySkills"):

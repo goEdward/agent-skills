@@ -13,8 +13,7 @@ test('validate all entries before network and reject conflicting scopes', async 
   let n = 0;
   const config = { fetchImpl: async () => { n++; return result('ok'); } };
   for (const input of [
-    { queries: ['ok', 'site:linux.do keyword'] }, { queries: ['ok', 'https://example.org'] },
-    { queries: ['ok', 'site:wearesellers.com topic'] }, { queries: ['ok', ''] },
+    { queries: ['ok', 'https://example.org'] }, { queries: ['ok', ''] },
     { queries: [{ query: 'ok', site: 'elsewhere.test' }], site: 'example.org' },
     { queries: ['ok'], concurrency: 99 }, { queries: Array(13).fill('ok') },
     { queries: [{ query: 'ok', provider: 'deep' }] },

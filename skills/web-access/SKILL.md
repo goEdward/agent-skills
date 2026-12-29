@@ -17,8 +17,8 @@ metadata:
 ## 访问例外
 
 1. 小红书（xiaohongshu.com、xhslink.com 及子域）严禁任何浏览器访问及 curl/Jina 等抓取。离线问限制零请求。仅公开搜索标“仅搜索摘要”，正文/评论请用户提供，见[禁令](references/site-patterns/xiaohongshu.com.md)。
-2. [知无不言](references/site-patterns/wearesellers.com.md)全程必须使用本地浏览器，先 Browser MCP，允许且能确认同一目标才回退本地 CDP。禁静态抓取。
-3. 指定浏览器不换。[Linux.do](references/site-patterns/linux.do.md)仅登录 JSON，CF/403 停；[V2EX](references/site-patterns/v2ex.com.md)、[Reddit](references/site-patterns/reddit.com.md)（禁裸 .json）、[1688](references/site-patterns/1688.com.md)按站点指南。
+2. [知无不言](references/site-patterns/wearesellers.com.md)原帖用选定浏览器，禁静态抓取；受限时 AI 搜索摘要。
+3. 指定浏览器不换。[Linux.do](references/site-patterns/linux.do.md)登录后读 JSON，无登录用 AI 摘要、CF/403 停；[V2EX](references/site-patterns/v2ex.com.md)、[Reddit](references/site-patterns/reddit.com.md)（禁裸 .json）、[1688](references/site-patterns/1688.com.md)按站点指南。
 4. X/Twitter（含子域及 t.co）仅公开搜索标“仅搜索摘要”，禁 MCP、浏览器、代理抓取及解短链。
 
 ## 先选来源，再检索
@@ -27,7 +27,7 @@ metadata:
 - 仅给产品或模型名按官方原文简介。实现按需查扩展，选型逐项查实测和失败案例。
 - 分题选词，开放题宽搜读样本，偏题结合原词补查。泛论坛默认尝试两个独立社区，核对原文与反例。
 - 已知权威原文直读。价格/费用/政策/额度/期限及易变步骤，按对象和操作核对官方原文、条件及例外，勿凭摘要定论。仅限指定来源不扩搜，必查须覆盖，优先可补源。先查指定链接/站内/API/RSS，无果才用 AI 搜索并核原文。复杂或高风险读[来源指南](references/search-source-routing.md)。
-- 普通公开查询优先原生搜索；Reddit 默认 `search-api.mjs`，1688 先 Keenable，其余不可用转 API。
+- 普通公开查询原生搜索优先；Reddit/1688 按站点规则；Linux/知无不言受限时 AI 摘要；X/小红书仅摘要。
 - 登录评论用浏览器，预览不计精读。长结果[分页补读](references/reading.md)。
 - 动态或登录时读[浏览器操作](references/access-details.md)。个人规则优先，默认用客户端内置浏览器；未登录或不可用时改用本地 CDP（先读[CDP 操作](references/cdp-api.md)）。Codex 与 Antigravity 各用独立 MCP 连接和标签组，同一 agent 的对话可能共享。无权限或无组信息时跳过组检测，按建页回执核对实例和页面 ID。操作前同次调用按任务 ID 选页并核 URL；发现争用暂停。每页记录 ID，只关本任务页并核回执。不要关闭仍可能被其他对话使用的组。组级确认无法核实仅含本任务页面时停止。CDP 空白基础页单独说明。
 - 缺正文且疑似动态加载，无等效原文须按浏览器规则补读一次核验，仍缺则说明且不计精读。

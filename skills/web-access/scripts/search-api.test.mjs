@@ -141,7 +141,7 @@ test('default starts both searches before either resolves, then counts distinct 
   assert.equal(calls[0].url, 'https://api.keenable.ai/v1/search');
   assert.equal(calls[0].headers['x-api-key'], 'demo');
   assert.equal(calls[0].redirect, 'error');
-  assert.ok(calls[0].body.exclude_domains.length);
+  assert.equal(calls[0].body.exclude_domains.length, 2);
   assert.equal(calls[0].body.site, 'example.org');
   assert.equal(calls[0].body.query, 'topic');
   assert.deepEqual(calls[1].body.includeDomains, ['example.org']);
@@ -186,10 +186,19 @@ test('deep fans out once and explicit provider stays isolated', async () => {
     fetchImpl: async () => { throw new Error('secret'); } }), /^Error: keenable search request failed$/);
 });
 
-test('reject direct fetch inputs and dedicated sites before any network requests', async () => {
+test('rejects direct fetch inputs while allowing summary-only searches for restricted sites', async () => {
   let calls = 0;
-  for (const query of ['https://example.org/a', 'site:example.org/docs', 'example.org/foo', 'site:linux.do topic', 'site:wearesellers.com topic']) {
+  for (const query of ['https://example.org/a', 'site:example.org/docs', 'example.org/foo']) {
     await assert.rejects(searchWeb(query, { fetchImpl: async () => { calls++; return ok(); } }));
   }
   assert.equal(calls, 0);
+  for (const site of ['linux.do', 'wearesellers.com']) {
+    const output = await searchWeb('topic', { site, provider: 'keenable',
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({
+        results: [result('Candidate', `https://${site}/post/1`, { snippet: 'Search summary' })],
+      }) }) });
+    assert.equal(output.results.length, 1);
+    assert.equal(new URL(output.results[0].url).hostname, site);
+    assert.equal(output.results[0].snippet, 'Search summary');
+  }
 });
