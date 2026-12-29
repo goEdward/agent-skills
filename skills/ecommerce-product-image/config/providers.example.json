@@ -2,13 +2,15 @@
   "default": "gemini",
   "providers": {
     "gemini": {
-      "enabled": false,
+      "enabled": true,
       "base_url": "",
-      "api_key_env": "GEMINI_API_KEY",
-      "model": "",
+      "api_key_env": "IMAGE_API_KEY",
+      "model": "gemini-nano-banana-3",
       "version": "",
-      "protocol": "",
-      "auth": {},
+      "protocol": "gemini",
+      "auth": {
+        "type": "bearer"
+      },
       "headers": {},
       "body_map": {},
       "response_map": {},
@@ -18,13 +20,15 @@
       "idempotency": false
     },
     "gpt_image": {
-      "enabled": false,
+      "enabled": true,
       "base_url": "",
-      "api_key_env": "GPT_IMAGE_API_KEY",
-      "model": "",
+      "api_key_env": "IMAGE_API_KEY",
+      "model": "gpt-image-2.6-sunburst",
       "version": "",
-      "protocol": "",
-      "auth": {},
+      "protocol": "gpt_image",
+      "auth": {
+        "type": "bearer"
+      },
       "headers": {},
       "body_map": {},
       "response_map": {},

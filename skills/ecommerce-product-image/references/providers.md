@@ -1,5 +1,11 @@
 # 模型、账本与扩展契约
 
+## 默认配置模板
+
+config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sunburst、Gemini 与 Images 协议、Bearer 认证和 90 秒超时。HTTPS 服务地址留空，默认模型为 Gemini。模板中的两种模型共用 IMAGE_API_KEY。如服务商给各模型独立凭证，可改为 GEMINI_API_KEY 与 GPT_IMAGE_API_KEY 并分开填写。模板保持模型 enabled，空地址和 Key 会使接口校验失败并阻止请求。
+
+收到用户确认的源站和凭证后，Agent 核验 HTTPS origin，确认模型、协议及 Key 环境变量后，直接写入用户本机私有目录。不要把 Key 放入项目、命令参数、Git、公开文件、结果日志或回答正文。素材上传权利另行确认。交互式安全配置也可运行 python scripts/provider_setup.py。该命令只在本机隐藏输入一次共用 Key，可选分开输入 GPT Key；完整 API 地址和密钥不进入命令历史、公开仓库或商品目录。用户把服务商地址和 Key 提供给当前 Agent 后，Agent 可直接写入本机私有配置，无须手改 JSON。
+
 ## 当前边界
 
 仅 `generate` 和 `series` 带有效提交参数时联网。将[模板](../config/providers.example.json)和[环境示例](../templates/config.example.env)分别保存为用户主目录下 `.config/agent-secrets/ecommerce-product-image/` 中的 providers.json 和 config.env，限制本人读写。保留已有配置。顶层 default 选 gemini 或 gpt_image。各项 enabled 为 true，base_url 为确认的 HTTPS 源站，protocol 同提供方名，model 为服务商标识，auth 为 `{"type":"bearer"}`。config.env 按行填写 KEY=value，不加引号，不在项目、命令或对话中展示。仅支持上述固定协议，模板扩展字段暂不生效。

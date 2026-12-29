@@ -1,5 +1,6 @@
 """Run evidence and packaging checks even on hosts with no imaging packages."""
 
+import json
 import re
 import sys
 import tempfile
@@ -139,16 +140,73 @@ class Contracts(unittest.TestCase):
             del row["lighting"]
             self.assertIn("daylight", prompt(root, "PT01", state, row))
 
-    def test_no_wire_defaults(self):
+    def test_ready_to_configure_provider_template(self):
         cfg = read(SKILL / "config/providers.example.json")
-        for name in ["gemini", "gpt_image"]:
-            provider = cfg["providers"][name]
-            for field in [
-                "enabled",
-                "protocol",
-                "base_url",
-                "model",
-                "pricing",
-                "capabilities",
-            ]:
-                self.assertFalse(provider[field])
+        self.assertEqual(cfg["default"], "gemini")
+        for name, model, protocol in (
+            ("gemini", "gemini-nano-banana-3", "gemini"),
+            ("gpt_image", "gpt-image-2.6-sunburst", "gpt_image"),
+        ):
+            row = cfg["providers"][name]
+            self.assertEqual(row["model"], model)
+            self.assertEqual(row["protocol"], protocol)
+            self.assertEqual(row["auth"], {"type": "bearer"})
+            self.assertEqual(row["timeout_seconds"], 90)
+            self.assertEqual(row["api_key_env"], "IMAGE_API_KEY")
+            self.assertTrue(row["enabled"])
+            self.assertEqual(row["base_url"], "")
+        self.assertEqual(
+            (SKILL / "templates/config.example.env").read_text(encoding="utf8"),
+            "IMAGE_API_KEY=\n",
+        )
+        from provider_setup import valid_origin
+
+        for value in ("https://proxy.example", "https://proxy.example/"):
+            self.assertEqual(valid_origin(value), "https://proxy.example")
+        for value in (
+            "http://proxy.example",
+            "https://user:pass" + chr(64) + "proxy.example",
+            "https://proxy.example/v1",
+            "https://proxy.example/?key=x",
+            "",
+        ):
+            with self.assertRaises(ValueError):
+                valid_origin(value)
+
+    def test_private_provider_configuration_uses_one_hidden_key(self):
+        import stat
+        from unittest.mock import patch
+
+        from provider_setup import configure
+
+        with tempfile.TemporaryDirectory() as base:
+            values = iter(("shared-secret", ""))
+            with patch(
+                "provider_setup.getpass.getpass", side_effect=lambda _: next(values)
+            ):
+                result = configure(
+                    "https://proxy.example/",
+                    None,
+                    None,
+                    secret_reader=lambda _: next(values),
+                    target=Path(base),
+                )
+            cfg = read(Path(base) / "providers.json")
+            keys = (Path(base) / "config.env").read_text()
+            self.assertEqual(
+                set(keys.splitlines()),
+                {"IMAGE_API_KEY=shared-secret", "GPT_IMAGE_API_KEY=shared-secret"},
+            )
+            self.assertNotIn("shared-secret", json.dumps(result))
+            self.assertNotIn(
+                "shared-secret", (Path(base) / "providers.json").read_text()
+            )
+            self.assertTrue(
+                all(
+                    row["enabled"] and row["base_url"] == "https://proxy.example"
+                    for row in cfg["providers"].values()
+                )
+            )
+            self.assertEqual(
+                stat.S_IMODE((Path(base) / "config.env").stat().st_mode), 0o600
+            )

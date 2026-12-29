@@ -812,9 +812,12 @@ class Studio(unittest.TestCase):
 
     def test_real_api_unavailable(self):
         for name in ("gemini", "gpt_image"):
-            self.assertRaises(ValueError, Adapter(name).validate_provider)
+            self.assertRaises(NotImplementedError, Adapter(name).validate_provider)
             self.assertRaises(
-                ValueError, select, Request("text_to_image", "test", (512, 512)), name
+                NotImplementedError,
+                select,
+                Request("text_to_image", "test", (512, 512)),
+                name,
             )
 
     def test_timeout_no_resubmission(self):

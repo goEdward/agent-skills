@@ -6,7 +6,7 @@
 
 给出一个或多个 Amazon 竞品链接，宿主使用公开内置浏览器查看当前变体的图库、A+ 和品牌故事。手选参考优先。程序负责规范化链接和导入宿主已核对的图片，浏览器不可用时接受本地素材。默认融合展示方式重排分镜，只有明确要求才按竞品顺序制作。见[采集与分析](references/browser.md)。
 
-新项目默认只做 **1:1、2000×2000** 的 Listing。主图、细节优先实拍。每次带图请求使用同款已授权的 1–3 张互补照片，按需要指定用途。候选是一图一请求，关键场景可用三种方向，默认最多并发十次，受项目预算约束。生成接口可选，仓库不含实际配置。候选可用 choose 选入评审，整套运行 board。
+新项目默认只做 **1:1、2000×2000** 的 Listing。主图、细节优先实拍。每次带图请求使用同款已授权的 1–3 张互补照片，按需要指定用途。候选是一图一请求，关键场景可用三种方向，默认最多并发十次，受项目预算约束。生图配置模板已预置 Nano Banana 3 和 GPT Image 2.6 Sunburst。只需交互填写接口地址和一把共用 API Key。两模型默认共用一个密钥，有独立 GPT 密钥时可另行拆分。服务商回复地址与 Key 后，可让 Agent 写入本机私密配置，密钥不进仓库或项目。
 
 用户确认继续制作后，默认追加高级 A+，支持基础版。预览和文案由 proof 生成，按模块分别构图和检查，见[模块流程](references/aplus.md)。
 
@@ -62,7 +62,7 @@ py -3.12 -m venv $V
 2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。无实拍仍可研究竞品与缺口。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
 3. 同一前缀 `python scripts/product.py -p P` 接 `plan main` 只做主图，接 `plan` 读取原创分镜，`plan --sequence` 采用指定顺序，另用 `aplus` 追加高级模块。按[制作参数](references/production.md)完善每个槽位后 `render MAIN`、`render PT01` 等。只改某张时直接改该槽位并重跑。跨 SKU 用 `python scripts/product.py batch MAIN 路径甲 路径乙`，只做已确认计划的候选。
 4. 根据[三层质检](references/quality.md)填写 review.json，执行 `review V_ID`、`best MAIN`，查明失败原因后 `repair V_ID coverage` 等，应用提案并复验。只对已通过版本执行 `export V_ID` 或加 `--format jpg`。无视觉能力或关键事实缺失时仅给候选。
-5. `prompt PT01` 保存分段提示。项目 settings.json 中配置 strategy 和 budget，`mock MAIN edit --strategy ab` 只模拟。真实生图使用 `generate PT01` 预览，提交和授权见[接口说明](references/providers.md)，环境示例在 templates/config.example.env，配置结构在 config/providers.example.json。密钥绝不放项目或仓库。
+5. `prompt PT01` 保存分段提示。项目 settings.json 中配置 strategy 和 budget，`mock MAIN edit --strategy ab` 只模拟。真实生图使用 `generate PT01` 预览，提交和授权见[接口说明](references/providers.md)，环境示例在 templates/config.example.env，配置结构在 config/providers.example.json。地址与密钥在仓库外的本地私密配置中填写。可运行 python scripts/provider_setup.py，交互窗口会隐藏密钥输入并支持单独 GPT Key。
 6. `status` 查看任务、成本和缓存记录。prompts 存提示词，logs 存模拟账本与用户反馈，reports 存检查和评审，rejected 存否决记录和提案，source_files 存逐版图层及 SVG，candidates 存候选，output 按槽位存通过版本。项目内含商品信息，应保留在私有存储，清理前导出需要的版本。
 
 ## 实拍与候选图对照
