@@ -18,9 +18,13 @@
 
 ## 融合规则
 
-逐图记录见 [evidence.md](evidence.md)。以手动指定的偏好决定方向，同款研究信息表达、同类研究场景、跨类仅借鉴通用视觉手法。按买家问题选出最有用的表现方式，去掉重复、冲突或不适用于本品的元素。整体风格只定一次。每张说明借鉴何种方法、哪些特征不可沿用。避免照搬文案、花纹、独创布景或整套版式。商品事实仅取自自有证据。
+逐图记录见 [evidence.md](evidence.md)。以手动指定的偏好决定方向，同款研究信息表达、同类研究场景、跨类仅借鉴通用视觉手法。按买家问题选出最有用的表现方式，去掉重复、冲突或不适用于本品的元素。整体风格只定一次。竞品分析保存四项结论，观察到的展示目的、可泛化的视觉方法、需要避开的独特表达、为本商品重新设计的场景与构图。把“近景展示垂落”“尺寸一眼可读”这类功能性观察改写成新方案，重新选择道具、机位、背景、配色关系与元素位置。避免照搬文案、花纹、独创布景或整套版式。商品事实仅取自自有证据。
 
-由你在 analysis/competitor_analysis.json 的 studies 同级写 designs，按独立目标排序。每项需 kind、objective、layout，场景另填 scene，inspired_by 可列多张未排除的参考键。仅目视的观察另存 analysis/browser_notes.json，不填虚构文件名。示例为一条原创分镜。
+竞品参考是否直接传给模型，按效果判断而不是一律排除。对构图、道具关系、机位或材质表达难以用文字准确描述，且该图有望显著改善结果时，可以将其作为辅助参考上传，同时把自家实拍放在首位并明确角色。若本地观察与文字简报能达到相近效果，优先使用简报，减少输入作品带来的相似性和数据传输风险。即使直接上传，也要要求模型创作新的场景表达，不照搬竞品文字、图形和独特编排。对生成结果做竞品相似性复核，发现明显沿用独特表达时改稿或重生。
+
+上传前检查来源、服务商内容条款、图中个人信息和商业敏感信息。用户可以授权本次操作，但其授权本身不能证明竞品图片来源权利。对权利状态不确定或高风险的素材，优先用本地分析结论替代直接图像输入。逐图记录选择理由、角色、哈希和目的地。`inspired_by` 追踪本地研究来源，只有在预览 references 清单中出现的图片才会上传。
+
+由你在 analysis/competitor_analysis.json 的 studies 同级写 designs，按独立目标排序。每项需 kind、objective、layout，场景另填 scene，inspired_by 可列多张未排除的参考键。`inspired_by` 只追踪本地研究来源，不代表生成输入。仅目视的观察另存 analysis/browser_notes.json，不填虚构文件名。示例为一条原创分镜。
 
 ```json
 {"kind":"lifestyle","objective":"Show how much space the item occupies","scene":"Side-lit reading corner with a plain wood shelf","layout":"Product right of center, clear footprint","inspired_by":["competitor_refs/front.jpg","competitor_refs/detail.jpg"]}

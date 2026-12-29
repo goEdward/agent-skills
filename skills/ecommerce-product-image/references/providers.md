@@ -11,17 +11,17 @@ config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sun
 仅 `generate` 和 `series` 带有效提交参数时联网。将[模板](../config/providers.example.json)和[环境示例](../templates/config.example.env)分别保存为用户主目录下 `.config/agent-secrets/ecommerce-product-image/` 中的 providers.json 和 config.env，限制本人读写。保留已有配置。顶层 default 选 gemini 或 gpt_image。各项 enabled 为 true，base_url 为确认的 HTTPS 源站，protocol 同提供方名，model 为服务商标识，auth 为 `{"type":"bearer"}`。config.env 按行填写 KEY=value，不加引号，不在项目、命令或对话中展示。仅支持上述固定协议，模板扩展字段暂不生效。
 
 - `generate PT01` 只预览，按本机 default 选模型。明确指定时可加 `--provider gpt_image` 或 `--provider gemini`。Gemini 使用 generateContent，GPT 使用 Images generations。单次请求一张，支持方图和[模块横图](aplus.md)，同步内嵌图片。保留模型原生图，候选按焦点等比裁切至分镜尺寸，默认 2000×2000。原生尺寸小于目标时注明放大，放大不会增加真实细节。
-- B 仅传提示词，检查其内容无隐私、竞品原文或未授权信息。C/D 仅 Gemini，逐图确认用户允许上传至该站点后才设置 settings.json 的 allow_upload 和 rights.json 对应文件的 sha256、upload_to（与 base_url 完全一致），供应商授权要求同时适用。在 plan 前登记。删除元数据后按主图、补图顺序发送。遮罩、局部编辑和额外背景暂不支持。
+- B 仅传提示词，检查其内容无隐私、竞品原文或未授权信息。C/D 仅 Gemini，逐图确认用户允许上传至该站点后才设置 settings.json 的 allow_upload 和 rights.json 对应文件的 sha256、upload_to（与 base_url 完全一致），供应商授权要求同时适用。在 plan 前登记。按效果决定是否将竞品作为辅助参考。自家实拍负责商品身份，竞品图只负责明确的视觉目标。每张竞品参考需在 rights.json 登记 `upload_approved: true`、`approval_evidence` 和精确 `upload_to`。用户上传许可可授权本次操作，但不等于来源权利证明。发送竞品参考时记录选择理由，并在提示中要求原创变化，避免复刻独特文字、图形或整体编排。`generate` 与 `series` 预览的 references 清单是发送边界，提交前必须逐项复核。删除元数据后按主图、补图顺序发送。遮罩、局部编辑和额外背景暂不支持。
 - 明确获得该站点的费用和内容授权后，同一命令追加 `--submit <预览返回的preview值>`。首次验证只使用获准的小额合成样图。按 SKU 的 max_images_per_task 限制请求数。无法保证金额上限，有金额限制时停止。记录在 logs/live.json，费用未知。已提交请求不重发，unknown 时先人工对账，禁止换模型绕过。确认未计费且未执行后才可由用户归档对应记录。
 - candidates/live 仅保存候选，不自动导出。空景核验后可作为独立背景重新登记授权、扫描和本地合成。C/D 需对照实拍，单独审查，不能绕过本地导出门槛。
 
 ## 整套生成与并发
 
-先在 analysis/visual_brief.json 填写 series_style。对照参考序列提取共同的配色、照明、道具和材质基准。分析每张主体占比、俯角、留白、背景明暗、裁切、卖点和前后衔接。不得在文案中把设计假设当成商品事实。为生成槽位设置 art_direction 启用精简提示词，按序拼接 objective、source_role、roles、fact_keys 对应的已核实字段、scene、art_direction、series_style 和 repair。把重要约束和镜头写在这些字段内。isolated 为 true 时省略系列布景。实拍仅一张可用 C，多角度取 D，背景用 B。保留结构、文字和花纹一致性，图案尺度以全景实拍为准。收起的实物不能用于推断展开宽度。白底优先用实拍本地制作，生成白底仅作候选。
+先在 analysis/visual_brief.json 填写 series_style。对照参考序列提取共同的配色、照明、道具和材质基准。分析每张主体占比、俯角、留白、背景明暗、裁切、卖点和前后衔接。不得在文案中把设计假设当成商品事实。为生成槽位设置 art_direction 启用精简提示词，按序拼接 objective、source_role、roles、fact_keys 对应的已核实字段、scene、art_direction、series_style 和 repair。提交前检查这些字段有没有相反的光线、道具、颜色或构图指令。把不随场景变化的配色、质感和摄影完成度写入 series_style，把镜头、布景和本张排除项写在单图字段内。isolated 为 true 时省略系列布景。实拍仅一张可用 C，多角度取 D，背景用 B。保留结构、文字和花纹一致性，图案尺度以全景实拍为准。收起的实物不能用于推断展开宽度。白底优先用实拍本地制作，生成白底仅作候选。
 
 有 art_direction 时每张参考图按请求体预算编码，原尺寸能装下时保留，过大才压缩。可指定 reference_edge 限制参考长边，不上采样。原始图像与生成图分开保存。
 
-在 image_plan.json 为每张图登记有序的 shots。同套场景共享经核验的 series_style 与字体、调色板、用光、布景原则，分镜各自保留景别、用途、构图和场景差异。每个 C/D 请求选择 1–3 张互补参考，优先整体与特写各一张。精简提示也保留已知尺寸、材质、颜色和印花方向等已核实属性。参考角色指令写清楚，微距图只解释表面细节，不能据此估算实物尺寸。仅传生成该图所需的已授权原图，输入前校验 EXIF 方向并移除元数据。竞品图仅在本地分析。
+- 在 image_plan.json 为每张图登记有序的 shots。同套场景共享经核实的 series_style 与字体、调色板、用光、布景原则，分镜各自保留景别、用途、构图和场景差异。每个 C/D 请求选择 1–3 张互补参考，优先整体与特写各一张。精简提示也保留已知尺寸、材质、颜色和印花方向等已核实属性。参考角色指令写清楚，微距图只解释表面细节，不能据此估算实物尺寸。按效果选择最少且有效的图片，输入前校验 EXIF 方向并移除元数据。预览 references 与用户允许的发送范围必须匹配。直接使用竞品参考时评估来源权利、服务条款、个人信息与相似性风险，并在成图后复核独特表达是否被过度沿用。
 
 ### 独立候选与选片
 

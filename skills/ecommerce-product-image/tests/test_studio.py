@@ -154,12 +154,34 @@ class Studio(unittest.TestCase):
 
         extra = "self_photos/macro.png"
         self.make(extra, "purple")
+        competitor = "competitor_refs/layout.png"
+        self.make(competitor, "gold")
+        studies_path = self.a / "competitor_analysis.json"
+        studies = read(studies_path)
+        studies["studies"].append(
+            {
+                "asset": competitor,
+                "kind": "lifestyle",
+                "use": True,
+                "scene": "synthetic reference",
+                "layout": "synthetic layout",
+            }
+        )
+        save(studies_path, studies)
         origin = "https://example.invalid"
         save(
             self.root / "rights.json",
             {
-                k: {"sha256": sha(self.root / "input" / k), "upload_to": origin}
-                for k in (OWN, extra)
+                **{
+                    k: {"sha256": sha(self.root / "input" / k), "upload_to": origin}
+                    for k in (OWN, extra)
+                },
+                competitor: {
+                    "sha256": sha(self.root / "input" / competitor),
+                    "commercial_edit": True,
+                    "evidence": "synthetic test grant",
+                    "upload_to": origin,
+                },
             },
         )
         cfg = read(self.root / "settings.json")
@@ -172,11 +194,12 @@ class Studio(unittest.TestCase):
         self.edit(
             slot,
             source=OWN,
-            roles={extra: "Finish only"},
+            roles={extra: "Finish only", competitor: "Authorized layout reference"},
             route="D",
             ready=True,
             art_direction="Side light",
             fact_keys=[],
+            reference=competitor,
         )
         buf = BytesIO()
         Image.new("RGB", (1680, 720), "navy").save(buf, "PNG")
@@ -206,6 +229,10 @@ class Studio(unittest.TestCase):
             peek = live.series(self.root, [slot], "fast")
             self.assertEqual(peek["parallel"], 3)
             self.assertEqual(len({r["prompt"] for r in peek["requests"]}), 3)
+            self.assertEqual(
+                peek["requests"][0]["references"], [OWN, extra, competitor]
+            )
+            self.assertEqual(peek["requests"][0]["references"][-1], competitor)
             self.assertIn("shape: fixture", peek["requests"][0]["prompt"])
             self.assertIn("Image 2: Finish only", peek["requests"][0]["prompt"])
             send.assert_not_called()
@@ -215,7 +242,7 @@ class Studio(unittest.TestCase):
             self.assertEqual(
                 body["generationConfig"]["imageConfig"]["aspectRatio"], "21:9"
             )
-            self.assertEqual(len(body["contents"][0]["parts"]), 3)
+            self.assertEqual(len(body["contents"][0]["parts"]), 4)
             for rec in done["results"].values():
                 self.assertEqual(rec["native_size"], [1680, 720])
                 self.assertEqual(rec["size"], [1464, 600])

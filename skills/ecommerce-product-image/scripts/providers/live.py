@@ -92,7 +92,8 @@ def send(spec, path, body):
 
 
 def encode(root, s, k, origin, adaptive=False, edge=None):
-    path = asset(root, s, k)
+    is_competitor = k.startswith("competitor_refs/")
+    path = asset(root, s, k, "reference" if is_competitor else "product")
     h = s["hashes"][k]
     grant = s["rights"].get(k, {})
     require(
@@ -100,10 +101,11 @@ def encode(root, s, k, origin, adaptive=False, edge=None):
         "missing hash-bound upload consent",
     )
     require(
-        not any(
+        is_competitor
+        or not any(
             v == h and n.startswith("competitor_refs/") for n, v in s["hashes"].items()
         ),
-        "competitor image",
+        "competitor image cannot be disguised as a product photo",
     )
     buf = io.BytesIO()
     with Image.open(path) as im:

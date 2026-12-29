@@ -405,13 +405,17 @@ def asset(root, s, key, role="product"):
     kind = key.split("/")[0]
     if role == "product":
         require(kind in KINDS[:2], "only own or licensed supplier products")
+    elif role == "reference":
+        require(
+            kind in KINDS[:3], "reference must be an own, supplier or competitor image"
+        )
     elif role == "background":
         require(kind == "backgrounds", "independent background required")
     else:
         require(kind == "masks", "mask folder required")
     h = s["hashes"][key]
     grant = s["rights"].get(key, {})
-    if kind in ("supplier_photos", "backgrounds") or any(
+    if kind in ("supplier_photos", "backgrounds", "competitor_refs") or any(
         v == h and k.startswith(("supplier_photos/", "competitor_refs/"))
         for k, v in s["hashes"].items()
     ):
@@ -648,7 +652,7 @@ def job(root, slot):
     )
     require(row["source"] not in row["roles"], "primary already linked")
     for key in row["roles"]:
-        asset(root, s, key)
+        asset(root, s, key, "reference")
     if row.get("background"):
         asset(root, s, row["background"], "background")
     if row.get("mask"):
