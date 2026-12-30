@@ -5,11 +5,14 @@ not apply when migrating only Title and Item Highlights.
 
 ## Length And Mobile Allocation
 
-| Field | Amazon hard limit | Mobile handling | Working target |
-|---|---:|---:|---:|
-| Each Bullet | 10-255 | — | answer one buyer question |
-| Bullets 1-2 | 255 each | lead with the key answer | expand either as needed |
-| Bullets 3-5 | 255 maximum | — | normally 150-200 |
+Count source characters including headings, spaces, line breaks and fixed tips.
+These editorial targets apply to US and DE when the evidence supports them.
+
+| Field | Hard limit | Working target | Review first |
+|---|---:|---:|---|
+| Bullets 1–2 | 10–255 each | 170–230 each | Main decision and qualification |
+| Bullets 3–5 | 10–255 each | 160–220 each | A distinct detail and its practical effect |
+| Description | 2,000 | 900–1,500 | A useful example or selection guidance |
 
 Put the main selling points and essential qualifiers within the first 320
 characters of Bullets 1 and 2 combined, including their headings. Treat this
@@ -17,10 +20,19 @@ as a conservative mobile preview estimate. Read that opening on its own.
 Either Bullet may continue with examples or supporting details. Never cut useful
 copy just to fit the preview.
 
-Across all five Bullets, work relevant core keywords and specific long-tail phrases
-into concrete use cases and supported selling points. Once those are covered
-and each buyer question is answered, keep Bullets concise even below the
-working targets. Never pad or repeat terms just to reach a count.
+Draft each answer around one buyer decision. Lead with the answer, give
+specific evidence and explain what it means for use or selection. Reuse a
+core phrase across Bullets when it naturally connects different questions,
+such as fit and setup. Check the existing caps and mandatory placements.
+Avoid circular wording such as a cover designed to fit a cover. Name
+the actual object it fits.
+
+Before translating, check short fields against unused buyer questions
+and target details. Expand with the strongest relevant evidence, including
+an optional styling example where supported. Keep a shorter answer when
+nothing useful remains. Review a longer answer for repetition, preserving
+essential qualifications. A working range alone never requires a rerun,
+a seller question, filler or the removal of a useful detail.
 
 ## Bullet Points
 
@@ -100,7 +112,10 @@ Set `marketplace` to the target site for inflections. Resolve `brand_review` and
 `discovery.rows` using `discovery.columns` and the shared `eligible` and
 `available_by_field` counts. An empty list means no candidates. The benchmark
 is unchanged. Omit `compact` for the original per-row format. Inspect discovery
-by tier and field. Use `available_by_field` as the denominator
+by tier and field. Review the separate title_phrases list of recurring A/B
+title spans and their one-based source slots, even when generic words dominate
+discovery. Check original wording, units, fit and quantity before shortlisting.
+A match does not establish a product fact or a mandatory Bullet count. Use `available_by_field` as the denominator
 for each field. Count distinct A/B listings, never a sum of fields. Common phrases are review suggestions. Reject
 unsupported or redundant terms and record why. Never promote a discovery-only
 hit to a required placement. Use exact_coverage and exact_counts for the phrase itself. Other totals
@@ -164,6 +179,9 @@ generation budget, based on [Amazon's listing guidance](https://sellercentral.am
 known stricter applicable category requirement as well.
 
 Write three to five concise feature points rather than one prose paragraph.
+Use the extra space to answer a remaining question, walk through a supported
+use, or explain how dimensions relate to a buying decision. Keep repeated
+specifications easy to find. Avoid copying all five Bullets or padding tips.
 Add Specifications and Package Includes only when supported. Finish with
 exactly these localized tips:
 

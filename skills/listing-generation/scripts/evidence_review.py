@@ -332,10 +332,10 @@ def review_fields(final, claims):
 def overlap(claims):
     """Editorial signals only. Important purchase information may merit repetition."""
     seen = set()
-    for field in ("Title", "Product Highlights", "Bullet 1", "Bullet 2"):
+    for field in ("Title", "Product Highlights", "Bullet 1", "Bullet 2", "Bullet 3", "Bullet 4", "Bullet 5"):
         here = {c["id"] for group in ("a_claims", "b_claims") for c in claims[group]
                 if c["status"] in {"temporary_use", "confirmed_use", "adjusted_use"}
                 and field in c["location_matches"]}
         if here and here <= seen:
-            yield field, "Mapped facts already appear earlier. Check for a distinct buyer benefit."
+            yield field, "Mapped facts already appear earlier. Check for a new answer or a necessary qualifier."
         seen.update(here)

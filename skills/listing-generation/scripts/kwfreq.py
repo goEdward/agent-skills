@@ -738,6 +738,41 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
     return rows
 
 
+def recurring_title_phrases(profiles, selected, brand_re=None, limit=12):
+    """Surface long title spans separately from high-frequency Bullet vocabulary."""
+    hits = {}
+    examples = {}
+    for i in selected:
+        title = profiles[i].get("title", "")
+        if brand_re:
+            title = brand_re.sub("\n", title)
+        # Keep decimal punctuation, apostrophes and hyphens in the source example.
+        for part in re.split(r"(?<!\d)[.,]|[.,](?!\d)|[\n|/;:()\[\]&+–—]", title):
+            words = list(TOKEN_RE.finditer(part))
+            for start, first in enumerate(words):
+                if not is_content_token(first[0].lower()):
+                    continue
+                for last in words[start + 2:start + 8]:
+                    if not is_content_token(last[0].lower()):
+                        continue
+                    span = part[first.start():last.end()]
+                    key = tuple(tokens(span))
+                    hits.setdefault(key, set()).add(i + 1)
+                    examples.setdefault(key, span)
+    # Drop nested spans only if the longer one covers the same source slots.
+    ranked = sorted((k for k in hits if len(hits[k]) >= 2),
+                    key=lambda k: (-len(hits[k]), -len(k)))
+    kept = []
+    for key in ranked:
+        if any(hits[key] == hits[other] and key == other[j:j + len(key)]
+               for other in kept for j in range(len(other) - len(key) + 1)):
+            continue
+        kept.append(key)
+        if len(kept) >= limit:
+            break
+    return [{"phrase": examples[k], "slots": sorted(hits[k])} for k in kept]
+
+
 def compact_discovery(rows):
     """Factor out shared denominators without dropping candidates or changing their order."""
     if not rows:
@@ -879,6 +914,7 @@ def main() -> None:
             print(json.dumps({
                 "brand_review": dict(brand_leads(profiles)),
                 "excluded_forms": excluded,
+                "title_phrases": recurring_title_phrases(profiles, selected, pattern),
                 "discovery": compact_discovery(rows) if data.get("compact") is True else rows,
                 "benchmark": bullet_metrics([s["term"] for s in specs],
                     [flatten_competitor(bullets[i]) for i in selected],

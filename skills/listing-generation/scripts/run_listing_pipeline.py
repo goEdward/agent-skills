@@ -1721,6 +1721,8 @@ def render_repair_markdown(result: dict[str, object]) -> str:
     cascades: dict[tuple[str, str], list[str]] = {}
     for item in issues:
         location = str(item.get("location", ""))
+        if item["code"] == "WORKING_TARGET" and not location:
+            location = "内容复核"
         claim_id = str(item.get("claim_id", ""))
         key = (location, claim_id)
         if item["code"] == "CLAIM_COVERAGE" and key in missing_source:

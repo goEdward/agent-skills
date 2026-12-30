@@ -1406,6 +1406,30 @@ class FinalValidationTests(unittest.TestCase):
             {item.code for item in results if item.level == "WARN"},
         )
 
+    def test_editorial_ranges_are_inclusive_and_advisory(self):
+        for key, lower, upper in [
+            ("Title", 70, 75), ("Product Highlights", 115, 125),
+            ("Bullet 1", 170, 230), ("Bullet 2", 170, 230),
+            ("Bullet 3", 160, 220), ("Bullet 4", 160, 220),
+            ("Bullet 5", 160, 220), ("Description", 900, 1500),
+        ]:
+            for size in (lower - 1, lower, upper, upper + 1):
+                with self.subTest(field=key, size=size):
+                    data = valid_us_data()
+                    if key.startswith("Bullet"):
+                        set_bullet_length(data, int(key[-1]), size)
+                    else:
+                        field = "highlights" if key == "Product Highlights" else key.lower()
+                        data[field] = "x" * size
+                    results = validate_final.validate(data)
+                    hard = size > pipeline.MEASUREMENT_LIMITS[key]
+                    label = validate_final.display_field(key)
+                    self.assertEqual(any(r.code == "CHAR_LIMIT" and r.level == "FAIL"
+                                         and r.location == key for r in results), hard)
+                    self.assertEqual(any(r.code == "WORKING_TARGET" and r.level == "WARN"
+                                         and f"{label} {size} " in r.message for r in results),
+                                     not hard and not lower <= size <= upper)
+
     def test_mobile_total_allows_flexible_bullet_distribution(self):
         data = valid_us_data()
         set_bullet_length(data, 1, 155)
@@ -3585,6 +3609,31 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(p.returncode, code, p.stderr + p.stdout[:250])
             self.assertEqual("## Final Listing" in p.stdout, code == 0)
 
+    def test_recurring_titles_keep_long_phrases_out_of_bullet_targets(self):
+        plan = dict(mode="plan", compact=True, competitor_profiles=[
+            {"tier":"A", "brand":"ExampleCo", "title":"ExampleCo 12 Inch Round Plant Pot Covers, Linen"},
+            {"tier":"C", "title":"12 Inch Round Plant Pot Covers, Linen"},
+            {"tier":"B", "title":"12-Inch Round Plant Pot Covers, Blue"},
+            {"tier":"B", "title":"12 Inch Round, Plant Pot Covers"}],
+            competitor_bullets=[["Shared words"] for _ in range(4)])
+        proc = subprocess.run([sys.executable, "-B", str(HERE / "kwfreq.py")],
+                              input=json.dumps(plan), text=True, encoding="utf-8", capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["benchmark"], [])
+        self.assertIn({"phrase": "12 Inch Round Plant Pot Covers", "slots": [1, 3]},
+                      report["title_phrases"])
+        self.assertNotIn("ExampleCo", str(report["title_phrases"]))
+        self.assertTrue(all(2 not in row["slots"] for row in report["title_phrases"]))
+
+    def test_recurring_titles_require_independent_sources_and_preserve_decimals(self):
+        profiles = [{"title":"1,5 mm Runde Filzplatten"}, {"title":"1,5 mm Runde Filzplatten"}]
+        self.assertEqual(kwfreq.recurring_title_phrases(profiles, [0, 1]),
+                         [{"phrase":"1,5 mm Runde Filzplatten", "slots":[1, 2]}])
+        profiles = [{"title":"Blue Paper Stars, Blue Paper Stars"}, {"title":"Blue ExampleCo Paper Stars"}]
+        self.assertEqual(kwfreq.recurring_title_phrases(profiles, [0, 1],
+                         kwfreq.brand_pattern(["ExampleCo"])), [])
+
     def test_discovery_respects_token_and_line_boundaries(self):
         profiles = [dict(tier="A", title="14.2 inch clips", highlights="Red ExampleCo flowers")]
         bullets = [["Green", "Leaves", "2,7m lange Girlande"]]
@@ -3669,6 +3718,27 @@ class PipelineTests(unittest.TestCase):
         data["id_history"] = pipeline.run(data)["claim_review"]["id_history"]
         data["facts"].reverse()
         self.assertEqual(pipeline.run(data)["claim_review"]["id_history"], data["id_history"])
+
+    def test_short_copy_review_is_scoped_and_preserves_delivery(self):
+        for full in (True, False):
+            result = pipeline.run(self.traced_input() if full else self.title_highlights_input())
+            self.assertTrue(result["hard_pass"])
+            notices = [r for r in result["validation"] if r["code"] == "WORKING_TARGET"]
+            self.assertEqual(len(notices), 1)
+            self.assertEqual(notices[0]["level"], "WARN")
+            for field in ("Title", "Item Highlights"):
+                self.assertIn(field, notices[0]["message"])
+            for field in ("Bullet 1", "Bullet 5", "Description"):
+                self.assertEqual(field in notices[0]["message"], full)
+
+    def test_buyer_review_checks_last_three_answers_and_ignores_held_claims(self):
+        claims = {"a_claims": [
+            {"id":"A1", "status":"temporary_use", "location_matches":{
+                "Bullet 1":"panel", "Bullet 3":"panel", "Bullet 4":"panel", "Bullet 5":"panel"}},
+            {"id":"A2", "status":"confirmed_use", "location_matches":{"Bullet 4":"frame"}}],
+            "b_claims":[{"id":"B1", "status":"held", "location_matches":{"Bullet 5":"grade"}}]}
+        self.assertEqual([k for k, _ in pipeline.evidence_review.overlap(claims)],
+                         ["Bullet 3", "Bullet 5"])
 
     def test_scene_count_and_editorial_warnings(self):
         data = self.traced_input()
@@ -3978,6 +4048,8 @@ class PipelineTests(unittest.TestCase):
 
     def test_repair_report_groups_stale_matches_and_preserves_full_audit(self):
         data = self.compact_input()
+        # Keep a field-specific warning separate from the combined length review.
+        data["draft"]["bullets"][2] = "material: Copolyester body"
         data["draft"]["bullets"][4] = "CARE: Rinse after use"
         data["draft"]["translations"]["bullets"][4] = "保养：使用后冲洗"
         result = pipeline.run(data)
@@ -3993,7 +4065,11 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("包装映射 pitcher", markdown)
         self.assertNotIn("### Bullet 1\n", markdown)
         unaffected = markdown.split("### Bullet 3\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("BULLET_CAPITALIZATION", unaffected)
         self.assertNotIn("同步检查", unaffected)
+        review = markdown.split("### 内容复核\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("WORKING_TARGET", review)
+        self.assertNotIn("同步检查", review)
         self.assertNotIn("has no verified match in the field", markdown)
         full = pipeline.render_markdown(result)
         self.assertIn("has no verified match in the field", full)

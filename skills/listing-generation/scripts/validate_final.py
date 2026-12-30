@@ -107,6 +107,17 @@ END_PUNCTUATION = tuple(".!?;,:。！？；：")
 # Generic source-copy budget; category-specific requirements may be stricter.
 DESCRIPTION_LIMIT = 2000
 MOBILE_PREVIEW = 320
+# Editorial review only. Keep the actual field limits and mobile preview independent.
+WORKING_RANGES = {
+    "Title": (70, 75),
+    "Product Highlights": (115, 125),
+    "Bullet 1": (170, 230),
+    "Bullet 2": (170, 230),
+    "Bullet 3": (160, 220),
+    "Bullet 4": (160, 220),
+    "Bullet 5": (160, 220),
+    "Description": (900, 1500),
+}
 PROHIBITED_TITLE_CHARS = set("!$?_{}^¬¦")
 PROHIBITED_BULLET_CHARS = set("™®€…†‡¢£¥©±~°*—")
 JOINED_BULLET_UNIT_RE = re.compile(
@@ -1435,11 +1446,6 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
         "Bullet 5": 255,
         "Description": DESCRIPTION_LIMIT,
     }
-    working_ranges = {
-        "Bullet 3": (150, 200),
-        "Bullet 4": (150, 200),
-        "Bullet 5": (150, 200),
-    }
 
     active_limits = (
         hard_limits if full_listing
@@ -1463,16 +1469,21 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
             location="Bullet 1 + 2",
         )
 
-    for name, (lower, upper) in (working_ranges.items() if full_listing else []):
+    # Group editorial reminders so a sparse SKU does not get eight separate warnings.
+    short, long = [], []
+    for name, limit in active_limits.items():
+        lower, upper = WORKING_RANGES[name]
         length = len(fields.get(name, ""))
-        if length and not lower <= length <= upper:
-            add(
-                results,
-                "WARN",
-                "WORKING_TARGET",
-                f"{name} is {length}; review against the {lower}-{upper} working target without adding filler",
-                location=name,
-            )
+        if 0 < length <= limit and not lower <= length <= upper:
+            group = short if length < lower else long
+            group.append(f"{display_field(name)} {length} ({lower}-{upper})")
+    if short:
+        add(results, "WARN", "WORKING_TARGET",
+            "Check for unused supported details or buyer questions in " + ", ".join(short)
+            + ". Keep concise if covered.")
+    if long:
+        add(results, "WARN", "WORKING_TARGET",
+            "Review repetition in " + ", ".join(long) + ". Keep essential qualifiers.")
 
     first_highlight_alpha = next((char for char in highlights if char.isalpha()), "")
     if first_highlight_alpha and not first_highlight_alpha.isupper():

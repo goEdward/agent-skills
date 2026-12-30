@@ -306,9 +306,11 @@ for US or German for DE. After translation, verify the Chinese against the
 reviewed source. Confirm:
 
 - locked keywords occur only in planned, semantically related fields
-- Count both fields including spaces. Try the strongest unused phrase in its
-  proper field, replacing weaker wording first. Leave room if adding more
-  would split a phrase, dilute relevance, repeat an idea or hurt readability.
+- Aim for 70–75 characters in Title and 115–125 in Item Highlights, including
+  spaces. Try the strongest remaining supported phrase, then a shorter concrete
+  detail. Prefer the fuller version when it adds useful information and reads
+  equally well. Keep a shorter version when additions would split a phrase,
+  dilute relevance, repeat an idea or hurt readability.
 - Important supported terms may recur across Title and Item Highlights when
   the repeated term reinforces product identity and the second field adds a
   distinct feature, use, or buying reason. Review the role of the repeated

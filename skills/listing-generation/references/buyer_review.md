@@ -89,6 +89,30 @@ downgrading a listing. If a supplier label and another seller disagree about
 composition, use the readable target label. If the target itself is ambiguous,
 follow the core omission or clarification rules.
 
+## Extract buying reasons for full listings
+
+Read each A and B listing for buyer questions beyond frequent words, especially
+when no reference matches the exact variant. Check these angles where relevant:
+
+- What does the buyer see or do, and which detail creates that effect?
+- What must fit, how is it arranged, and what comes separately?
+- Where and when would someone use it? Who would choose it or give it,
+  and what makes this particular variation relevant to them?
+- What would a buyer need to check before ordering, using or caring for it?
+
+Group equivalent ideas. For each valuable idea, record internally the question,
+source slots and fields, target support or qualifying consensus, and the
+destination field or reason to omit. Include details unique to the target.
+Without competitors, apply the same questions to the target alone.
+
+A single example can suggest a question. Answer with eligible evidence only.
+For a styling or gift suggestion, connect a specific detail to a supported
+setting or recipient. Use the scene mappings above. For example, if two
+eligible listings support a mantel display and the target has contrasting
+layers, suggest facing the layered side toward the room on a mantel.
+This does not establish mounting hardware, heat resistance or fit on any
+particular shelf. Never infer fit from a keyword or an accessory width.
+
 ## Plan what the buyer sees first
 
 Protect required placements, safety and purchase-error prevention. Select the
@@ -123,7 +147,14 @@ Bullet 3. For every perceived gap choose one action:
 - Add a missed fact with its original evidence and update all mappings.
 - Omit or hold an unsupported suggestion. Never borrow it to match a competitor.
 
-Before translating, read Title, Highlights and Bullets 1–2 in order. Replace
+For full listings, read all five answers and the Description against the
+shortlist. For each useful, supported omission, expand the matching answer
+or replace a generic line. If two answers amount to the same claim, assign
+one to an unused buyer question. Keep the review internal. When relevant,
+briefly identify in the optimization summary the most useful comparison
+applied and a material difference left out. Use anonymous slot numbers.
+
+Before translating, read Title, Highlights and any in-scope opening Bullets in order. Replace
 repeated answers with the strongest unused buying detail, such as a fit or
 care restriction, unless repetition prevents a purchase error. Check each
 factual clause in both languages. Map pack counts and measurements separately
