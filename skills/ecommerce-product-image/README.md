@@ -10,7 +10,7 @@
 
 ## 质量、速度与交付
 
-每张先做一稿，确认首样再分批。默认建议首轮张数加两次共享返工机会，最终按用户批准的上限执行。单图首版后最多改两次，同因无改善就暂停。默认连接超时 10 秒、响应超时 120 秒，连接失败重连一次，只有通过预检的备用首样能自动切换。请求发出后不自动重试。详见[授权和计数](references/providers.md)。
+每张先做一稿，确认首样再分批。默认建议首轮张数加两次共享返工机会，最终按用户批准的上限执行。单图首版后最多改两次，同因无改善就暂停。默认连接超时 10 秒、响应超时 120 秒，连接失败重连一次。用户预先授权时，Gemini Nano Banana 3 可按规则回退到 Gemini Nano Banana 2.1，GPT Image 2.6 Sunburst 可回退到 GPT Image 2.5 Sunburst。确认 POST 零发送后可按授权切换。POST 已发出后的超时或不确定错误保留为 unknown，不重放原请求。详见[授权和计数](references/providers.md)。
 
 新任务给 settings.json 写入 `"filename_keywords": "travel coffee mug"`，成品为 `travel-coffee-mug-01.jpg`、`travel-coffee-mug-02.jpg`，顺序与分镜一致。未设置时从产品信息、SKU 提取可用英文词，缺失时用 product。内部候选仍用请求标识追溯。默认简报，完整提示和审核证据保存在项目中。
 
