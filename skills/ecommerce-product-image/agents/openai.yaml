@@ -1,0 +1,3 @@
+interface:
+  display_name: "AI 生图 · 电商商品图"
+  short_description: "制作电商主副图和 A+，也可只提供提示词与参考图指导"
