@@ -12,7 +12,7 @@ from aplus import module_plan, proof
 from collection_review import board
 from fidelity import compare
 from project import HOME, digest, init, job, plan, prompt, read, require, save, scan
-from providers.live import acknowledge, choose, reserve_switch, series
+from providers.live import SELECTORS, acknowledge, choose, reserve_switch, selector, series
 from providers.task import usage
 from references_inbox import cache_status, ingest, links
 from studio import check, render
@@ -119,6 +119,7 @@ def api_series(root, args):
             f"review and approve pilot {pilot} first",
         )
     name, spec = profile(args.provider)
+    primary_route = args.provider or name
     scope = approval_scope(root, name, spec)
     if args.submit:
         path = root / "analysis/approval.json"
@@ -132,25 +133,21 @@ def api_series(root, args):
             ),
             "confirm product, storyboard, uploads and budget for this scope",
         )
-    # Only a pre-approved alternate pilot may use a different model. A locked
-    # series must retain its approved provider and original image references.
+    # A revision can switch models only with the exact same approved inputs.
     fallback = getattr(args, "fallback", None)
     backup = None
     if fallback:
-        require(
-            fallback != name
-            and slots == [pilot]
-            and not design["shots"][pilot].get("revision"),
-            "fallback only for a single original pilot before style lock",
-        )
         alt, alt_spec = profile(fallback)
-        other_scope = approval_scope(root, alt, alt_spec)
-        other = series(root, slots, "smart", alt)
         require(
-            len(other.get("requests", [])) == 1
-            and not other["requests"][0].get("visual_anchor"),
-            "fallback must be a fresh single pilot",
+            len(slots) == 1
+            and (slots == [pilot] or design["shots"][slots[0]].get("revision"))
+            and spec["base_url"] == alt_spec["base_url"]
+            and (name, spec["model"]) != (alt, alt_spec["model"]),
+            "fallback requires a single pilot or revision on the same relay",
         )
+        other_scope = approval_scope(root, alt, alt_spec)
+        other = series(root, slots, "smart", fallback)
+        require(len(other.get("requests", [])) == 1, "preview one fresh fallback")
         backup = {
             "provider": alt,
             "scope": other_scope,
@@ -163,20 +160,32 @@ def api_series(root, args):
                 approval.get("fallback_scope") == other_scope
                 and approval.get("fallback_preview") == other["preview"]
                 and str(approval.get("fallback_consent") or "").strip(),
-                "confirm alternate pilot, references, model, origin and timeout before sending",
+                "confirm alternate request, references, model, origin and timeout before sending",
             )
     primary = None
     if backup:
-        primary = series(root, slots, "smart", name)
+        primary = series(root, slots, "smart", primary_route)
+        require(len(primary.get("requests", [])) == 1, "preview one fresh primary")
+        first = primary["requests"][0]
         require(
-            len(primary.get("requests", [])) == 1
-            and not primary["requests"][0].get("visual_anchor"),
-            "fallback requires one new pilot on each channel",
+            all(
+                first.get(key) == backup["request"].get(key)
+                for key in (
+                    "slot",
+                    "references",
+                    "edit_source",
+                    "visual_anchor",
+                    "edit_mask",
+                    "corrections",
+                    "preserve",
+                )
+            ),
+            "fallback would change the edit target or references",
         )
     result = (
         primary
         if primary is not None and not args.submit
-        else series(root, slots, "smart", name, args.submit)
+        else series(root, slots, "smart", primary_route, args.submit)
     )
     if backup:
         if not args.submit:
@@ -188,11 +197,12 @@ def api_series(root, args):
             }
             result["fallback"] = backup
         else:
-            prior = result["results"].get(pilot, {})
+            prior = result["results"].get(slots[0], {})
             if prior.get("status") == "not_sent" and prior.get("phase") == "connect":
-                result = series(root, slots, "smart", alt, backup["preview"])
+                result = series(root, slots, "smart", fallback, backup["preview"])
                 result["failed_connection"] = {
                     "provider": name,
+                    "model": spec["model"],
                     "error": prior["error"],
                     "sent_bytes": 0,
                 }
@@ -217,6 +227,7 @@ def api_series(root, args):
                     "body_bytes",
                     "elapsed",
                     "native_size",
+                    "protected_pixels_match",
                     "upscaled",
                     "error",
                     "phase",
@@ -234,6 +245,7 @@ def api_series(root, args):
         scope=scope,
         pilot=pilot,
         provider=name,
+        model=spec["model"],
         connect_seconds=10,
         timeout_seconds=spec.get("timeout_seconds"),
         task=usage(root),
@@ -280,9 +292,10 @@ def deliver(root):
         candidate(root, token, record)
         require(
             record["status"] == "candidate"
+            and record.get("protected_pixels_match") is not False
             and record["references"]
             and record["slot"].split("~")[0] == slot
-            and prepare(root, record["slot"], record["provider"])[0] == token,
+            and prepare(root, record["slot"], selector(record))[0] == token,
             "stale API selection",
         )
         files[image_filename(root, index)] = source
@@ -441,6 +454,8 @@ def run(args):
                     upload_to=args.upload_to,
                     keep=args.keep,
                     drop=args.drop,
+                    hard_mask=args.hard_mask,
+                    clear_mask=args.clear_mask,
                 )
             elif cmd == "acknowledge":
                 result = acknowledge(root, args.tokens, args.evidence)
@@ -656,12 +671,15 @@ def main(argv=None):
             )
             p.add_argument("--keep", action="append", default=[])
             p.add_argument("--drop", action="append", default=[])
+            masks = p.add_mutually_exclusive_group()
+            masks.add_argument("--hard-mask", metavar="PNG_NAME")
+            masks.add_argument("--clear-mask", action="store_true")
         if cmd in ("reserve-switch", "acknowledge"):
             p.add_argument("tokens", nargs="+")
             p.add_argument("--evidence", required=True)
         if cmd in ("generate", "series"):
-            p.add_argument("--provider", choices=("gemini", "gpt_image"))
-            p.add_argument("--fallback", choices=("gemini", "gpt_image"))
+            p.add_argument("--provider", choices=SELECTORS)
+            p.add_argument("--fallback", choices=SELECTORS)
             p.add_argument("--submit")
             p.add_argument("--brief", action="store_true", default=True)
             p.add_argument("--full", dest="brief", action="store_false")

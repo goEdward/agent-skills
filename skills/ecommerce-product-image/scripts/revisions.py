@@ -25,6 +25,7 @@ def edit_source(root, slot, row, origin):
     path = root / file
     require(
         record["status"] == "candidate"
+        and record.get("protected_pixels_match") is not False
         and record.get("references")
         and record["file"] == file
         and record["size"] == row["size"]
@@ -50,7 +51,18 @@ def edit_source(root, slot, row, origin):
     return {"token": token, "sha256": record["sha256"], "file": file}
 
 
-def revise(root, slot, changes, *, base=None, upload_to=None, keep=(), drop=()):
+def revise(
+    root,
+    slot,
+    changes,
+    *,
+    base=None,
+    upload_to=None,
+    keep=(),
+    drop=(),
+    hard_mask=None,
+    clear_mask=False,
+):
     """Stage an edit locally. This never submits or grants production approval."""
     _, row = job(root, slot)
     previous = row.get("revision", {})
@@ -60,6 +72,10 @@ def revise(root, slot, changes, *, base=None, upload_to=None, keep=(), drop=()):
         record = read(root / "logs/live.json")[base]
         current.update(token=base, sha256=record["sha256"], upload_to=upload_to)
         if row.get("edit_mask", {}).get("target_sha256") != record["sha256"]:
+            require(
+                not row.get("edit_mask") or hard_mask or clear_mask,
+                "confirm a replacement mask or explicitly clear the old mask",
+            )
             row.pop("edit_mask", None)
         # An explicit rollback restores that candidate's own correction set.
         if previous or record.get("corrections"):
@@ -88,13 +104,30 @@ def revise(root, slot, changes, *, base=None, upload_to=None, keep=(), drop=()):
     )
     row["revision"] = current
     edit_source(root, slot, row, current["upload_to"])
+    require(not (hard_mask and clear_mask), "choose one mask operation")
+    if clear_mask:
+        row.pop("edit_mask", None)
+    if hard_mask:
+        from providers.masks import mask_path
+
+        require(base and upload_to, "confirm mask target and upload destination")
+        row["edit_mask"] = {
+            "file": hard_mask,
+            "mode": "gemini_hard",
+            "sha256": sha(mask_path(root, hard_mask)),
+            "target_sha256": current["sha256"],
+            "upload_to": upload_to,
+        }
     plan = root / "analysis/image_plan.json"
     data = read(plan)
     if data["shots"][slot] != row:
         save(plan.with_name("previous-" + digest(data)[:16] + ".json"), data)
         data["shots"][slot] = row
         save(plan, data)
-    return {"slot": slot, "revision": current, "submitted": False}
+    result = {"slot": slot, "revision": current, "submitted": False}
+    if row.get("edit_mask"):
+        result["edit_mask"] = row["edit_mask"]
+    return result
 
 
 def edit_prompt(row):
@@ -123,7 +156,12 @@ def edit_prompt(row):
             "Keep unchanged except where explicitly corrected: "
             + " | ".join(revision["keep"])
         )
-    if row.get("edit_mask"):
+    if row.get("edit_mask", {}).get("mode") == "gemini_hard":
+        lines.append(
+            "The last image is a binary mask, not a photographic reference. "
+            "Edit only white pixels. Keep every black-masked pixel exactly unchanged."
+        )
+    elif row.get("edit_mask"):
         lines.append(
             "Restrict changes to transparent mask regions. Preserve opaque areas."
         )
@@ -142,6 +180,9 @@ def restore(root, token):
 
     record = read(root / "logs/live.json")[token]
     candidate(root, token, record)
+    require(
+        record.get("protected_pixels_match") is not False, "protected pixels changed"
+    )
     slot = record["slot"].split("~")[0]
     decisions = optional(root, "analysis/decisions.json")
     review = decisions.get(token, {})

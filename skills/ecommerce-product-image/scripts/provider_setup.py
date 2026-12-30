@@ -22,6 +22,14 @@ def valid_origin(value):
         and not u.fragment,
         "enter only an HTTPS origin, without credentials, path, query or fragment",
     )
+    host = u.hostname.rstrip(".")
+    require(
+        not any(
+            host == domain or host.endswith("." + domain)
+            for domain in ("openai.com", "googleapis.com", "openai.azure.com")
+        ),
+        "use the configured image relay, not a direct model endpoint",
+    )
     return f"https://{u.netloc.lower()}"
 
 
@@ -35,7 +43,7 @@ def configure(
     target=None,
 ):
     if base_url is None:
-        base_url = reader("API Base URL: ")
+        base_url = reader("Image relay HTTPS origin: ")
     origin = valid_origin(base_url)
     secret_reader = secret_reader or getpass.getpass
     if shared_key is None:

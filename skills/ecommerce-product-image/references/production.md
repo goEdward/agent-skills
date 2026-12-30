@@ -57,4 +57,10 @@ generate 或 series 的预览不产生生图请求。预览后、提交前，向
 
 逐轮按[验收表](quality.md)记录 decide。用户指明某个旧版本时可用 `restore <token>` 本地恢复。核对哈希后切换工作版本，存在兼容的 reports/recipes 快照时一并恢复该槽设计。recipe_restored 为 false 时仅恢复工作选择，需按记录核实当前设计。恢复不改变账本、外发许可、整套基准或已交付文件。检查本轮仍要保留的要求。继续修改已通过版本时明确指定该版本为 --base，核实同站外发。仅回退无需付费。
 
-局部修改仅在已验证的 GPT 接口明确支持且已获许可时使用已有蒙版。服务配置须声明 capabilities.mask_edit 为 true。计划槽的 edit_mask 中写 file、sha256、target_sha256 和 upload_to，分别绑定 assets/masks 下的 PNG 文件名、文件哈希、编辑底图哈希和完整授权源站。蒙版为 RGBA，与实际发送的第一张图片同尺寸，透明区域可改，不透明区域应保持。更换底图后重新核对。不支持或未获准时不传蒙版，明确整图编辑的局限。不要在本地绘制替代品。
+### 换背景与调色
+
+- **只换背景，商品原位不动**。先核实[中转站能力](providers.md#当前边界)与现成蒙版。用户授权底图和蒙版同站外发后，在上述 revise 命令中指定 `--base <候选token> --upload-to <中转站源站> --hard-mask region.png --change background "Replace only the background" --keep "Product pixels, count, position and attachments"`。只传已核实的文件，禁止本地生成替代图。
+- **只改颜色、材质或光泽**。在原底图上用对应的 color、material 或 finish 字段，明确目标区域和程度，保持数量、轮廓、位置、连接、布景及其余颜色。黑色保护区也会锁住颜色。换景同时要求改商品颜色时先说明冲突，不能擅自拆成两次付费。若用户已接受轻微偏差，可按许可做一次普通同图编辑。
+- **Gemini 3 硬蒙版**。中转站确认透传后才在私有 Gemini 配置声明 `capabilities.hard_mask_edit=true`。使用 assets/masks 下与底图同尺寸、正向、不透明、仅含纯黑和纯白两色的 PNG。黑色保护商品及细线，白色修改背景。程序绑定源站、底图和蒙版哈希，将底图标为 BASE_IMAGE、末张标为 MASK，原始实拍及风格参考顺序不变。预览核对 mask_file、mask_mode 和按底图面积选择的 image_size（512、1K 或 2K），按该规格核实费用。检查原生响应的 protected_pixels_match，尺寸或保护区有差异即不通过。导出的缩放和 JPEG 压缩另行验收。
+- **GPT 蒙版**。保留原有 `capabilities.mask_edit=true` 及计划槽 edit_mask 的 file、sha256、target_sha256、upload_to。使用与底图同尺寸的 RGBA PNG，透明区域可改，不透明区域应保持，只作为编辑引导。两种蒙版不可混用。
+- 无适用蒙版、能力未核实或站点不支持时，保留原底图，说明缺口。严格保护要求下停止提交。仅在已获准放宽要求时用 `revise <槽位> --clear-mask` 清除已有蒙版并重新预览。切换模型不得静默降级。

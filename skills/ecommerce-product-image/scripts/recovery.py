@@ -352,7 +352,7 @@ def decide(root, token, verdict, evidence, regressions=()):
     old = next(
         (t for t in reversed(prior) if entries[t].get("status") == "candidate"), None
     )
-    if regressions:
+    if regressions or record.get("protected_pixels_match") is False:
         verdict = "regression"
     if old is None and verdict == "regression":
         for t, approval in optional(root, "analysis/series_reviews.json").items():

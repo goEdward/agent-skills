@@ -15,28 +15,42 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageOps
 from project import asset, config, digest, job, prompt, read, require, save, sha
 
-from providers import image_budget
+from providers import image_budget, masks
 from providers.task import account, check_batch, task_lock
 
 PRIVATE = Path.home() / ".config" / "agent-secrets" / "ecommerce-product-image"
 
 
+# Explicit alternate selectors reuse the primary relay, credentials and protocol.
+ALTERNATES = {
+    "gemini_2_1": ("gemini", "gemini-nano-banana-2.1"),
+    "gpt_image_2_5": ("gpt_image", "gpt-image-2.5-sunburst"),
+}
+SELECTORS = ("gemini", "gpt_image", *ALTERNATES)
+
+
+def selector(record):
+    for key, pair in ALTERNATES.items():
+        if pair == (record["provider"], record["model"]):
+            return key
+    return record["provider"]
+
+
 def profile(provider=None):
+    from provider_setup import valid_origin
+
     settings = read(PRIVATE / "providers.json")
-    name = provider or settings["default"]
+    selected = provider or settings["default"]
+    name, alternate = ALTERNATES.get(selected, (selected, None))
     require(name in ("gemini", "gpt_image"), "invalid provider")
     spec = settings["providers"][name]
-    host = urlsplit(spec["base_url"])
+    relay = settings["providers"][settings["default"]]["base_url"] or spec["base_url"]
     require(
-        spec["enabled"] is True
-        and host.scheme == "https"
-        and host.hostname
-        and host.username is None
-        and host.path in ("", "/")
-        and not host.query
-        and not host.fragment,
-        "expected enabled HTTPS origin",
+        spec["enabled"] is True and valid_origin(spec["base_url"]) == valid_origin(relay),
+        "only the configured default image relay is allowed",
     )
+    if alternate:
+        spec = dict(spec, model=alternate)
     require(re.fullmatch(r"[\w.-]+", spec["model"]), "invalid model")
     require(
         type(spec.get("timeout_seconds")) in (int, float)
@@ -250,11 +264,23 @@ def payload(name, model, text, images, ratio="1:1", mask=None):
             b"".join(parts),
             "multipart/form-data; boundary=" + boundary,
         )
+    image_config = {"aspectRatio": ratio}
+    if mask is not None:
+        require(
+            name == "gemini" and model == masks.HARD_MODEL and images,
+            "invalid hard mask",
+        )
+        with Image.open(io.BytesIO(mask)) as region:
+            pixels = region.width * region.height
+        image_config["imageSize"] = (
+            "512" if pixels <= 512**2 else "1K" if pixels <= 1024**2 else "2K"
+        )
+        images = masks.gemini_parts(images, mask)
     return f"/v1beta/models/{model}:generateContent", {
         "contents": [{"role": "user", "parts": [{"text": text}, *images]}],
         "generationConfig": {
             "responseModalities": ["IMAGE"],
-            "imageConfig": {"aspectRatio": ratio},
+            "imageConfig": image_config,
         },
     }
 
@@ -314,7 +340,7 @@ def directions(row, *, legacy=False):
     return values
 
 
-def visual_anchor(root, slot, name, spec, cache):
+def visual_anchor(root, slot, name, spec, cache, *, editing=False):
     """Return only a directly approved, unanchored pilot from this project."""
     from project import valid_slot
 
@@ -343,15 +369,20 @@ def visual_anchor(root, slot, name, spec, cache):
     require(verdict in (None, "pass"), "rejected pilot")
     require(
         entry.get("status") == "candidate"
+        and entry.get("protected_pixels_match") is not False
         and entry.get("references")
         and not entry.get("visual_anchor")
         and review.get("approved") is True
         and str(review.get("notes") or "").strip(),
         "approve an original pilot with evidence",
     )
+    same_model = entry["provider"] == name and entry["model"] == spec["model"]
+    allowed = review.get("edit_models", [])
     require(
-        entry["provider"] == name
-        and entry["model"] == spec["model"]
+        (
+            same_model
+            or (editing and isinstance(allowed, list) and spec["model"] in allowed)
+        )
         and entry["origin"] == review.get("upload_to") == spec["base_url"],
         "pilot model or upload consent mismatch",
     )
@@ -368,7 +399,7 @@ def visual_anchor(root, slot, name, spec, cache):
         and sha(candidate) == entry["sha256"] == review.get("sha256"),
         "approved pilot changed",
     )
-    original = prepare(root, pilot, name, original=True)
+    original = prepare(root, pilot, selector(entry), original=True)
     require(
         original[0] == token and original[5] == entry["size"], "pilot design changed"
     )
@@ -431,7 +462,9 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     anchor = (
         None
         if original or not refs
-        else visual_anchor(root, slot, name, spec, anchor_cache)
+        else visual_anchor(
+            root, slot, name, spec, anchor_cache, editing=bool(row.get("revision"))
+        )
     )
     target_image = None
     if "revision" in row:
@@ -518,40 +551,10 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
             images.append(anchor_cache[cache_key])
     mask = None
     if row.get("edit_mask"):
-        require(
-            target_image
-            and name == "gpt_image"
-            and spec.get("capabilities", {}).get("mask_edit") is True,
-            "explicit GPT mask-edit support required",
+        require(target_image, "mask requires an explicit edit source")
+        mask = masks.encode_mask(
+            root, row["edit_mask"], target_image, images[0], name, spec
         )
-        grant = row["edit_mask"]
-        mask_file = root / "assets/masks" / grant["file"]
-        require(
-            re.fullmatch(r"[a-zA-Z0-9_-]+\.png", grant["file"])
-            and mask_file.resolve() == root.resolve() / "assets/masks" / grant["file"]
-            and mask_file.stat().st_nlink == 1
-            and grant["sha256"] == sha(mask_file)
-            and grant["target_sha256"] == target_image["sha256"]
-            and grant["upload_to"] == spec["base_url"],
-            "invalid edit mask or permission",
-        )
-        with (
-            Image.open(mask_file, formats=["PNG"]) as region,
-            Image.open(
-                io.BytesIO(base64.b64decode(images[0]["inlineData"]["data"]))
-            ) as source,
-        ):
-            require(
-                region.mode == "RGBA"
-                and region.size == source.size
-                and region.getchannel("A").getextrema() == (0, 255),
-                "mask must match image one and include clear and opaque pixels",
-            )
-            clean = Image.new("RGBA", region.size, "white")
-            clean.putalpha(region.getchannel("A"))
-            buf = io.BytesIO()
-            clean.save(buf, "PNG")
-            mask = buf.getvalue()
 
     def serialize():
         path, params, content_type = (
@@ -587,6 +590,10 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     if target_image:
         if mask is not None:
             info["edit_mask"] = row["edit_mask"]["sha256"]
+            if name == "gemini":
+                info["mask_mode"] = "gemini_hard"
+                info["mask_file"] = row["edit_mask"]["file"]
+                info["image_size"] = params["generationConfig"]["imageConfig"]["imageSize"]
         info["edit_source"] = target_image
         info["corrections"] = row["revision"]["changes"]
         info["preserve"] = row["revision"]["keep"]
@@ -647,6 +654,8 @@ def execute(root, request, *, permit=None):
             }
         im = unpack(info["provider"], response, info.get("ratio", "1:1"))
         native_size = list(im.size)
+        if info.get("mask_mode") == "gemini_hard":
+            result["protected_pixels_match"] = masks.protected_pixels_match(body, im)
         original = dest
         if native_size != size:
             original = dest.with_suffix(".native.png")
@@ -1023,9 +1032,13 @@ def choose(root, token, evidence):
             "candidate rejected or superseded",
         )
         require(record["status"] == "candidate", "unresolved request")
+        require(
+            record.get("protected_pixels_match") is not False,
+            "protected pixels changed",
+        )
         slot = record["slot"]
         base = slot.split("~")[0]
-        req = prepare(root, slot, record["provider"])
+        req = prepare(root, slot, selector(record))
         require(
             req[0] == token and req[5] == record["size"],
             "candidate from different design",

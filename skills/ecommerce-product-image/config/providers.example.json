@@ -14,7 +14,7 @@
       "headers": {},
       "body_map": {},
       "response_map": {},
-      "capabilities": {},
+      "capabilities": {"hard_mask_edit": false},
       "timeout_seconds": 120,
       "pricing": {},
       "idempotency": false

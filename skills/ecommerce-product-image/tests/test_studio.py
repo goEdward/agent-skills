@@ -534,6 +534,251 @@ class Studio(unittest.TestCase):
             conn.sock.settimeout.assert_called_once_with(300)
             self.assertEqual(client.call_args.kwargs["timeout"], 10)
 
+    def relay_edit(self):
+        from unittest.mock import patch
+
+        from providers import live
+        from revisions import revise
+
+        origin = "https://relay.example"
+        conf = read(SKILL / "config/providers.example.json")
+        for spec in conf["providers"].values():
+            spec["base_url"] = origin
+        save(self.root / "providers.json", conf)
+        self.enterContext(patch.object(live, "PRIVATE", self.root))
+        cfg = read(self.root / "settings.json")
+        cfg["allow_upload"] = True
+        cfg["budget"]["max_images_per_task"] = 5
+        save(self.root / "settings.json", cfg)
+        save(
+            self.root / "rights.json",
+            {OWN: {"sha256": sha(self.root / "input" / OWN), "upload_to": origin}},
+        )
+        slot = self.bind("lifestyle", route="C", size=[512, 512])
+        token = "a" * 64
+        path = self.root / "candidates/live" / f"{slot}-{token}.png"
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (512, 512), "red").save(path)
+        save(
+            self.root / "logs/live.json",
+            {
+                token: {
+                    "slot": slot,
+                    "status": "candidate",
+                    "provider": "gemini",
+                    "model": conf["providers"]["gemini"]["model"],
+                    "origin": origin,
+                    "file": path.relative_to(self.root).as_posix(),
+                    "size": [512, 512],
+                    "references": [OWN],
+                    "sha256": sha(path),
+                }
+            },
+        )
+        revise(
+            self.root,
+            slot,
+            [("scene", "change wall")],
+            base=token,
+            upload_to=origin,
+            keep=["product geometry"],
+        )
+        return slot, token, origin, conf
+
+    def test_hard_mask_is_explicit_and_never_dropped(self):
+        import json
+        from unittest.mock import patch
+
+        from providers import live, masks
+        from revisions import revise
+
+        slot, token, origin, conf = self.relay_edit()
+        path = self.root / "assets/masks/region.png"
+        caps = conf["providers"]["gemini"]["capabilities"]
+
+        def bind_mask(region):
+            region.save(path)
+            revise(
+                self.root, slot, [], base=token, upload_to=origin, hard_mask=path.name
+            )
+
+        with patch.object(live, "send") as send:
+            region = Image.new("L", (512, 512))
+            region.putpixel((0, 0), 255)
+            bind_mask(region)
+            self.assertRaises(ValueError, live.prepare, self.root, slot)
+            caps["hard_mask_edit"] = True
+            save(self.root / "providers.json", conf)
+            for wrong in (
+                Image.new("L", (512, 512)),
+                region.crop((0, 0, 511, 512)),
+                Image.new("RGBA", (512, 512), (255, 255, 255, 0)),
+            ):
+                bind_mask(wrong)
+                self.assertRaises(ValueError, live.prepare, self.root, slot)
+            region.putpixel((1, 1), 120)
+            bind_mask(region)
+            self.assertRaises(ValueError, live.prepare, self.root, slot)
+            region.putpixel((1, 1), 0)
+            bind_mask(region)
+            for alt in ("gemini_2_1", "gpt_image"):
+                self.assertRaises(ValueError, live.prepare, self.root, slot, alt)
+            req = live.prepare(self.root, slot)
+            self.assertEqual(
+                req[3], "/v1beta/models/gemini-nano-banana-3:generateContent"
+            )
+            parts = json.loads(req[4])["contents"][0]["parts"]
+            self.assertEqual(req[1]["image_size"], "512")
+            self.assertEqual(parts[1]["imageMetadata"]["referenceType"], "BASE_IMAGE")
+            self.assertNotIn("imageMetadata", parts[2])
+            self.assertEqual(parts[3]["imageMetadata"]["referenceType"], "MASK")
+            self.assertEqual(parts[3]["inlineData"]["mimeType"], "image/png")
+            self.assertIn("only white pixels", parts[0]["text"])
+            self.assertNotIn("transparent mask", parts[0]["text"])
+            returned = Image.new("RGBA", (512, 512), "red")
+            returned.putpixel((0, 0), (0, 0, 0, 255))
+            self.assertTrue(masks.protected_pixels_match(req[4], returned))
+            returned.putpixel((1, 1), (0, 0, 0, 255))
+            self.assertFalse(masks.protected_pixels_match(req[4], returned))
+            self.assertFalse(
+                masks.protected_pixels_match(req[4], returned.resize((600, 600)))
+            )
+            path.write_bytes(b"changed")
+            self.assertRaises(ValueError, live.prepare, self.root, slot)
+            revise(self.root, slot, [], clear_mask=True)
+            self.assertNotIn(
+                "edit_mask", live.prepare(self.root, slot, "gemini_2_1")[1]
+            )
+            send.assert_not_called()
+
+    def test_hard_mask_mismatch_stays_out_of_selection(self):
+        import base64
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from providers import live
+        from recovery import decide
+        from revisions import restore, revise
+
+        slot, token, origin, conf = self.relay_edit()
+        spec = conf["providers"]["gemini"]
+        spec["capabilities"]["hard_mask_edit"] = True
+        save(self.root / "providers.json", conf)
+        region = Image.new("L", (512, 512))
+        region.putpixel((0, 0), 255)
+        region.save(self.root / "assets/masks/test.png")
+        revise(self.root, slot, [], base=token, upload_to=origin, hard_mask="test.png")
+        self.approve_scope("gemini", spec)
+        buf = BytesIO()
+        Image.new("RGB", (512, 512), "cyan").save(buf, "PNG")
+        part = {"inlineData": {"data": base64.b64encode(buf.getvalue()).decode()}}
+        response = {"candidates": [{"content": {"parts": [part]}}]}
+        with patch.object(live, "send", return_value=response):
+            preview = live.series(self.root, [slot])
+            result = live.series(self.root, [slot], submit=preview["preview"])
+        edited = preview["requests"][0]["token"]
+        self.assertFalse(result["results"][slot]["protected_pixels_match"])
+        self.assertRaises(ValueError, live.choose, self.root, edited, "synthetic")
+        self.assertRaises(ValueError, restore, self.root, edited)
+        verdict = decide(self.root, edited, "pass", "synthetic")
+        self.assertEqual(verdict["verdict"], "regression")
+
+    def test_same_relay_edit_switch_preserves_base_and_budget(self):
+        import base64
+        from argparse import Namespace
+        from unittest.mock import patch
+
+        from product import api_series
+        from providers import live
+
+        slot, token, origin, conf = self.relay_edit()
+        args = Namespace(
+            command="generate",
+            slot=slot,
+            provider="gemini",
+            fallback="gemini_2_1",
+            submit=None,
+            brief=True,
+        )
+        with patch.object(live, "send") as send:
+            for route, model in (
+                ("gemini_2_1", "gemini-nano-banana-2.1"),
+                ("gpt_image_2_5", "gpt-image-2.5-sunburst"),
+                ("gpt_image", "gpt-image-2.6-sunburst"),
+            ):
+                args.fallback = route
+                view = api_series(self.root, args)
+                other = view["fallback"]["request"]
+                self.assertEqual(other["model"], model)
+                self.assertEqual(other["edit_source"]["token"], token)
+                self.assertEqual(other["corrections"], {"scene": "change wall"})
+                self.assertEqual(other["origin"], origin)
+            conf["providers"]["gpt_image"]["base_url"] = "https://other.example"
+            save(self.root / "providers.json", conf)
+            self.assertRaises(ValueError, api_series, self.root, args)
+            conf["providers"]["gpt_image"]["base_url"] = origin
+            save(self.root / "providers.json", conf)
+            args.submit = view["preview"]
+            self.approve_scope("gemini", conf["providers"]["gemini"])
+            self.assertRaises(ValueError, api_series, self.root, args)
+            send.assert_not_called()
+            path = self.a / "approval.json"
+            save(
+                path,
+                dict(
+                    read(path),
+                    fallback_scope=view["fallback"]["scope"],
+                    fallback_preview=view["fallback"]["preview"],
+                    fallback_consent="same relay, same edit",
+                ),
+            )
+            raw = (self.root / other["edit_source"]["file"]).read_bytes()
+            send.side_effect = [
+                live.NotSent("connect", TimeoutError(), 2),
+                {"data": [{"b64_json": base64.b64encode(raw).decode()}]},
+            ]
+            result = api_series(self.root, args)
+            self.assertEqual(result["model"], "gpt-image-2.6-sunburst")
+            self.assertEqual(send.call_args.args[1], "/v1/images/edits")
+            self.assertEqual(result["task"]["used"], 2)
+            entry = read(self.root / "logs/live.json")[other["token"]]
+            self.assertEqual(entry["edit_source"]["token"], token)
+
+    def test_edit_does_not_retry_an_unknown_response(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+
+        from product import api_series
+        from providers import live
+
+        slot, _, _, conf = self.relay_edit()
+        args = Namespace(
+            command="generate",
+            slot=slot,
+            provider="gemini",
+            fallback="gemini_2_1",
+            submit=None,
+            brief=True,
+        )
+        view = api_series(self.root, args)
+        self.approve_scope("gemini", conf["providers"]["gemini"])
+        path = self.a / "approval.json"
+        save(
+            path,
+            dict(
+                read(path),
+                fallback_scope=view["fallback"]["scope"],
+                fallback_preview=view["fallback"]["preview"],
+                fallback_consent="same relay",
+            ),
+        )
+        args.submit = view["preview"]
+        with patch.object(live, "send", side_effect=live.ProviderError(429)) as send:
+            result = api_series(self.root, args)
+            self.assertEqual(result["results"][slot]["status"], "unknown")
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(result["task"]["used"], 2)
+
     def test_continuous_same_shot_edits(self):
         import base64
         import json
@@ -770,6 +1015,22 @@ class Studio(unittest.TestCase):
                 self.assertEqual(edit["visual_anchor"]["token"], token)
                 self.assertEqual(edit["references"], [OWN])
                 self.assertIn("Image 3 is the approved", edit["prompt"])
+                if provider == "gemini":
+                    def switched(route):
+                        if route == "gpt_image":
+                            return route, dict(spec, model="gpt-fixture")
+                        return "gemini", spec
+
+                    with patch.object(live, "profile", side_effect=switched):
+                        args.fallback = "gpt_image"
+                        self.assertRaises(ValueError, api_series, self.root, args)
+                        save(path, {token: dict(approval, edit_models=["gpt-fixture"])})
+                        alt = api_series(self.root, args)["fallback"]["request"]
+                        self.assertEqual(alt["edit_source"], edit["edit_source"])
+                        self.assertEqual(alt["visual_anchor"], edit["visual_anchor"])
+                        self.assertRaises(ValueError, live.prepare, self.root, "PT03", "gpt_image")
+                        args.fallback = None
+                    save(path, {token: approval})
                 decide(self.root, child, "regression", "lost an earlier correction")
                 self.assertRaisesRegex(
                     ValueError, "stable edit source", api_series, self.root, args

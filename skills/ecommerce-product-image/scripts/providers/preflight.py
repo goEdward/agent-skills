@@ -97,7 +97,7 @@ def within_budget(root, total):
 
 
 def validate_batch(root, requests, entries, parallel):
-    from providers.live import prepare, profile
+    from providers.live import prepare, profile, selector
 
     path = root / "logs/live.json"
     require(entries == (read(path) if path.exists() else {}), "stale request ledger")
@@ -120,7 +120,7 @@ def validate_batch(root, requests, entries, parallel):
     cache = {}
     for req in requests:
         token, info, spec, endpoint, _, size, text, _ = req
-        name, current = profile(info["provider"])
+        name, current = profile(selector(info))
         require(
             (
                 approval.get("scope") == scope(root, name, current)
@@ -186,7 +186,7 @@ def validate_batch(root, requests, entries, parallel):
                 str(row.get("redesign_reason") or "").strip(),
                 "existing candidate: resume, revise, or document redesign",
             )
-        fresh = prepare(root, slot, name, anchor_cache=cache)
+        fresh = prepare(root, slot, selector(info), anchor_cache=cache)
         require(
             (token, info, endpoint, size, text)
             == (fresh[0], fresh[1], fresh[3], fresh[5], fresh[6])
