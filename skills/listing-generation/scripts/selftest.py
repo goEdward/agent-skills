@@ -1547,21 +1547,44 @@ class FinalValidationTests(unittest.TestCase):
         self.assertFalse(any(item.level == "FAIL" and item.code == "KEYWORD_TARGET" for item in results))
         self.assertTrue(any(item.level == "WARN" and item.code == "KEYWORD_UPPER" for item in results))
 
-    def test_single_token_keyword_seven_uses_fails(self):
+    def test_single_token_keyword_seven_uses_reviews_local_repeats(self):
         data = valid_us_data()
         for index in range(5):
             data["bullets"][index] += " pitcher"
         data["keywords"] = [{"phrase": "pitcher", "target": "1", "reported_used": 7}]
-        self.assertIn("KEYWORD_TARGET", failure_codes(data))
+        results = validate_final.validate(data)
+        self.assertFalse(any(r.level == "FAIL" and r.code == "KEYWORD_TARGET" for r in results))
+        self.assertTrue(any(r.level == "WARN" and r.code == "KEYWORD_UPPER" for r in results))
 
-    def test_multi_token_keyword_four_uses_fails(self):
+    def test_multi_token_keyword_four_uses_across_bullets(self):
         data = valid_us_data()
         for index in (0, 2, 3):
             data["bullets"][index] += " side handle"
         data["keywords"] = [{"phrase": "side handle", "target": "1", "reported_used": 4}]
-        self.assertIn("KEYWORD_TARGET", failure_codes(data))
+        results = validate_final.validate(data)
+        self.assertFalse(any(r.code in {"KEYWORD_TARGET", "KEYWORD_REPORTED", "KEYWORD_UPPER"}
+                             for r in results))
 
-    def test_explicit_keyword_override_converts_cap_failure_to_warning(self):
+    def test_front_counts_each_word_independently_across_phrases(self):
+        for data, title, highlights, extra in [
+            (valid_us_data(), "Glass Storage Jar with Glass Lid and Jar Storage Tray",
+             "Glass lid and storage tray for a glass jar with separate jar storage", "glass"),
+            (valid_de_data(), "Glas mit Holz und Deckel, Holz für Glas und Deckel",
+             "Glas mit Deckel aus Holz und Holz für Glas mit Deckel", "Glas"),
+        ]:
+            data.update(title=title, highlights=highlights)
+
+            def signals():
+                return [(r.level, r.location) for r in validate_final.validate(data)
+                        if r.code in {"FRONT_REPETITION", "TITLE_REPETITION"}]
+
+            self.assertEqual(signals(), [])
+            data["highlights"] += " " + extra.upper()
+            self.assertEqual(signals(), [("WARN", "Product Highlights")])
+            data["title"] += ", " + extra.upper()
+            self.assertIn(("FAIL", "Title"), signals())
+
+    def test_explicit_keyword_override_preserves_explanation(self):
         data = valid_us_data()
         for index in range(5):
             data["bullets"][index] += " pitcher"
@@ -1578,7 +1601,7 @@ class FinalValidationTests(unittest.TestCase):
         self.assertFalse(any(item.level == "FAIL" and item.code == "KEYWORD_TARGET" for item in results))
         self.assertTrue(any(item.level == "WARN" and item.code == "KEYWORD_OVERRIDE" for item in results))
 
-    def test_vague_seo_override_does_not_bypass_keyword_cap(self):
+    def test_vague_seo_override_is_still_rejected(self):
         data = valid_us_data()
         for index in range(5):
             data["bullets"][index] += " pitcher"
@@ -2748,6 +2771,21 @@ class PipelineTests(unittest.TestCase):
         data["facts"][0]["listing_matches"] = {"Bullet 1": "Kavora"}
         with self.assertRaisesRegex(ValueError, "outside scope"):
             pipeline.run(data)
+
+    def test_locked_phrase_has_no_combined_title_and_highlights_limit(self):
+        data = self.title_highlights_input()
+        data["priority_keywords"][0].update(eligible_locations=["Title", "Item Highlights"],
+                                            required_locations=["Title", "Item Highlights"])
+        draft = data["draft"]
+        draft["highlights"] = "Pink chenille stems for pipe cleaner flowers, pipe cleaners for crafts"
+        draft["translations"]["highlights"] = "粉色雪尼尔棒，用于制作扭扭棒花朵和扭扭棒手工"
+        data["facts"] = [f for f in data["facts"] if f["field"] != "kit_use"]
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"], result["validation"])
+        self.assertEqual(result["final_payload"]["keywords"][0]["reported_used"], 3)
+        draft["title"] += ", Pipe Cleaners and Pipe Cleaners"
+        self.assertIn("TITLE_REPETITION", {r["code"] for r in pipeline.run(data)["validation"]
+                                           if r["level"] == "FAIL"})
 
     def test_title_highlights_requires_locked_keyword_placement(self):
         data = self.title_highlights_input()

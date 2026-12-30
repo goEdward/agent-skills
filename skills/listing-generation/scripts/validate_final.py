@@ -1610,13 +1610,19 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
         if re.search(pattern, listing_text, re.IGNORECASE):
             add(results, "FAIL", "PROMISE_OR_CONTACT", f"listing contains prohibited promise/contact wording matching {pattern!r}")
 
-    title_counts: dict[str, int] = {}
-    for token in tokens(title):
-        if token not in TITLE_STOP and len(token) >= 2:
-            title_counts[token] = title_counts.get(token, 0) + 1
+    # Count individual words across phrases within Title, never across fields.
+    title_counts = Counter(t for t in tokens(title) if t not in TITLE_STOP and len(t) >= 2)
     repeated_title = sorted(token for token, count in title_counts.items() if count > 2)
     if repeated_title:
         add(results, "FAIL", "TITLE_REPETITION", f"Title repeats content words more than twice: {', '.join(repeated_title)}", location="Title")
+    # Highlights get a readability review only, independent of the title limit.
+    highlight_counts = Counter(t for t in tokens(highlights)
+                               if len(t) >= 2 and not t.isdigit() and t not in STYLE_STOP)
+    frequent = [t for t, count in highlight_counts.items() if count > 2]
+    if frequent:
+        add(results, "WARN", "FRONT_REPETITION",
+            f"Item Highlights repeats {', '.join(frequent)}. Check whether an unused phrase "
+            "or buying detail adds more value. Preserve necessary wording.", location="Product Highlights")
 
     bullet_text = "\n".join(bullets)
     keyword_text = (
@@ -1741,11 +1747,6 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
                             results, "FAIL", "KEYWORD_PRIORITY",
                             f"{phrase!r}: locked keyword is absent from Title and Item Highlights",
                         )
-                    elif actual > 2:
-                        add(
-                            results, "FAIL", "KEYWORD_PRIORITY",
-                            f"{phrase!r}: locked keyword appears {actual} times across Title and Item Highlights; maximum is 2",
-                        )
                     else:
                         add(
                             results, "PASS", "KEYWORD_PRIORITY",
@@ -1796,22 +1797,11 @@ def validate(data: dict[str, object], *, copy_sources=None, brand_leads=(), all_
                             "keep natural coverage rather than repeating for legacy keyword density",
                         )
                     elif actual > upper:
-                        warning_cap = 6 if len(tokens(phrase)) == 1 else 3
-                        if actual <= warning_cap:
-                            add(
-                                results,
-                                "WARN",
-                                "KEYWORD_UPPER",
-                                f"{phrase!r}: actual {actual} is above target {lower}-{upper} "
-                                f"but not above the {warning_cap}-use cap",
-                            )
-                        else:
-                            add(
-                                results,
-                                "FAIL",
-                                "KEYWORD_TARGET",
-                                f"{phrase!r}: actual {actual}, target {lower}-{upper} without override reason",
-                            )
+                        # Counts across different buyer questions alone do not block publication.
+                        if any(keyword_count(b, item) > 1 for b in bullets):
+                            add(results, "WARN", "KEYWORD_UPPER",
+                                f"{phrase!r}: actual {actual}, competitor target {lower}-{upper}. "
+                                "Check repetition within a Bullet. Keep useful wording across Bullets.")
                     elif actual < lower:
                         add(
                             results,

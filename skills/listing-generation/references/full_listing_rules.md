@@ -23,7 +23,7 @@ copy just to fit the preview.
 Draft each answer around one buyer decision. Lead with the answer, give
 specific evidence and explain what it means for use or selection. Reuse a
 core phrase across Bullets when it naturally connects different questions,
-such as fit and setup. Check the existing caps and mandatory placements.
+such as fit and setup. Keep all mandatory placements.
 Avoid circular wording such as a cover designed to fit a cover. Name
 the actual object it fits.
 
@@ -141,9 +141,10 @@ from Bullet frequency. Competitor popularity does not establish search traffic.
 Benchmark competitor Bullet text only. A phrase is broadly supported when
 present in at least two listings and at least 60% of eligible competitors. Use
 the non-zero median as the preferred lower signal and rounded non-zero mean as
-the preferred upper signal. Cap a multi-token phrase at three uses and a
-one-token term at six uses. A zero-frequency benchmark is informational, not a
-prohibition on natural factual wording.
+the preferred upper signal. The suggested range itself tops out at three
+for a phrase and six for a single word. These are not limits on actual copy.
+An above-range count across Bullets needs no override. Review repetition
+inside one Bullet, including its heading. A zero benchmark is informational.
 
 Treat the preferred competitor lower signal as a non-blocking review signal
 whenever a draft uses the term at least once: any shortfall below the competitor

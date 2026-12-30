@@ -265,14 +265,19 @@ product phrase. Keep seller-designated core keywords visible as complete
 phrases when supported and natural. Do not let a seasonal lead displace a
 purchase-critical fit or variant qualifier. A keyword phrase does not establish
 an unsupported product attribute or compatibility claim.
-Try a high-value secondary term here first if it identifies the product.
-A core word may occur twice even within the Title if the second use clarifies
-a component, fit or function. Preserve useful repetition across fields. Remove
-duplicate selling points before cutting an important search phrase.
+Plan Title and Item Highlights together. When several useful terms fit,
+prefer covering a new search intent or buying detail over repeating words.
+Keep the strongest product phrase intact. For an overlapping secondary term,
+try its distinctive noun with a verified attribute, or move the complete
+phrase to Highlights. Do not assume split words perform like an exact phrase.
+Reuse wording when reliable query data, product clarity or fit makes that
+more useful. Never repeat words merely to fill space.
 
 - Maximum 75 characters
 - No `! $ ? _ { } ^ ¬ ¦`
-- No promotional adjectives, alias stacks, or content-bearing word repeated more than twice
+- No promotional adjectives or alias stacks
+- Count each word across all phrases in the Title. Use it at most twice,
+  except for articles, conjunctions and prepositions. Count Highlights separately.
 - Use standard capitalization and Arabic numerals; use commas as primary separators
 
 Keep occasions and uses in Title only when they define the item or meet a
@@ -317,10 +322,9 @@ reviewed source. Confirm:
   detail. Prefer the fuller version when it adds useful information and reads
   equally well. Keep a shorter version when additions would split a phrase,
   dilute relevance, repeat an idea or hurt readability.
-- Important supported terms may recur across Title and Item Highlights when
-  the repeated term reinforces product identity and the second field adds a
-  distinct feature, use, or buying reason. Review the role of the repeated
-  phrase before removing it for overlap.
+- Review repeated wording in Highlights for readability. Preserve useful
+  cross-field reuse and required phrases. No combined repetition quota.
+  Competitor counts alone cannot establish a search ranking advantage.
 - one search concept is not shown as a stack of visible aliases
 - terminology changes occur only for a planned keyword, not artificial variety
 - ambiguous source wording and `pending_facts.blocked_renderings` are absent
