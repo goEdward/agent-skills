@@ -21,6 +21,6 @@
 
 - 每槽填写 source、scene、objective、layout、headline、body、alt 和 ready。按 [providers.md](providers.md) 使用 C/D 带同款实拍生成整图。先审首屏，再并发其余独立请求。同画面手机版只有在安全裁切仍完整时复用，否则单独构图，手机不机械截取桌面中央。
 - ratio 指原生请求比例，size 指交付尺寸。按目标画幅预留裁切空间，可用 focus 两个 0–1 的数指定水平和垂直裁切位置。保留原始画面，检查是否切掉关键部分、字号是否足够、两端产品事实是否一致。服务商不支持时停止对应请求，不自动切模型或拉伸。生成文字另交，优先原生字段。排查夸大声明、价格、促销、引导购买、无依据的保证和水印。
-- 按槽位把候选放在 candidates/selection，执行 `proof`。reports/aplus 内提供按设备分组的 JPEG、copy.json、desktop.html 与 mobile.html。连同图片子目录打开预览，逐屏检查主题、文字、焦点和轮播顺序。预览为版式模拟，实际平台折叠、叠字和换行以后台为准。proof 不代表审核通过，逐张与整套验收仍需执行。不要将未通过的预览当成成品。
+- 所有模式先展示每张候选。严格模式或用户要求设备预览时，按槽位把用户选定的候选放在 candidates/selection，执行 `proof`。reports/aplus 内提供按设备分组的 JPEG、copy.json、desktop.html 与 mobile.html。连同图片子目录打开预览，逐屏检查主题、文字、焦点和轮播顺序。预览为版式模拟，实际平台折叠、叠字和换行以后台为准。proof 不代表审核通过，严格模式仍需执行逐张与整套验收。不要将未通过的预览当成成品。
 
 [基础模块规范](https://developer-docs.amazon.com/sp-api/docs/a-plus-content-examples) · [高级模块指南](https://m.media-amazon.com/images/G/01/BX_Marketing/2023/AMZ_Guide_Premium_A_Module_05b.pdf) · [官方内容建议](https://sellercentral.amazon.com/seller-forums/discussions/t/969ad286-38ec-4c44-8851-14dcdf7c99c2)

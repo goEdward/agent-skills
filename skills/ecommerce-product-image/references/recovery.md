@@ -7,11 +7,11 @@
 1. 先运行 `resume --brief`。查看 task 的跨版本次数、未决数以及 request_timing 的有记录笔数、请求区间并集和首末跨度。请求区间包括本地处理，间隔不能全算模型等待或审核时间。再按需看 `resume` 返回的异常、首图复用记录和工作版本。完整记录见 reports/resume.json，按需读取单槽。对照 logs/live.json、候选文件及哈希。工具中断后先核实原进程是否仍在运行。没有运行中的制作任务才能处理遗留锁。
 2. 会话提交或审图返回 413 时，检查失败路径和时间。生图账本已有文件时，保留结果，从首个待核画面继续。减少本轮会话图片和日志，必要时换空白会话，仅交接项目目录、已核事实、当前任务和未决授权。不要重复贴历史原图或整份请求。会话体积包含历史和编码，单批预览限制不能保证一定低于上游限制。
 3. 若生图接口本身报错，按[账本与切换](providers.md)单独处理。记录接口类别、状态码、请求字节数和时间，不展示凭据、原始响应或图片编码。unknown 可能已收费，reserved 仍占用额度。检查授权与账本后只处理缺项。禁止把会话报错推断为生图失败，或因一次失败改用本地制图。
-4. review 表示已有结果待审，without_candidate 表示缺可验证文件，先排除 unknown 和 damaged。unanchored 标记最新余图缺少基准记录。latest 是最近候选，current 是当前选用的工作版，best 是最近通过逐张复核的版本。还要核对实际展示给用户的图。历史审批不能替代本次提交校验。
+4. review 表示已有结果待用户选择或按需检查，快速模式直接用 handoff 展示，不要求 AI 审图。user_packages 保存历次按用户选择生成的压缩包记录，without_candidate 表示缺可验证文件，先排除 unknown 和 damaged。unanchored 标记最新余图缺少基准记录。latest 是最近候选，current 是当前选用的工作版，best 是最近通过逐张复核的版本。还要核对实际展示给用户的图。历史审批不能替代本次提交校验。
 
 ## 一次读图，多步复用
 
-第一次视觉检查每张唯一文件时，用 `image-note` 留下按文件哈希绑定的简洁观察。记录只写看得见的形状、颜色、材料、部件、印字、视角与未确认项，并注明证据来自哪张图。
+策划时首次核对实拍或按要求审图时，用 `image-note` 留下按文件哈希绑定的简洁观察。记录只写看得见的形状、颜色、材料、部件、印字、视角与未确认项，并注明证据来自哪张图。
 
 ```bash
 python scripts/product.py -p P image-note self_photos/front.jpg --fact shape=rounded-shell --fact print=front-logo --uncertain underside --evidence "front and side photo"

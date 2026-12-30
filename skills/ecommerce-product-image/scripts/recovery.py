@@ -265,7 +265,7 @@ def resume(root):
     review = [k for k, v in slots.items() if v["status"] == "review"]
     missing = [k for k, v in slots.items() if not v["versions"]]
     next_action = (
-        "review existing candidates"
+        "show existing candidates for user selection"
         if review
         else "check ledger and files"
         if damaged or any(not r["reserved"] for r in unknown)
@@ -273,7 +273,7 @@ def resume(root):
         if any(v["status"] in ("restore", "revise", "restored") for v in slots.values())
         else "check approval before generation"
         if missing
-        else "check selection and collection review"
+        else "check user selection"
         if slots
         else "inspect inputs"
     )
@@ -288,7 +288,8 @@ def resume(root):
         "preview_budget": preview_usage(root),
         "first_pass": {
             "planned": planned,
-            "suggested_total_with_two_shared_revisions": planned + 2,
+            "suggested_total": planned,
+            "optional_with_two_shared_revisions": planned + 2,
         }
         if not task["used"] and planned
         else None,
@@ -319,6 +320,7 @@ def resume(root):
         {
             **summary,
             "history": history,
+            "user_packages": [read(p) for p in (root / "reports").glob("selection-*.json")],
             "decisions": checks,
             "selections": [read(p) for p in (root / "reports").glob("choice-*.json")],
             "plan": plan,

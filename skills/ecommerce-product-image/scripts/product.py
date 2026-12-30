@@ -12,7 +12,14 @@ from aplus import module_plan, proof
 from collection_review import board
 from fidelity import compare
 from project import HOME, digest, init, job, plan, prompt, read, require, save, scan
-from providers.live import SELECTORS, acknowledge, choose, reserve_switch, selector, series
+from providers.live import (
+    SELECTORS,
+    acknowledge,
+    choose,
+    reserve_switch,
+    selector,
+    series,
+)
 from providers.task import usage
 from references_inbox import cache_status, ingest, links
 from studio import check, render
@@ -83,6 +90,10 @@ def api_plan(root, slots):
 
 
 def api_series(root, args):
+    from project import config
+
+    review_mode = config(root).get("review_mode", "quick")
+    require(review_mode in ("quick", "standard", "strict"), "invalid review_mode")
     slots = args.slots if args.command == "series" else [args.slot]
     design = read(root / "analysis/image_plan.json")
     for slot in slots:
@@ -191,6 +202,9 @@ def api_series(root, args):
         if not args.submit:
             local = "prompts/series-" + backup["preview"] + ".json"
             save(root / local, [backup["request"]])
+            from handoff import storyboard
+
+            backup["storyboard"] = storyboard(root, design, [backup["request"]])
             backup["details"] = local
             backup["request"] = {
                 k: v for k, v in backup["request"].items() if k != "prompt"
@@ -207,6 +221,10 @@ def api_series(root, args):
                     "sent_bytes": 0,
                 }
                 name, spec, scope = alt, alt_spec, other_scope
+    if result.get("requests"):
+        from handoff import storyboard
+
+        result["storyboard"] = storyboard(root, design, result["requests"])
     if result.get("requests") and getattr(args, "brief", False):
         local = "prompts/series-" + result["preview"] + ".json"
         save(root / local, result["requests"])
@@ -240,8 +258,23 @@ def api_series(root, args):
             }
             for key, row in result["results"].items()
         }
+    # Ledger entries are durable before this offline step. A local export
+    # problem must never turn a paid success into a retry.
+    if args.submit and result.get("results"):
+        from handoff import handoff
+
+        for row in result["results"].values():
+            if row["status"] != "candidate":
+                continue
+            token = Path(row["file"]).stem.rsplit("-", 1)[-1]
+            row["token"] = token
+            try:
+                row["ready"] = handoff(root, [token])["files"][0]
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                row["handoff_error"] = str(exc)
     return dict(
         result,
+        review_mode=review_mode,
         scope=scope,
         pilot=pilot,
         provider=name,
@@ -269,10 +302,12 @@ def deliver(root):
 
     design = read(root / "analysis/image_plan.json")
     decisions = optional(root, "analysis/decisions.json")
+    from handoff import LIMIT
     from project import image_filename
 
     for index, slot in enumerate(design["shots"], 1):
         source = root / "candidates/selection" / (slot + ".jpg")
+        require(source.stat().st_size <= LIMIT, "oversized legacy JPEG: choose again before review")
         token = choices[(slot, sha(source))]
         record = ledger[token]
         if record["slot"] != pilot_for(design, slot):
@@ -384,6 +419,10 @@ def run(args):
                 from revisions import restore
 
                 result = restore(root, args.token)
+            elif cmd == "handoff":
+                from handoff import handoff
+
+                result = handoff(root, args.tokens, confirmation=args.pack)
             elif cmd == "preview":
                 from recovery import preview
 
@@ -595,6 +634,7 @@ def main(argv=None):
         "resume",
         "restore",
         "preview",
+        "handoff",
         "image-note",
         "image-notes",
         "feature",
@@ -628,6 +668,13 @@ def main(argv=None):
         if cmd == "resume":
             p.add_argument("--brief", action="store_true", default=True)
             p.add_argument("--full", dest="brief", action="store_false")
+        if cmd == "handoff":
+            p.add_argument("tokens", nargs="+")
+            p.add_argument(
+                "--pack",
+                metavar="USER_SELECTION",
+                help="Zip exactly the versions explicitly accepted by the user",
+            )
         if cmd == "preview":
             p.add_argument("keys", nargs="+")
             p.add_argument("--crop", nargs=4, type=int)

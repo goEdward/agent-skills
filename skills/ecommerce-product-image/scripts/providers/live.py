@@ -1052,7 +1052,12 @@ def choose(root, token, evidence):
     folder.mkdir(exist_ok=True)
     chosen = folder / (base + ".jpg")
     with Image.open(path) as im:
-        im.convert("RGB").save(chosen, quality=98, subsampling=0)
+        from handoff import jpeg_copy
+
+        rgb = im.convert("RGB")
+        # The strict review and A+ proof paths require a JPEG. Fit it before
+        # binding the selection hash so delivery never alters a reviewed image.
+        chosen.write_bytes(jpeg_copy(rgb)[0])
     decision = {
         "slot": base,
         "token": token,

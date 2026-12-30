@@ -1,6 +1,6 @@
 # AI 生图 · 电商商品图
 
-面向 Codex、Antigravity 和 Claude Code 的共享 Agent Skill。优先 Amazon US。适合从手机实拍做白底图、场景图、宽高尺寸图、Listing 策划及验收。生图、换背景、调色和修图仅使用已授权的同一中转站。支持首张风格验证、参考图按任务选择、分批并发、整套评分与总览。识图、竞品归纳、商业策划和最终视觉判断由具备看图能力的宿主 Agent 执行。
+面向 Codex、Antigravity 和 Claude Code 的共享 Agent Skill。优先 Amazon US。适合从手机实拍做白底图、场景图、宽高尺寸图、Listing 策划及验收。生图、换背景、调色和修图仅使用已授权的同一中转站。默认由 Agent 在生成前核实商品、提炼竞品构图、选择参考图并检查提示词。出图后直接给用户选片，是否返工由用户决定。
 
 可直接说「这张商品主图我自己生成，给我提示词和参考图顺序」。质量返工暂停时直接给出问题、修法、可点击的参考图与目录、可复制的中文提示词。其他可行操作放在末行，无需先回复编号。只提供指导时不会发起生图请求。普通头像绘制、通用 AI 生图教程不属于本技能。
 
@@ -10,9 +10,19 @@
 
 ## 质量、速度与交付
 
-每张先做一稿，确认首样再分批。默认建议首轮张数加两次共享返工机会，最终按用户批准的上限执行。单图首版后最多改两次，同因无改善就暂停。默认连接超时 10 秒、响应超时 120 秒，连接失败重连一次。用户预先授权时，Gemini Nano Banana 3 可按规则回退到 Gemini Nano Banana 2.1，GPT Image 2.6 Sunburst 可回退到 GPT Image 2.5 Sunburst。确认 POST 零发送后可按授权切换。POST 已发出后的超时或不确定错误保留为 unknown，不重放原请求。详见[授权和计数](references/providers.md)。
+每张先做一稿。预览返回 storyboard，按实际发送顺序列出输入图、用途、分镜和完整提示词。一次确认授权站点、模型、素材复用范围、预算及故障回退条件，覆盖范围内不逐张再问。先确认首样再分批。默认预算按首轮张数建议，额外返工单列。单图首版后最多改两次，同因无改善就暂停。默认连接超时 10 秒、响应超时 120 秒，连接失败重连一次。用户预先授权时，Gemini Nano Banana 3 可按规则回退到 Gemini Nano Banana 2.1，GPT Image 2.6 Sunburst 可回退到 GPT Image 2.5 Sunburst。确认 POST 零发送后可按授权切换。POST 已发出后的超时或不确定错误保留为 unknown，不重放原请求。详见[授权和计数](references/providers.md)。
 
-新任务给 settings.json 写入 `"filename_keywords": "travel coffee mug"`，成品为 `travel-coffee-mug-01.jpg`、`travel-coffee-mug-02.jpg`，顺序与分镜一致。未设置时从产品信息、SKU 提取可用英文词，缺失时用 product。内部候选仍用请求标识追溯。默认简报，完整提示和审核证据保存在项目中。
+新任务给 settings.json 写入 `"filename_keywords": "travel coffee mug"`，成品按实际格式命名，如 `travel-coffee-mug-01.png`、`travel-coffee-mug-02.jpg`，顺序与分镜一致。未设置时从产品信息、SKU 提取可用英文词，缺失时用 product。内部候选仍用请求标识追溯。默认简报，完整提示和审核证据保存在项目中。
+
+## 出图和选片
+
+- **快速**（默认 `review_mode: quick`）。只做文件检查，直接展示 results 中每张的 ready.file。没有自动评分或付费返工。旧项目未设置时同样生效。
+- **标准**（`standard`）。先交图，再按 checks_requested 定向检查商品事实、尺寸、单位和文字。场景图默认不作视觉分析。
+- **严格**（`strict`）。先交待选图，再对照实拍、审阅总览和评分，仍由用户决定返工。适合明确要求整套验收的任务。
+
+模式写入私有项目的 settings.json，独立于模型、预算和拍摄角度。技术通过不构成上架或视觉批准。使用 `python scripts/product.py -p P handoff TOKEN` 在本地恢复指定候选。快速或标准模式收到明确选片与打包要求后，执行 `python scripts/product.py -p P handoff TOKEN1 TOKEN2 --pack "用户确认的图位和版本"`。ZIP 只包含选中的文件。不会因此放行新请求或登记首样复用权。
+
+macOS 和 Windows 均用现有 Pillow 在本地处理交付副本，无需额外工具。适配目标尺寸后，单张不超过 5 MB（十进制）原样保留。超限先尝试无损优化，再按需以 JPEG 4:4:4 从质量 100 逐级降低至不超过 4.9 MB。压缩不改变尺寸，不覆盖源图，不上传文件。透明图和有蒙版的图仅作无损优化，无法满足时提示。审阅预览和接口请求体各有独立上限。
 
 ## 断点续做
 
@@ -20,7 +30,7 @@
 
 ## 连续改图
 
-“把这张的反光减弱，再把颜色调深一点”会保留指定底图及先前有效修正。用 [revise](references/production.md#同图连续修改) 记录变更，预览后按原授权流程单张生成。用 feature 单独保存商品事实更正，用 decide 记录每轮验收。[同站回退](references/providers.md#快速切换和账本)沿用指定底图。中转站确认支持后可用 Gemini 3 硬蒙版并校验保护区，普通编辑需逐轮比对未指定区域。退步时优先恢复已有通过版。
+“把这张的反光减弱，再把颜色调深一点”会保留指定底图及先前有效修正。用 [revise](references/production.md#同图连续修改) 记录变更，预览后按原授权流程单张生成。用 feature 单独保存商品事实更正，按用户决定或严格验收结果使用 decide。[同站回退](references/providers.md#快速切换和账本)沿用指定底图。中转站确认支持后可用 Gemini 3 硬蒙版并校验保护区，按需比对未指定区域。退步时优先恢复已有通过版。
 
 ## 首次确认
 
@@ -30,7 +40,7 @@
 
 给出一个或多个 Amazon 竞品链接，宿主使用公开内置浏览器先速览当前变体的图库，按需补看 A+ 和品牌故事。手选参考优先。程序负责规范化链接和导入宿主已核对的图片，浏览器不可用时接受本地素材。默认融合展示方式重排分镜，只有明确要求才按竞品顺序制作。见[采集与分析](references/browser.md)。
 
-新项目默认只做 **1:1、2000×2000** 的 Listing。主图、细节优先实拍。首张用 1–3 张已授权实拍。用户确认并允许同站复用后，余图各用 1–2 张实拍和同一张已确认首图。商品事实以原始实拍和已核资料为准。候选是一图一请求，关键场景可用三种方向，新项目首样确认后，独立余图默认最多 8 张并发，受项目预算约束。对话审图每批最多两张，按分析用途自适应处理并计数。制作必须配置接口，仓库不含实际配置。候选可用 choose 选入评审，整套运行 board。
+新项目默认只做 **1:1、2000×2000** 的 Listing。主图、细节优先实拍。首张用 1–3 张已授权实拍。用户确认并允许同站复用后，余图各用 1–2 张实拍和同一张已确认首图。商品事实以原始实拍和已核资料为准。候选是一图一请求，关键场景可用三种方向，新项目首样确认后，独立余图默认最多 8 张并发，受项目预算约束。对话审图每批最多两张，按分析用途自适应处理并计数。制作必须配置接口，仓库不含实际配置。仅严格模式要求 choose 选片和 board 联审。
 
 用户确认继续制作后，默认追加高级 A+，支持基础版。预览和文案由 proof 生成，按模块分别构图和检查，见[模块流程](references/aplus.md)。
 
@@ -85,7 +95,7 @@ py -3.12 -m venv $V
 1. `python scripts/product.py -p P init` 建项目，先复制图片到 input，见 [输入例](examples/input/product_info.json)。实拍放 self_photos，供应商放 supplier_photos，竞品放 competitor_refs，获准使用的编辑蒙版放在项目的 assets/masks。现有素材由 Agent 归类，只有授权或商品身份不清时需要补充。原始供应商和竞品图片默认不能商用。SKU、变体与可核实规格放 product_info.json。
 2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。无实拍仍可研究竞品与缺口。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
 3. 同一前缀 `python scripts/product.py -p P` 接 `plan main` 只做主图，接 `plan` 读取原创分镜，`plan --sequence` 采用指定顺序，另用 `aplus` 追加高级模块。按[制作参数](references/production.md)完善每个槽位。
-4. 先确认实物、分镜和授权，按[接口说明](references/providers.md)预览 series，验首张再并发。按[验收表](references/quality.md)运行 decide、choose、board 和 deliver。status 检查耗时及费用记录。旧版渲染和模拟代码只留离线回归，制作入口禁用。
+4. 先确认实物、分镜和授权，按[接口说明](references/providers.md)预览 series，验首张再并发。先展示 ready.file，严格模式再按[验收表](references/quality.md)运行 decide、choose、board 和 deliver。status 检查耗时及费用记录。旧版渲染和模拟代码只留离线回归，制作入口禁用。
 
 可直接说“把这些生成图逐张对照原始实拍，重点检查提孔、印花、颜色和件数，只做质检”。宿主按 SKU、颜色、视角配对。仅核对已有图片时无需建立项目，也不调用生图服务。
 

@@ -361,7 +361,9 @@ class Studio(unittest.TestCase):
                 self.assertEqual(offline.call_count, 2)
                 self.assertEqual(stopped["results"][slot]["status"], "not_sent")
                 self.assertEqual(stopped["task"]["used"], 0)
-            result = api_series(self.root, args)
+            with patch("handoff.compact", side_effect=OSError("local file failure")):
+                result = api_series(self.root, args)
+            self.assertIn("handoff_error", result["results"][slot])
             self.assertEqual(result["provider"], "gpt_image")
             self.assertEqual(result["results"][slot]["status"], "candidate")
             self.assertEqual(result["task"]["used"], 1)
@@ -1016,7 +1018,7 @@ class Studio(unittest.TestCase):
                 self.assertEqual(edit["references"], [OWN])
                 self.assertIn("Image 3 is the approved", edit["prompt"])
                 if provider == "gemini":
-                    def switched(route):
+                    def switched(route, spec=spec):
                         if route == "gpt_image":
                             return route, dict(spec, model="gpt-fixture")
                         return "gemini", spec
@@ -1187,6 +1189,9 @@ class Studio(unittest.TestCase):
             preview = api_series(self.root, args)
             self.assertNotIn("prompt", preview["requests"][0])
             self.assertIn("prompt", read(self.root / preview["details"])[0])
+            card = read(Path(preview["storyboard"]))[0]
+            self.assertEqual(card["prompt"], read(self.root / preview["details"])[0]["prompt"])
+            self.assertEqual(card["inputs"][0][0], "input/" + OWN)
             args.submit = preview["preview"]
             approval = {
                 "scope": "wrong",
@@ -1202,6 +1207,20 @@ class Studio(unittest.TestCase):
             self.assertEqual(result["status"], "candidate")
             self.assertEqual(send.call_args.args[1], "/v1/images/edits")
             self.assertIn(b"image[]", send.call_args.args[2])
+            from zipfile import ZipFile
+
+            from handoff import handoff
+
+            token = result["token"]
+            ready = Path(result["ready"]["file"])
+            self.assertEqual(ready.read_bytes(), (self.root / result["file"]).read_bytes())
+            self.assertFalse((self.root / "reports/collection").exists())
+            self.assertFalse((self.a / "series_reviews.json").exists())
+            package = handoff(self.root, [token], confirmation="user selected first")
+            with ZipFile(package["archive"]) as z:
+                self.assertEqual(z.namelist(), [ready.name])
+                self.assertEqual(z.read(ready.name), ready.read_bytes())
+            self.assertFalse((self.a / "decisions.json").exists())
             self.assertEqual(read(ledger)["prior"]["status"], "unknown")
             self.assertEqual(len(read(ledger)), 2)
             args.submit = None
@@ -1224,6 +1243,8 @@ class Studio(unittest.TestCase):
             )
             self.edit(slot, scene="changed")
             self.assertRaises(ValueError, deliver, self.root)
+            self.assertRaises(ValueError, handoff, self.root, [token], confirmation="old")
+            send.assert_called_once()
 
     def test_independent_listing_designs(self):
         self.reference_plan(["lifestyle", "lifestyle", "detail"])
