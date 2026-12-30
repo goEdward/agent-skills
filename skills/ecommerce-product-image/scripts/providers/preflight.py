@@ -54,7 +54,9 @@ def pilot_for(plan, slot):
         if k.startswith("A-PLUS") == (group == "aplus")
     }
     choice = plan.get("pilots", {}).get(group) or (
-        "MAIN" if group == "listing" and "MAIN" in shots else next(
+        "MAIN"
+        if group == "listing" and "MAIN" in shots
+        else next(
             (k for k, v in shots.items() if v["kind"] == "lifestyle"), next(iter(shots))
         )
     )
@@ -111,6 +113,7 @@ def validate_batch(root, requests, entries, parallel):
         requests and len({r[0] for r in requests}) == len(requests),
         "duplicate or empty batch",
     )
+    require(len({r[1]["slot"] for r in requests}) == len(requests), "duplicate shot")
     plan = read(root / "analysis/image_plan.json")
     reviews = root / "analysis/series_reviews.json"
     reviews = read(reviews) if reviews.exists() else {}
@@ -161,16 +164,30 @@ def validate_batch(root, requests, entries, parallel):
             ),
             "original product photos required",
         )
-        if slot == pilot:
+        if slot == pilot or (base == pilot and "use_style" in row):
+            declared = [
+                pilot,
+                *[f"{pilot}~{i}" for i in range(2, len(row.get("variants") or []) + 1)],
+            ]
             require(
-                len(requests) == 1 and not info.get("visual_anchor"),
+                (
+                    len(requests) == 1
+                    or (
+                        "use_style" in row
+                        and all(r[1]["slot"] in declared for r in requests)
+                    )
+                )
+                and not info.get("visual_anchor")
+                and not info.get("pilot_review"),
                 "submit one pilot first",
             )
         else:
-            key = info.get("visual_anchor", {}).get("token")
+            key = (info.get("visual_anchor") or info.get("pilot_review", {})).get(
+                "token"
+            )
             require(
                 key
-                and entries.get(key, {}).get("slot") == pilot
+                and entries.get(key, {}).get("slot", "").split("~")[0] == pilot
                 and reviews.get(key, {}).get("approved") is True,
                 "missing approved pilot for this group",
             )

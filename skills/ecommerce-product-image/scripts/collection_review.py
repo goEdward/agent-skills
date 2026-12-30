@@ -31,6 +31,9 @@ def board(root):
     plan = read(root / "analysis/image_plan.json")
     slots = plan["shots"]
     require(slots, "empty plan")
+    weights = WEIGHTS.copy()
+    if all(row.get("use_style") is False for row in slots.values()):
+        weights["identity"] += weights.pop("cohesion")
     dest = root / "reports/collection"
     dest.mkdir(parents=True, exist_ok=True)
     cols = min(4, len(slots))
@@ -38,8 +41,9 @@ def board(root):
     draw = ImageDraw.Draw(sheet)
     font = ImageFont.load_default(size=20)
     data = {}
+    cache = {}
     for i, slot in enumerate(slots):
-        _, row = job(root, slot)
+        _, row = job(root, slot, cache=cache)
         x, y = i % cols * 390 + 10, i // cols * 420 + 8
         draw.text((x, y + 370), slot, fill="#56242b", font=font)
         path = root / "candidates/selection" / f"{slot}.jpg"
@@ -90,7 +94,7 @@ def board(root):
                 "id": key,
                 "market": cfg["market"],
                 "expected_labels": labels,
-                "scores": dict.fromkeys(WEIGHTS),
+                "scores": dict.fromkeys(weights),
                 "collection": dict.fromkeys(CHECKS) if len(slots) > 1 else {},
                 "features": dict.fromkeys(features),
                 "notes": "",
@@ -127,12 +131,13 @@ def board(root):
             not v
             or v["errors"]
             or not item["evidence"].strip()
-            or not all(item[t] is True for t in ("identity", "facts", "style"))
+            or not all(item[t] is True for t in ("identity", "facts"))
+            or (slots[k].get("use_style", True) and item["style"] is not True)
         ):
             issues.append(k)
     values = review["scores"]
     require(
-        set(values) == set(WEIGHTS)
+        set(values) == set(weights)
         and all(
             v is None or (type(v) == int and 0 <= v <= 100) for v in values.values()
         ),
@@ -141,7 +146,7 @@ def board(root):
     total = (
         None
         if None in values.values()
-        else sum(values[k] * w for k, w in WEIGHTS.items()) / 100
+        else sum(values[k] * w for k, w in weights.items()) / 100
     )
     passed = (
         not issues

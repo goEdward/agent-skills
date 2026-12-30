@@ -35,8 +35,8 @@ def candidate(root, token, record):
     return f
 
 
-def image_source(root, key):
-    if key == "overview":
+def image_source(root, key, *, assets_only=False):
+    if not assets_only and key == "overview":
         overview = root / "reports/collection/overview.jpg"
         require(
             overview.is_file()
@@ -48,7 +48,8 @@ def image_source(root, key):
     files = optional(root, "analysis/asset_manifest.json").get("files", {})
     if key in files:
         require(
-            len(Path(key).parts) == 2
+            not optional(root, "rights.json").get(key, {}).get("blocked")
+            and len(Path(key).parts) == 2
             and Path(key).name not in (".", "..")
             and key.split("/")[0]
             in ("competitor_refs", "self_photos", "supplier_photos"),
@@ -61,6 +62,7 @@ def image_source(root, key):
             "asset changed",
         )
         return file, 1200 if key.startswith("competitor_refs/") else 1600
+    require(not assets_only, "unknown project image key")
     entries = optional(root, "logs/live.json")
     if key not in entries:
         valid_slot(key)
@@ -177,7 +179,15 @@ def render_preview(file, edge, maximum, crop, detail, native):
 
 
 def preview(
-    root, keys, crop=None, repeat=False, detail=False, native=False, texture=False
+    root,
+    keys,
+    crop=None,
+    repeat=False,
+    detail=False,
+    native=False,
+    texture=False,
+    *,
+    external=None,
 ):
     from preview_budget import issue
 
@@ -191,7 +201,11 @@ def preview(
     history = optional(root, "reports/preview/index.json")
     candidates = []
     for key in keys:
-        file, edge = image_source(root, key)
+        if external is None:
+            file, edge = image_source(root, key)
+        else:
+            file = external[key]
+            edge = 1200 if key.startswith("competitor_refs/") else 1600
         maximum = 300_000 if edge == 1200 else 500_000
         if detail or crop:
             edge, maximum = 2000, 800_000
@@ -199,7 +213,10 @@ def preview(
             edge, maximum = TEXTURE_EDGE, 1_500_000
         if native:
             edge, maximum = None, 3_000_000
-        stamp = digest(["review-v3", sha(file), edge, crop, maximum, detail])
+        fingerprint = sha(file)
+        if external is not None:
+            require(key.split("/")[1] == fingerprint, "image changed during intake")
+        stamp = digest(["review-v3", fingerprint, edge, crop, maximum, detail])
         record = history.get(stamp, {})
         out = folder / (stamp + (".png" if record.get("format") == "png" else ".jpg"))
         require(not out.is_symlink(), "invalid preview file")
@@ -228,7 +245,13 @@ def preview(
             }
             history[stamp] = record
         candidates.append(
-            dict(record, input=key, source=file.relative_to(root).as_posix())
+            dict(
+                record,
+                input=key,
+                source=file.name
+                if external is not None
+                else file.relative_to(root).as_posix(),
+            )
         )
     save(folder / "index.json", history)
     return issue(root, candidates, repeat)
@@ -274,10 +297,12 @@ def resume(root):
                 "file": r["file"],
                 "base": r.get("edit_source", {}).get("token"),
                 "anchor": r.get("visual_anchor", {}).get("token"),
+                "pilot_review": r.get("pilot_review", {}).get("token"),
                 "changes": r.get("corrections", {}),
                 "keep": r.get("preserve", []),
             }
         )
+    pending = optional(root, "analysis/feature_review.json")
     pilots = {}
     for token, review in approvals.items():
         r = entries.get(token, {})
@@ -285,13 +310,16 @@ def resume(root):
             review.get("approved") is True
             and r
             and r.get("sha256") == review.get("sha256")
+            and review.get("approved_for", review.get("anchor_for"))
+            in ("listing", "aplus")
+            and token not in pending
             and token not in damaged
             and r.get("status") == "candidate"
             and checks.get(token, {}).get("verdict") in (None, "pass")
         ):
-            pilots[r["slot"]] = {
+            pilots[r["slot"].split("~")[0]] = {
                 "token": token,
-                "group": review.get("anchor_for"),
+                "group": review.get("approved_for", review.get("anchor_for")),
                 "upload_recorded": bool(review.get("upload_to")),
             }
     slots = {}
@@ -299,10 +327,16 @@ def resume(root):
     for key, row in plan.get("shots", {}).items():
         versions = history.get(key, [])
         latest = versions[-1] if versions else {}
-        good = [v["token"] for v in versions if v["status"] == "pass"]
+        good = [
+            v["token"]
+            for v in versions
+            if v["status"] == "pass" and v["token"] not in pending
+        ]
         status = latest.get("status", "not_generated")
         if (
-            pilots.get(key, {}).get("token") == latest.get("token")
+            key in pilots
+            and pilots[key]["token"]
+            == working.get(key, {}).get("token", latest.get("token"))
             and latest
             and status == "review"
         ):
@@ -313,6 +347,9 @@ def resume(root):
             for v in versions
         ):
             current = None
+        if current in pending or (not current and latest.get("token") in pending):
+            current = None
+            status = "review"
         if status == "regression":
             status = "restored" if current else ("restore" if good else "revise")
         slots[key] = {
@@ -347,6 +384,7 @@ def resume(root):
     planned = sum(len(directions(row)) for row in plan.get("shots", {}).values())
     summary = {
         "preview_budget": preview_usage(root),
+        "fact_reviews": len(pending),
         "first_pass": {
             "planned": planned,
             "suggested_total": planned,
@@ -362,6 +400,7 @@ def resume(root):
             if key in slots
             and key != pilot_for(plan, key)
             and not versions[-1]["anchor"]
+            and not versions[-1]["pilot_review"]
         ],
         "sku": root.name,
         "requests": len(entries),
@@ -381,7 +420,9 @@ def resume(root):
         {
             **summary,
             "history": history,
-            "user_packages": [read(p) for p in (root / "reports").glob("selection-*.json")],
+            "user_packages": [
+                read(p) for p in (root / "reports").glob("selection-*.json")
+            ],
             "decisions": checks,
             "selections": [read(p) for p in (root / "reports").glob("choice-*.json")],
             "plan": plan,
@@ -404,11 +445,13 @@ def decide(root, token, verdict, evidence, regressions=()):
     record = entries[token]
     candidate(root, token, record)
     checks = optional(root, "analysis/decisions.json")
+    pending = optional(root, "analysis/feature_review.json")
     prior = [
         t
         for t, r in entries.items()
         if r["slot"] == record["slot"]
         and t != token
+        and t not in pending
         and checks.get(t, {}).get("verdict") == "pass"
         and checks[t]["sha256"] == r.get("sha256")
     ]
@@ -422,6 +465,7 @@ def decide(root, token, verdict, evidence, regressions=()):
             entry = entries.get(t, {})
             if (
                 t != token
+                and t not in pending
                 and entry.get("slot") == record["slot"]
                 and approval.get("approved") is True
                 and checks.get(t, {}).get("verdict") in (None, "pass")
@@ -448,7 +492,17 @@ def decide(root, token, verdict, evidence, regressions=()):
         "regressions": list(regressions),
         "omitted": sorted(missing),
     }
+    if verdict == "pass":
+        from features import relevant
+
+        row = read(root / "analysis/image_plan.json")["shots"][
+            record["slot"].split("~")[0]
+        ]
+        checks[token]["facts"] = digest(relevant(root, row))
     save(root / "analysis/decisions.json", checks)
+    if token in pending:
+        del pending[token]
+        save(root / "analysis/feature_review.json", pending)
     if verdict == "pass":
         selected = optional(root, "analysis/working_versions.json")
         selected[record["slot"].split("~")[0]] = {

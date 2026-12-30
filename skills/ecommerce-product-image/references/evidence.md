@@ -4,7 +4,18 @@
 
 每个 SKU 新建独立目录。当前文件夹有混杂图片时只读原件，用复制方式把已知来源的单张静态 JPEG、PNG、WebP、TIFF、BMP 放进对应子目录。来源不明的先放 supplier_photos 并标注 unknown，绝不能凭清晰度认作自有。未授权的联网对象优先原地分析，保留脱敏链接与文字笔记。不得扫描其他项目。父品只作关联，每种颜色独立目录、授权、实拍和档案。未明确同意不共享素材。
 
-`init` 创建目录及空档案，也可针对只有 input 的目录初始化。目录名必须等于 sku。之后输入只读，不重编码原件。脚本不接受软硬链接或嵌套文件夹。忽略点文件。手机 HEIC、RAW、多帧或无配置的 CMYK 先用可信本地软件制作 sRGB 派生副本，保留原件，记录方向、色卡和转换。把用户明确给出的规格写入 input/product_info.json 的 confirmed（初次建档时填写，后续更正先在项目留档备份）。已有用户原始资料不得直接改写。
+建档前在仓库外指定独立私有目录 P。按来源分别执行以下命令。
+
+```text
+python scripts/product.py -p P peek 实拍目录 --kind self_photos
+python scripts/product.py -p P peek 实拍目录 --kind self_photos --offset 2
+python scripts/product.py -p P peek 单张图片 --kind self_photos --native --crop 左 上 右 下
+python scripts/product.py -p P image-note 来源键 --fact shape=round --uncertain count --evidence "front view"
+```
+
+只读取明确指定的文件和目录直接子图，按内容去重。每次最多两张，按 next_offset 继续，局部一次一张。供应商或未知来源用默认 supplier_photos，竞品用 competitor_refs。来源键取自 previews 的 input。预览与观察缓存在 P/.intake，不复制原图。使用同一 P，按实际来源复制到 input 后运行 init，后补素材用 scan。改名不影响继承，类别或字节变化时重新核实。预览预算延续。观察不自动签署原图核验、商业编辑或上传许可。未被禁用的供应商和竞品图可本地记笔记，竞品禁止外发。
+
+`init` 创建目录及空档案，也可针对只含 input 和预览缓存的目录初始化。目录名必须等于 sku。之后输入只读，不重编码原件。脚本不接受软硬链接或嵌套文件夹。忽略点文件。手机 HEIC、RAW、多帧或无配置的 CMYK 先用可信本地软件制作 sRGB 派生副本，保留原件，记录方向、色卡和转换。把用户明确给出的规格写入 input/product_info.json 的 confirmed（初次建档时填写，后续更正先在项目留档备份）。已有用户原始资料不得直接改写。
 
 | input 内目录 | 使用边界 |
 |---|---|
@@ -75,4 +86,6 @@ user 值逐字取自 confirmed，photo 只取自本人实拍可见证据。其�
 
 已建计划时，用 `feature material "coated paper" --status confirmed --source user --evidence "user confirmed material"` 记录跨画面的事实。依据实拍时 source 用 photo，evidence 必须给出已入档的 self_photos 文件键。仅把获准传输的英文属性写入值，依据和原始记录留在本地。仅本张的构图、亮度和位置按[连续修改](production.md#同图连续修改)处理。
 
-同一个属性沿用原键。confirmed 覆盖旧判断，approximate 保留估计或范围，unknown 撤回旧断言。局部重复单元不能证明整段固定数量或间隔。原记录保留，analysis/feature_updates.json 中同名更正优先，更新会改变授权范围及整套复核表。复核每个受影响槽的场景、标注、旧修改项和实拍依据，清掉冲突文字。脚本无法自动识别自由文本中的冲突。按影响重新预览，用户已说明的事实不重复问，不自动重做历史候选。
+同一个属性沿用原键。confirmed 覆盖旧判断，approximate 保留估计或范围，unknown 撤回旧断言。局部重复单元不能证明整段固定数量或间隔。原记录保留，analysis/feature_updates.json 中同名更正优先，更新会改变授权范围及整套复核表。复核每个受影响槽的场景、标注、旧修改项和实拍依据，清掉冲突文字。实际用户确认优先于实拍推断，后者不能直接覆盖用户确认。供应商说法与推断单独记录。
+
+用户更正时只查本地分镜、账本和必要的历史设计记录，返回 check_shots、candidates_to_review 和明细路径。数量、外形、尺寸、连接、材质、颜色、原印等核心属性覆盖全套。采用 art_direction 并明确列出 fact_keys 的无标注分镜，可排除未引用的非核心属性。有标注、无明确范围或缺少可靠旧记录时保守复核。用实拍作更正依据时额外核对指定原件哈希。脚本无法自动识别自由文本中的冲突。需要时只查看相关条目和局部。待核候选不能作为首样、底图、恢复版本或打包选片。用 `decide TOKEN pass --evidence "核对依据"` 逐个记录已核版本，未通过用 revise 或 regression 作为判定值。按影响重新预览，用户已说明的事实不重复问，不自动重做历史候选。

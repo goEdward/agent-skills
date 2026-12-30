@@ -139,7 +139,7 @@ def init(root):
     require(not (root / "state.json").exists(), "already initialized")
     require(
         not root.exists()
-        or all(x.name in ("input", ".studio.lock") for x in root.iterdir()),
+        or all(x.name in ("input", ".studio.lock", ".intake") for x in root.iterdir()),
         "use a fresh SKU directory with input/ only",
     )
     if (root / "input/product_info.json").exists():
@@ -162,6 +162,9 @@ def init(root):
         "output",
     ]:
         (root / sub).mkdir(parents=True, exist_ok=True)
+    staged = root / ".intake/reports/preview"
+    if staged.is_dir():
+        staged.rename(root / "reports/preview")
     info = root / "input/product_info.json"
     if not info.exists():
         save(
@@ -249,6 +252,11 @@ def scan(root):
             files[key] = {"sha256": h, "error": type(e).__name__}
     manifest = {"sku": root.name, "files": files, "revision": digest([info, assets])}
     save(a / "asset_manifest.json", manifest)
+    inherited = 0
+    if (root / ".intake").exists():
+        from intake import inherit
+
+        inherited = inherit(root, files)
     defaults = {
         "product_identity": {
             "sku": root.name,
@@ -289,6 +297,7 @@ def scan(root):
     return {
         "revision": manifest["revision"],
         "count": len(files),
+        "inherited_notes": inherited,
         "errors": [k for k, v in files.items() if "error" in v],
         "changed": sorted(
             k for k in set(old) | set(files) if old.get(k) != files.get(k)
@@ -613,15 +622,21 @@ def plan(root, kinds=None, sequence=False):
     return [k for k, v in rows.items() if v["kind"] != "a-plus"]
 
 
-def job(root, slot):
+def job(root, slot, *, cache=None):
     valid_slot(slot)
-    s = snapshot(root)
+    # One snapshot per read-only phase. Submission preflight owns a fresh cache.
+    key = ("snapshot", root)
+    if cache is None:
+        cache = {}
+    if key not in cache:
+        cache[key] = snapshot(root)
+    s = cache[key]
     plan = read(root / "analysis/image_plan.json")
     require(plan["profile"] == digest(s), "profile changed; replan")
     from features import apply
 
-    s = apply(root, s)
     row = plan["shots"][slot]
+    s = apply(root, s, row)
     require(row["ready"] is True, "finish shot design and set ready")
     require((slot == "MAIN") == (row["kind"] in HERO), "main slot mismatch")
     require(row["kind"] in read(HOME / "templates/shots.json"), "unknown kind")
@@ -735,6 +750,10 @@ def prompt(root, slot, s, row):
         if labels
         else "No text, watermark or overlays."
     )
+    if "use_style" in row:
+        lettering = "Preserve original physical markings exactly. " + (
+            lettering if labels else "No added text, watermark or overlays."
+        )
     modules = {
         "Product identity": s["facts"]
         if not bg
@@ -775,25 +794,17 @@ def prompt(root, slot, s, row):
     data = "\n".join(
         k + ": " + json.dumps(v, ensure_ascii=False) for k, v in modules.items()
     )
+    series_style = (
+        s["brief"].get("series_style", "")
+        if not row.get("isolated") and row.get("use_style", True)
+        else ""
+    )
     if row.get("art_direction"):
         require(not bg or not row.get("roles"), "background is text only")
-        protected = (
-            "shape",
-            "width",
-            "height",
-            "length",
-            "depth",
-            "dimensions",
-            "size",
-            "aspect",
-            "material",
-            "color",
-            "texture",
-            "component_count",
-            "print_direction",
-            "side_finishes",
-            "construction",
-        )
+        from features import CORE, IDENTITY
+
+        protected = IDENTITY if "use_style" in row else CORE
+
         keys = dict.fromkeys(
             [
                 *(
@@ -803,6 +814,10 @@ def prompt(root, slot, s, row):
                 ),
                 *(k for k in protected if k in s["facts"]),
             ]
+        )
+        require(
+            bg or all(k in s["facts"] for k in keys),
+            "resolve missing fact_keys before preview",
         )
         facts = [] if bg else [f"{k}: {s['facts'][k]}" for k in keys]
         refs = (
@@ -825,17 +840,23 @@ def prompt(root, slot, s, row):
             row.get("camera", "") if row.get("_use_composition") else "",
             row.get("lighting", "") if row.get("_use_composition") else "",
             row.get("layout", "") if row.get("_use_composition") else "",
-            s["brief"].get("series_style", "") if not row.get("isolated") else "",
+            series_style,
             row.get("repair", ""),
             lettering,
         ]
         data = "\n".join(line.strip() for line in lines if line.strip())
-    elif not row.get("isolated") and s["brief"].get("series_style"):
-        data += "\nSeries style: " + s["brief"]["series_style"]
+    elif series_style:
+        data += "\nSeries style: " + series_style
     if row.get("_use_composition"):
         if row["kind"] == "detail":
-            data += "\nTight detail crop of the specified area only. No full-scene replica of the pilot."
-        if row["kind"] in ("detail", "contents", "dimensions"):
+            data += "\nTight detail crop of the specified area only."
+            if "use_style" not in row:
+                data += " No full-scene replica of the pilot."
+        if "use_style" not in row and row["kind"] in (
+            "detail",
+            "contents",
+            "dimensions",
+        ):
             data += "\nPilot supplies product appearance only. Follow this shot's framing. Exclude unrelated pilot props and background."
         if row.get("measurement_lines"):
             lines = row["measurement_lines"]
@@ -852,7 +873,9 @@ def prompt(root, slot, s, row):
         data += "\nDeliver one complete finished image with the actual product. Preserve construction, side-specific finishes, colors and relative scale."
         if row["kind"] in ("main", "white"):
             data += "\nPure white background. Show only included items, entirely visible. No props or added text."
-    if row.get("_anchor_index"):
+    if row.get("_anchor_index") and "use_style" in row:
+        data += f"\nImage {row['_anchor_index']} is an optional lighting reference only. Original product photos control all product details. Do not copy generated defects, props, layout or text."
+    elif row.get("_anchor_index"):
         data += f"\nImage {row['_anchor_index']} is the approved generated visual reference. Match its product color rendering, finish and photographic style closely. Earlier original photos control identity, geometry, material, count, connections, dimensions and every factual conflict. Follow this shot's own layout and lighting. Do not copy the reference background, props, framing, text or defects."
     if row.get("variant_direction"):
         data += "\nShot direction: " + row["variant_direction"]

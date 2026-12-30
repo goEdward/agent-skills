@@ -24,7 +24,11 @@ def location(root):
             / digest(session)
         )
         return folder, "session"
-    return task_root(root.resolve()) / "reports" / "preview", "task"
+    root = root.resolve()
+    if root.name == ".intake" and task_root(root.parent) != root.parent:
+        # Before init, child versions already share their parent task's budget.
+        root = root.parent
+    return task_root(root) / "reports" / "preview", "task"
 
 
 def summary(scope, used):

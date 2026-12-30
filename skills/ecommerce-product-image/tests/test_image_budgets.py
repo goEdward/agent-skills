@@ -92,6 +92,10 @@ class ImageBudgets(unittest.TestCase):
         with patch.dict(os.environ, {"CODEX_THREAD_ID": ""}):
             child = self.root / "versions" / "new" / self.root.name
             self.assertEqual(
+                preview_budget.location(self.root),
+                preview_budget.location(child / ".intake"),
+            )
+            self.assertEqual(
                 preview_budget.location(self.root), preview_budget.location(child)
             )
             self.assertEqual(preview_budget.usage(child)["scope"], "task")

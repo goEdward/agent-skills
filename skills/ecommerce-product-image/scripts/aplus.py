@@ -115,10 +115,11 @@ def build_pages(root, out):
     plan = read(root / "analysis/image_plan.json")
     groups, copy = {}, {}
     cfg = config(root)
+    cache = {}
     for slot, item in plan["shots"].items():
         if item["kind"] != "a-plus":
             continue
-        _, row = job(root, slot)
+        _, row = job(root, slot, cache=cache)
         validate(row)
         require(row["alt"].strip(), "describe the image for accessible copy")
         path = root / "candidates/selection" / (slot + ".jpg")

@@ -46,7 +46,8 @@ def profile(provider=None):
     spec = settings["providers"][name]
     relay = settings["providers"][settings["default"]]["base_url"] or spec["base_url"]
     require(
-        spec["enabled"] is True and valid_origin(spec["base_url"]) == valid_origin(relay),
+        spec["enabled"] is True
+        and valid_origin(spec["base_url"]) == valid_origin(relay),
         "only the configured default image relay is allowed",
     )
     if alternate:
@@ -150,8 +151,7 @@ def send(spec, path, body, content_type="application/json", *, permit=None):
 
 
 def verified_path(root, s, k, origin):
-    is_competitor = k.startswith("competitor_refs/")
-    path = asset(root, s, k, "reference" if is_competitor else "product")
+    path = asset(root, s, k, "product")
     h = s["hashes"][k]
     grant = s["rights"].get(k, {})
     require(
@@ -159,8 +159,7 @@ def verified_path(root, s, k, origin):
         "missing hash-bound upload consent",
     )
     require(
-        is_competitor
-        or not any(
+        not any(
             v == h and n.startswith("competitor_refs/") for n, v in s["hashes"].items()
         ),
         "competitor image cannot be disguised as a product photo",
@@ -340,71 +339,76 @@ def directions(row, *, legacy=False):
     return values
 
 
-def visual_anchor(root, slot, name, spec, cache, *, editing=False):
-    """Return only a directly approved, unanchored pilot from this project."""
-    from project import valid_slot
+def pilot_reference(root, slot, row, name, spec, cache):
+    """Return the approved candidate and whether its pixels may be attached."""
+    from recovery import optional
+    from selection import eligible, verify_selection
 
-    path = root / "analysis/series_reviews.json"
-    if not path.exists():
-        return None
+    from providers.preflight import pilot_for
+
     group = "aplus" if slot.startswith("A-PLUS") else "listing"
     active = [
         (token, review)
-        for token, review in read(path).items()
-        if review.get("anchor_for") == group
+        for token, review in optional(root, "analysis/series_reviews.json").items()
+        if review.get("approved_for", review.get("anchor_for")) == group
     ]
     if not active:
-        return None
-    require(len(active) == 1, "select exactly one approved visual anchor")
+        return None, False
+    require(len(active) == 1, "select exactly one approved pilot")
     token, review = active[0]
     require(re.fullmatch("[a-f0-9]{64}", token), "invalid pilot token")
-    entry = read(root / "logs/live.json")[token]
-    pilot = valid_slot(entry["slot"])
-    require(pilot.startswith("A-PLUS") == (group == "aplus"), "wrong pilot group")
-    if slot == pilot:
-        return None
-    from recovery import optional
-
-    verdict = optional(root, "analysis/decisions.json").get(token, {}).get("verdict")
-    require(verdict in (None, "pass"), "rejected pilot")
+    entries = read(root / "logs/live.json")
+    entry = entries[token]
+    plan = read(root / "analysis/image_plan.json")
+    base = slot.split("~")[0]
+    pilot = pilot_for(plan, base)
+    if base == pilot and (slot == pilot or "use_style" in row or "~" in entry["slot"]):
+        return None, False
     require(
-        entry.get("status") == "candidate"
-        and entry.get("protected_pixels_match") is not False
-        and entry.get("references")
-        and not entry.get("visual_anchor")
+        entry["slot"].split("~")[0] == pilot
         and review.get("approved") is True
-        and str(review.get("notes") or "").strip(),
-        "approve an original pilot with evidence",
+        and str(review.get("notes") or "").strip()
+        and entry["sha256"] == review.get("sha256"),
+        "approve a current pilot with evidence",
     )
-    same_model = entry["provider"] == name and entry["model"] == spec["model"]
-    allowed = review.get("edit_models", [])
-    require(
-        (
-            same_model
-            or (editing and isinstance(allowed, list) and spec["model"] in allowed)
+    eligible(root, token, entry)
+    use = row.get(
+        "use_style", review.get("anchor_for") == group and "approved_for" not in review
+    )
+    require(type(use) is bool, "use_style must be boolean")
+    if use:
+        allowed = review.get("edit_models", [])
+        require(
+            not entry.get("visual_anchor")
+            and review.get("anchor_for") == group
+            and entry["origin"] == review.get("upload_to") == spec["base_url"]
+            and (
+                (entry["provider"] == name and entry["model"] == spec["model"])
+                or (
+                    row.get("revision")
+                    and isinstance(allowed, list)
+                    and spec["model"] in allowed
+                )
+            ),
+            "pilot model or upload consent mismatch",
         )
-        and entry["origin"] == review.get("upload_to") == spec["base_url"],
-        "pilot model or upload consent mismatch",
-    )
-    key = (token, review["sha256"])
-    if key in cache:
-        return cache[key]
-    file = f"candidates/live/{pilot}-{token}.png"
-    candidate = root / file
-    require(
-        entry["file"] == file
-        and candidate.resolve() == root.resolve() / file
-        and candidate.is_file()
-        and candidate.stat().st_nlink == 1
-        and sha(candidate) == entry["sha256"] == review.get("sha256"),
-        "approved pilot changed",
-    )
-    original = prepare(root, pilot, selector(entry), original=True)
-    require(
-        original[0] == token and original[5] == entry["size"], "pilot design changed"
-    )
-    cache[key] = {"token": token, "sha256": entry["sha256"], "file": file}
-    return cache[key]
+    key = ("approved", token, entry["sha256"])
+    if key not in cache:
+        if "recipe_hash" in entry or "use_style" in plan["shots"][pilot]:
+            verify_selection(root, token, entries, plan, cache)
+        else:
+            from recovery import candidate
+
+            candidate(root, token, entry)
+            original = prepare(
+                root, entry["slot"], selector(entry), original=True, anchor_cache=cache
+            )
+            require(
+                original[0] == token and original[5] == entry["size"],
+                "pilot design changed",
+            )
+        cache[key] = {"token": token, "sha256": entry["sha256"], "file": entry["file"]}
+    return cache[key], use
 
 
 def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
@@ -428,7 +432,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     name, spec = profile(provider)
     base, sep, index = slot.partition("~")
     require(not sep or index in ("2", "3"), "invalid variant")
-    s, row = job(root, base)
+    s, row = job(root, base, cache=anchor_cache)
     compact = version >= 2
     choices = directions(row, legacy=not compact)
     n = int(index or "1")
@@ -458,14 +462,17 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "extra inputs unsupported",
     )
     refs = [] if route == "B" else [row["source"], *row["roles"]]
-    require(not refs or cfg["allow_upload"] is True, "uploads disabled")
-    anchor = (
-        None
-        if original or not refs
-        else visual_anchor(
-            root, slot, name, spec, anchor_cache, editing=bool(row.get("revision"))
-        )
+    require(
+        all(k.startswith(("self_photos/", "supplier_photos/")) for k in refs),
+        "competitors are for local analysis only",
     )
+    require(not refs or cfg["allow_upload"] is True, "uploads disabled")
+    pilot, use_style = (
+        (None, False)
+        if original or not refs
+        else pilot_reference(root, slot, row, name, spec, anchor_cache)
+    )
+    anchor = pilot if use_style else None
     target_image = None
     if "revision" in row:
         from revisions import edit_source
@@ -593,7 +600,9 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
             if name == "gemini":
                 info["mask_mode"] = "gemini_hard"
                 info["mask_file"] = row["edit_mask"]["file"]
-                info["image_size"] = params["generationConfig"]["imageConfig"]["imageSize"]
+                info["image_size"] = params["generationConfig"]["imageConfig"][
+                    "imageSize"
+                ]
         info["edit_source"] = target_image
         info["corrections"] = row["revision"]["changes"]
         info["preserve"] = row["revision"]["keep"]
@@ -601,6 +610,8 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
             info["retired"] = row["revision"]["retired"]
     if anchor:
         info["visual_anchor"] = anchor
+    elif pilot:
+        info["pilot_review"] = {"token": pilot["token"], "sha256": pilot["sha256"]}
     if ratio != "1:1" or row["size"][0] != row["size"][1]:
         info.update(ratio=ratio, focus=focus, target=row["size"])
     # Bind the actual encoded references without the random multipart boundary.
@@ -768,18 +779,21 @@ def dispatch(root, requests, entries, parallel):
     from providers.preflight import validate_batch
 
     validate_batch(root, requests, entries, parallel)
-    plan_path = root / "analysis/image_plan.json"
-    if plan_path.exists():
-        plan = read(plan_path)
-        for token, info, *_ in requests:
-            slot = info["slot"].split("~")[0]
-            require(re.fullmatch("[a-f0-9]{64}", token), "invalid request token")
-            save(
-                root / "reports/recipes" / (token + ".json"),
-                {"shot": plan["shots"][slot], "profile": plan["profile"]},
-            )
     with task_lock(root):
         check_batch(root, requests)
+        plan_path = root / "analysis/image_plan.json"
+        if plan_path.exists():
+            from selection import recipe
+
+            plan = read(plan_path)
+            recorded = []
+            for token, info, *tail in requests:
+                slot = info["slot"].split("~")[0]
+                require(re.fullmatch("[a-f0-9]{64}", token), "invalid request token")
+                record = recipe(root, plan, slot, token, info)
+                save(root / "reports/recipes" / (token + ".json"), record)
+                recorded.append((token, dict(info, recipe_hash=digest(record)), *tail))
+            requests = recorded
         try:
             _run_waves(root, requests, entries, parallel, permit=_CHECKED)
         finally:
@@ -889,26 +903,52 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     pending = []
     completed = {}
     tokens = []
-    first_anchor = None
     waiting = []
+    if path.exists():
+        from providers.preflight import pilot_for
+
+        design = read(path)
+        pilot = pilot_for(design, slots[0])
+        group = "aplus" if pilot.startswith("A-PLUS") else "listing"
+        selected = [
+            key
+            for key, review in reviews.items()
+            if review.get("approved_for", review.get("anchor_for")) == group
+            and review.get("approved") is True
+            and entries.get(key, {}).get("slot", "").split("~")[0] == pilot
+        ]
+        if (
+            mode == "smart"
+            and selected
+            and "use_style" in rows[pilot]
+            and slots[0] == pilot
+        ):
+            rest = [k for k in slots if k.split("~")[0] != pilot]
+            if rest:
+                slots = rest
+    else:
+        pilot = slots[0]
+        selected = []
+    first_is_pilot = slots[0] == pilot
+    multi_pilot = (
+        mode == "smart"
+        and first_is_pilot
+        and path.exists()
+        and "use_style" in rows[pilot]
+        and len(directions(rows[pilot])) > 1
+    )
+    if multi_pilot:
+        slots = [k for k in slots if k.split("~")[0] == pilot]
     # One preview or submission only. Never reuse cached bytes across approvals.
     options = {"anchor_cache": {}} if path.exists() else {}
     for slot in slots:
         req = prepare(root, slot, provider, **options)
         token = req[0]
-        if (
-            mode == "smart"
-            and path.exists()
-            and slot != slots[0]
-            and not req[1].get("edit_source")
-        ):
+        if mode == "smart" and path.exists() and slot.split("~")[0] != pilot:
             require(
-                req[1].get("visual_anchor", {}).get("token")
-                == (first_anchor or tokens[0]),
-                "lock the approved first shot as visual anchor before continuing",
+                req[1].get("visual_anchor") or req[1].get("pilot_review"),
+                "approve pilot first",
             )
-        if not tokens:
-            first_anchor = req[1].get("visual_anchor", {}).get("token")
         tokens.append(token)
         if token in entries:
             e = entries[token]
@@ -924,7 +964,10 @@ def series(root, slots, mode="smart", provider=None, submit=None):
             require(e["size"] == req[5], "size changed, resize cached file locally")
             completed[slot] = e["file"]
             if mode == "fine" or (
-                mode == "smart" and slot == slots[0] and not first_anchor
+                mode == "smart"
+                and first_is_pilot
+                and (slot == pilot or multi_pilot)
+                and not selected
             ):
                 review = reviews.get(token, {})
                 if (
@@ -940,7 +983,8 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         if (
             mode == "smart"
             and slot == slots[0]
-            and not first_anchor
+            and first_is_pilot
+            and not multi_pilot
             and (waiting or pending)
         ):
             break
@@ -1019,7 +1063,8 @@ def choose(root, token, evidence):
             re.fullmatch("[a-f0-9]{64}", token),
             "specify candidate token and evidence",
         )
-        record = read(root / "logs/live.json")[token]
+        ledger = read(root / "logs/live.json")
+        record = ledger[token]
         from recovery import optional
 
         decision = optional(root, "analysis/decisions.json").get(token, {})
@@ -1038,16 +1083,11 @@ def choose(root, token, evidence):
         )
         slot = record["slot"]
         base = slot.split("~")[0]
-        req = prepare(root, slot, selector(record))
-        require(
-            req[0] == token and req[5] == record["size"],
-            "candidate from different design",
+        from selection import verify_selection
+
+        path = verify_selection(
+            root, token, ledger, read(root / "analysis/image_plan.json"), {}
         )
-        require(
-            record["references"], "composite the product before selecting a background"
-        )
-        path = root / "candidates/live" / (slot + "-" + token + ".png")
-        require(sha(path) == record["sha256"], "candidate changed")
     folder = root / "candidates/selection"
     folder.mkdir(exist_ok=True)
     chosen = folder / (base + ".jpg")

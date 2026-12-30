@@ -17,7 +17,6 @@ from providers.live import (
     acknowledge,
     choose,
     reserve_switch,
-    selector,
     series,
 )
 from providers.task import usage
@@ -74,12 +73,15 @@ def api_plan(root, slots):
             continue  # Evidence-only legacy formats cannot be synthesized.
         row.update(
             route="C",
+            use_style=False,
             priority="standard",
             edit="Preserve the complete photographed product.",
         )
         if row["kind"] in ("main", "white"):
             row["isolated"] = True
-        if row["kind"] in ("main_lifestyle", "lifestyle") and row["scene"].startswith("Create an empty"):
+        if row["kind"] in ("main_lifestyle", "lifestyle") and row["scene"].startswith(
+            "Create an empty"
+        ):
             row["scene"] = (
                 "Show the actual product in use, with realistic support and scale."
             )
@@ -122,9 +124,9 @@ def api_series(root, args):
         entries = optional(root, "logs/live.json")
         require(
             any(
-                r.get("anchor_for") == group
+                r.get("approved_for", r.get("anchor_for")) == group
                 and r.get("approved") is True
-                and entries.get(t, {}).get("slot") == pilot
+                and entries.get(t, {}).get("slot", "").split("~")[0] == pilot
                 for t, r in reviews.items()
             ),
             f"review and approve pilot {pilot} first",
@@ -287,7 +289,7 @@ def api_series(root, args):
 
 def deliver(root):
     from project import sha
-    from providers.live import prepare
+    from selection import verify_selection
 
     review = board(root)
     require(review["status"] == "reviewed", "complete collection review")
@@ -297,42 +299,20 @@ def deliver(root):
         decision = read(path)
         choices[(decision["slot"], decision["sha256"])] = decision["token"]
     files = {}
-    from providers.preflight import pilot_for
-    from recovery import candidate, optional
-
     design = read(root / "analysis/image_plan.json")
-    decisions = optional(root, "analysis/decisions.json")
+    cache = {}
     from handoff import LIMIT
     from project import image_filename
 
     for index, slot in enumerate(design["shots"], 1):
         source = root / "candidates/selection" / (slot + ".jpg")
-        require(source.stat().st_size <= LIMIT, "oversized legacy JPEG: choose again before review")
+        require(
+            source.stat().st_size <= LIMIT,
+            "oversized legacy JPEG: choose again before review",
+        )
         token = choices[(slot, sha(source))]
-        record = ledger[token]
-        if record["slot"] != pilot_for(design, slot):
-            require(
-                record.get("visual_anchor", {}).get("token"),
-                "unanchored legacy image requires review",
-            )
-        decision = decisions.get(token, {})
-        require(
-            not decision
-            or (
-                decision.get("verdict") == "pass"
-                and decision.get("sha256") == record["sha256"]
-            ),
-            "rejected selection",
-        )
-        candidate(root, token, record)
-        require(
-            record["status"] == "candidate"
-            and record.get("protected_pixels_match") is not False
-            and record["references"]
-            and record["slot"].split("~")[0] == slot
-            and prepare(root, record["slot"], selector(record))[0] == token,
-            "stale API selection",
-        )
+        require(ledger[token]["slot"].split("~")[0] == slot, "wrong selection")
+        verify_selection(root, token, ledger, design, cache)
         files[image_filename(root, index)] = source
     out = root / "output" / digest([review["review"], list(files)])
     out.mkdir(exist_ok=True)
@@ -384,6 +364,34 @@ def run(args):
             args.same_view,
             args.exact,
         )
+    if cmd == "peek" or (
+        cmd in ("image-note", "image-notes") and not (root / "state.json").exists()
+    ):
+        require(
+            root.resolve() != Path.cwd().resolve(), "set -p to a private SKU directory"
+        )
+        with locked(root) as root:
+            if cmd == "peek":
+                from intake import peek
+
+                return peek(root, args)
+            from image_notes import list_notes, note_image
+
+            stage = root / ".intake"
+            require((stage / "issued.json").is_file(), "run peek first")
+            if cmd == "image-notes":
+                result = list_notes(stage, args.source)
+            else:
+                result = note_image(
+                    stage,
+                    args.source,
+                    args.fact,
+                    args.uncertain,
+                    args.evidence,
+                    args.update,
+                )
+            result["file"] = ".intake/" + result["file"]
+            return result
     require(cmd == "init" or (root / "state.json").is_file(), "initialize SKU first")
     with locked(root) as root:
         if cmd == "init":
@@ -406,6 +414,7 @@ def run(args):
                                 "task",
                                 "first_pass",
                                 "preview_budget",
+                                "fact_reviews",
                                 "next",
                                 "review",
                                 "without_candidate",
@@ -419,6 +428,10 @@ def run(args):
                 from revisions import restore
 
                 result = restore(root, args.token)
+            elif cmd == "confirm-pilot":
+                from selection import confirm_pilot
+
+                result = confirm_pilot(root, args.token, args.evidence, args.upload_to)
             elif cmd == "handoff":
                 from handoff import handoff
 
@@ -449,7 +462,7 @@ def run(args):
             elif cmd == "image-notes":
                 from image_notes import list_notes
 
-                result = list_notes(root)
+                result = list_notes(root, args.source)
             elif cmd == "feature":
                 from features import update
 
@@ -601,9 +614,10 @@ def run(args):
                 times = state.setdefault("command_seconds", {})
                 times[cmd] = times.get(cmd, 0) + elapsed
                 save(root / "state.json", state)
+                # A feature correction updates metadata only. Full resume verifies
+                # every image hash, so leave it for explicit recovery.
                 if cmd in (
                     "restore",
-                    "feature",
                     "revise",
                     "choose",
                     "decide",
@@ -640,7 +654,9 @@ def main(argv=None):
         "resume",
         "restore",
         "preview",
+        "peek",
         "handoff",
+        "confirm-pilot",
         "image-note",
         "image-notes",
         "feature",
@@ -674,6 +690,10 @@ def main(argv=None):
         if cmd == "resume":
             p.add_argument("--brief", action="store_true", default=True)
             p.add_argument("--full", dest="brief", action="store_false")
+        if cmd == "confirm-pilot":
+            p.add_argument("token")
+            p.add_argument("--evidence", required=True)
+            p.add_argument("--upload-to")
         if cmd == "handoff":
             p.add_argument("tokens", nargs="+")
             p.add_argument(
@@ -681,15 +701,26 @@ def main(argv=None):
                 metavar="USER_SELECTION",
                 help="Zip exactly the versions explicitly accepted by the user",
             )
-        if cmd == "preview":
+        if cmd == "peek":
+            p.add_argument(
+                "--kind",
+                choices=("self_photos", "supplier_photos", "competitor_refs"),
+                default="supplier_photos",
+            )
+            p.add_argument("--offset", type=int, default=0)
+        if cmd in ("preview", "peek"):
             p.add_argument("keys", nargs="+")
             p.add_argument("--crop", nargs=4, type=int)
             p.add_argument("--detail", action="store_true")
             p.add_argument("--native", action="store_true")
             p.add_argument(
-                "--texture", action="store_true", help="2560 px / 1.5 MB material review"
+                "--texture",
+                action="store_true",
+                help="2560 px / 1.5 MB material review",
             )
             p.add_argument("--repeat", action="store_true")
+        if cmd == "image-notes":
+            p.add_argument("--source")
         if cmd == "image-note":
             p.add_argument("source", help="project image key or candidate token")
             p.add_argument("--fact", action="append", default=[], metavar="FIELD=VALUE")

@@ -1411,15 +1411,8 @@ class Studio(unittest.TestCase):
             ),
             patch.object(live, "send", return_value=mock) as send,
         ):
-            peek = live.series(self.root, [slot], "fast")
-            self.assertEqual(peek["parallel"], 3)
-            self.assertEqual(len({r["prompt"] for r in peek["requests"]}), 3)
-            self.assertEqual(
-                peek["requests"][0]["references"], [OWN, extra, competitor]
-            )
-            self.assertEqual(peek["requests"][0]["references"][-1], competitor)
-            self.assertIn("shape: fixture", peek["requests"][0]["prompt"])
-            self.assertIn("Image 2: Finish only", peek["requests"][0]["prompt"])
+            with self.assertRaisesRegex(ValueError, "competitors are for local analysis"):
+                live.series(self.root, [slot], "fast")
             send.assert_not_called()
             from argparse import Namespace
 
@@ -1431,6 +1424,11 @@ class Studio(unittest.TestCase):
                 api_series(self.root, Namespace(command="generate", slot=slot))
             self.edit(slot, roles={extra: "Finish only"})
             peek = live.series(self.root, [slot], "fast")
+            self.assertEqual(peek["parallel"], 3)
+            self.assertEqual(len({r["prompt"] for r in peek["requests"]}), 3)
+            self.assertEqual(peek["requests"][0]["references"], [OWN, extra])
+            self.assertIn("shape: fixture", peek["requests"][0]["prompt"])
+            self.assertIn("Image 2: Finish only", peek["requests"][0]["prompt"])
             self.approve_scope("gemini", {"model": "sample", "base_url": origin})
             self.assertRaisesRegex(
                 ValueError,

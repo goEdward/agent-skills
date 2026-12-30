@@ -102,7 +102,7 @@ def storyboard(root, plan, requests):
 
 def handoff(root, tokens, *, confirmation=None):
     """Show exact tokens only. Never infer user approval from a successful render."""
-    from providers.preflight import pilot_for
+    from selection import verify_selection
 
     plan = read(root / "analysis/image_plan.json")
     entries = read(root / "logs/live.json")
@@ -116,9 +116,14 @@ def handoff(root, tokens, *, confirmation=None):
         tokens and len(set(tokens)) == len(tokens), "specify unique candidate tokens"
     )
     files = []
+    cache = {}
     for token in tokens:
         entry = entries[token]
-        source = candidate(root, token, entry)
+        source = (
+            verify_selection(root, token, entries, plan, cache)
+            if pack
+            else candidate(root, token, entry)
+        )
         slot = entry["slot"].split("~")[0]
         row = plan["shots"][slot]
         decision = decisions.get(token)
@@ -135,20 +140,6 @@ def handoff(root, tokens, *, confirmation=None):
             ),
             "rejected or superseded candidate",
         )
-        if pack:
-            # Reuse the local recipe validation used by strict delivery.
-            # No transport or provider credentials are used by prepare().
-            from providers.live import prepare, selector
-
-            require(
-                prepare(root, entry["slot"], selector(entry))[0] == token,
-                "selection no longer matches plan",
-            )
-            require(
-                slot == pilot_for(plan, slot)
-                or entry.get("visual_anchor", {}).get("token"),
-                "unanchored selection",
-            )
         require(entry["size"] == row["size"], "size changed")
         index = list(plan["shots"]).index(slot) + 1
         name = Path(image_filename(root, index))

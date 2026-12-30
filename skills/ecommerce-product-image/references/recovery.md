@@ -7,7 +7,7 @@
 1. 先运行 `resume --brief`。查看 task 的跨版本次数、未决数以及 request_timing 的有记录笔数、请求区间并集和首末跨度。请求区间包括本地处理，间隔不能全算模型等待或审核时间。再按需看 `resume` 返回的异常、首图复用记录和工作版本。完整记录见 reports/resume.json，按需读取单槽。对照 logs/live.json、候选文件及哈希。工具中断后先核实原进程是否仍在运行。没有运行中的制作任务才能处理遗留锁。
 2. 会话提交或审图返回 413 时，检查失败路径和时间。生图账本已有文件时，保留结果，从首个待核画面继续。减少本轮会话图片和日志，必要时换空白会话，仅交接项目目录、已核事实、当前任务和未决授权。不要重复贴历史原图或整份请求。会话体积包含历史和编码，单批预览限制不能保证一定低于上游限制。
 3. 若生图接口本身报错，按[账本与切换](providers.md)单独处理。记录接口类别、状态码、请求字节数和时间，不展示凭据、原始响应或图片编码。unknown 可能已收费，reserved 仍占用额度。检查授权与账本后只处理缺项。禁止把会话报错推断为生图失败，或因一次失败改用本地制图。
-4. review 表示已有结果待用户选择或按需检查，快速模式直接用 handoff 展示，不要求 AI 审图。user_packages 保存历次按用户选择生成的压缩包记录，without_candidate 表示缺可验证文件，先排除 unknown 和 damaged。unanchored 标记最新余图缺少基准记录。latest 是最近候选，current 是当前选用的工作版，best 是最近通过逐张复核的版本。还要核对实际展示给用户的图。历史审批不能替代本次提交校验。
+4. review 表示已有结果待用户选择或按需检查，快速模式直接用 handoff 展示，不要求 AI 审图。user_packages 保存历次按用户选择生成的压缩包记录，without_candidate 表示缺可验证文件，先排除 unknown 和 damaged。unanchored 标记最新余图缺少首样确认或旧版风格参考记录。fact_reviews 为待复核的历史候选数。latest 是最近候选，current 是当前选用的工作版，best 是最近通过逐张复核的版本。还要核对实际展示给用户的图。历史审批不能替代本次提交校验。
 
 ## 一次读图，多步复用
 
@@ -15,16 +15,17 @@
 
 ```bash
 python scripts/product.py -p P image-note self_photos/front.jpg --fact shape=rounded-shell --fact print=front-logo --uncertain underside --evidence "front and side photo"
-python scripts/product.py -p P image-notes
+python scripts/product.py -p P image-notes --source self_photos/front.jpg
+python scripts/product.py -p P image-note self_photos/front.jpg --update --uncertain count --evidence "partially hidden"
 ```
 
-分析规划先用 `image-notes`。当前哈希一致的素材不再重新展示。哈希变化时旧记录标为 stale，才重新读该素材并补一条当前观察。对生成候选用候选 token 作为来源。需要复核时只显示目标候选和能回答当前缺陷的原图局部。日志记录替代重复读图的上下文，不替代一次必要的真实视觉检查，也不证明图中看不到的事实。生图 API 每个授权请求仍可能需要商品参考图，这与对话中是否重新展示原图分开计数。
+优先用 `image-notes --source 文件键或候选标识` 只取相关观察与 product_updates。省略筛选会核对所有记录。用 `--update --uncertain count` 撤回该图旧数量，保留其他可见项。整件商品的更正另用 [feature](evidence.md#制作中更正商品事实)。当前哈希一致的素材不再重新展示。哈希变化时旧记录标为 stale，才重新读该素材并补一条当前观察。对生成候选用候选 token 作为来源。需要复核时只显示目标候选和能回答当前缺陷的原图局部。日志记录替代重复读图的上下文，不替代一次必要的真实视觉检查，也不证明图中看不到的事实。生图 API 每个授权请求仍可能需要商品参考图，这与对话中是否重新展示原图分开计数。
 
 返工前给单个候选写可观察的缺陷与下一步改动，比较新旧图时回答该缺陷是否改善。若同一缺陷无改善，不再重复相同构图、底图和提示要求；回到原图记录核对参考是否够用，或重新设计一次。已有最多三次每位置请求总上限和未决请求阻断仍然生效。
 
 ## Codex 对话图片预算
 
-只记账由本技能 `preview` 返回的图片，不改动 Codex 全局 Token 设置或推断其他工具实际发送量。线程标识 `CODEX_THREAD_ID` 可用时，跨项目累计。同一 SKU 版本按共享任务根累计。不可用时在版本任务根目录累计并明示 `scope=task`。每张图片按 base64 编码长度 `4×ceil(n/3)` 估算，会话预警 20000000 字节，硬停 30000000 字节。重新展示同 SHA 图片默认不重复计量。`--repeat` 代表再次发送，会计入。审阅预览经 Skill 本地创建，无原图、第三方内容或模型结果会在未要求时被读取。
+只记账由本技能 `peek` 和 `preview` 返回的图片，不改动 Codex 全局 Token 设置或推断其他工具实际发送量。线程标识 `CODEX_THREAD_ID` 可用时，跨项目累计。同一 SKU 版本按共享任务根累计。不可用时在版本任务根目录累计并明示 `scope=task`。每张图片按 base64 编码长度 `4×ceil(n/3)` 估算，会话预警 20000000 字节，硬停 30000000 字节。重新展示同 SHA 图片默认不重复计量。`--repeat` 代表再次发送，会计入。审阅预览经 Skill 本地创建，无原图、第三方内容或模型结果会在未要求时被读取。
 
 根据当前疑点选一档，长边和字节数都是上限。不得把预览尺寸当作原图尺寸。
 

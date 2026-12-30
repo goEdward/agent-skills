@@ -107,16 +107,17 @@ def account(root, persist=False):
                     and not row.get("acknowledged_charge")
                 )
             existing[key] = record
-    if data:
-        limit = data["max_images_per_task"]
-    else:
-        limit = config(parent)["budget"]["max_images_per_task"]
+    configured = config(parent)["budget"]["max_images_per_task"]
+    recorded = data["max_images_per_task"] if data else configured
+    limits = [n for n in (configured, recorded) if n is not None]
+    require(all(type(n) is int and n >= 0 for n in limits), "invalid shared limit")
+    limit = min(limits, default=None)
     if persist and (data or len(folders) > 1):
         data.update(
             task_id=parent.name,
             versions=sorted(folders),
             requests=list(existing.values()),
-            max_images_per_task=limit,
+            max_images_per_task=recorded,
         )
         save(path, data)
     return existing, limit
@@ -139,11 +140,22 @@ def usage(root):
         "active_seconds": round(busy, 3) if times else None,
         "span_seconds": round(end - times[0][0], 3) if times else None,
     }
+    local = config(root)["budget"]["max_images_per_task"]
+    local_used = (
+        len(read(root / "logs/live.json")) if (root / "logs/live.json").exists() else 0
+    )
+    remaining = [
+        n - used
+        for n, used in ((limit, len(entries)), (local, local_used))
+        if n is not None
+    ]
     return {
+        "version_limit": local,
+        "version_used": local_used,
         "request_timing": timing,
         "used": len(entries),
         "limit": limit,
-        "remaining": None if limit is None else max(0, limit - len(entries)),
+        "remaining": max(0, min(remaining)) if remaining else None,
         "unknown": unknown,
     }
 
@@ -151,7 +163,18 @@ def usage(root):
 def check_batch(root, requests):
     entries, limit = account(root)
     cfg = config(root)
-    reserve = cfg["budget"].get("reserve_images", 0)
+    budgets = (cfg["budget"], config(task_root(root))["budget"])
+    reserves = [b.get("reserve_images", 0) for b in budgets]
+    require(all(type(n) is int and n >= 0 for n in reserves), "invalid reserve")
+    reserve = max(reserves)
+    local = cfg["budget"]["max_images_per_task"]
+    if local is not None and task_root(root) != root:
+        ledger = root / "logs/live.json"
+        used = len(read(ledger)) if ledger.exists() else 0
+        require(
+            type(local) is int and used + len(requests) + reserves[0] <= local,
+            "version request budget exhausted",
+        )
     if limit is None and task_root(root) != root:
         approval = task_root(root) / "analysis/approval.json"
         require(

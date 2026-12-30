@@ -16,8 +16,12 @@ def edit_source(root, slot, row, origin):
 
     require(
         optional(root, "analysis/decisions.json").get(token, {}).get("verdict")
-        != "regression",
+        in (None, "pass"),
         "choose a stable edit source",
+    )
+    require(
+        token not in optional(root, "analysis/feature_review.json"),
+        "review corrected facts before editing",
     )
     source_slot = record["slot"]
     require(source_slot in (slot, slot + "~2", slot + "~3"), "different shot")
@@ -183,16 +187,22 @@ def restore(root, token):
     require(
         record.get("protected_pixels_match") is not False, "protected pixels changed"
     )
+    require(
+        token not in optional(root, "analysis/feature_review.json"),
+        "review corrected facts before restoring",
+    )
     slot = record["slot"].split("~")[0]
     decisions = optional(root, "analysis/decisions.json")
     review = decisions.get(token, {})
     require(
         review.get("verdict") not in ("regression", "revise"),
-        "rejected candidate; use revise for further edits",
+        "rejected candidate; choose a verified base or redesign from originals",
     )
     plan_file = root / "analysis/image_plan.json"
     plan = read(plan_file)
     snap = optional(root, "reports/recipes/" + token + ".json")
+    if "recipe_hash" in record:
+        require(digest(snap) == record["recipe_hash"], "saved recipe changed")
     selected = optional(root, "analysis/working_versions.json")
     selected[slot] = {"token": token, "sha256": record["sha256"]}
     restored = False

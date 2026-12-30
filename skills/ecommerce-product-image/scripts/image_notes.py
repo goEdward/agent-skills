@@ -2,7 +2,7 @@
 
 import re
 
-from project import asset, read, require, save, sha
+from project import read, require, save, sha
 from recovery import candidate, optional
 
 FIELD = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
@@ -15,20 +15,21 @@ def target(root, source):
         require(record is not None, "unknown candidate token")
         path = candidate(root, source, record)
         return path, {"type": "candidate", "token": source, "slot": record["slot"]}
-    manifest = optional(root, "analysis/asset_manifest.json")
-    require(source in manifest.get("files", {}), "unknown project image key")
-    state = {
-        "hashes": {source: manifest["files"][source]["sha256"]},
-        "rights": optional(root, "rights.json"),
-    }
-    path = asset(root, state, source, "reference")
+    from recovery import image_source
+
+    path, _ = image_source(root, source, assets_only=True)
     return path, {"type": "asset", "key": source}
 
 
-def list_notes(root):
+def list_notes(root, source=None):
     data = optional(root, PATH)
     result = []
     for row in data.get("images", []):
+        if source and source != row["source"].get("key", row["source"].get("token")):
+            continue
+        if row["source"]["type"] == "intake":
+            result.append({**row, "status": "pending_import"})
+            continue
         try:
             path, current = target(
                 root,
@@ -47,15 +48,28 @@ def list_notes(root):
     return {
         "file": PATH,
         "images": result,
+        "product_updates": optional(root, "analysis/feature_updates.json"),
         "current": sum(row["status"] == "current" for row in result),
-        "stale": sum(row["status"] != "current" for row in result),
+        "stale": sum(row["status"] in ("missing", "stale") for row in result),
+        "pending_import": sum(row["status"] == "pending_import" for row in result),
     }
 
 
 def note_image(root, source, facts, uncertain, evidence, update=False):
     require(bool(evidence.strip()), "record visible evidence")
-    path, identity = target(root, source)
-    content_hash = sha(path)
+    if root.name == ".intake" and (root / "issued.json").exists():
+        require(
+            source in read(root / "issued.json")
+            and re.fullmatch(
+                r"(self_photos|supplier_photos|competitor_refs)/[a-f0-9]{64}", source
+            ),
+            "unknown intake image",
+        )
+        content_hash = source.split("/")[1]
+        identity = {"type": "intake", "key": source}
+    else:
+        path, identity = target(root, source)
+        content_hash = sha(path)
     clean = {}
     for item in facts:
         require(isinstance(item, str) and "=" in item, "facts use field=value")
@@ -93,6 +107,8 @@ def note_image(root, source, facts, uncertain, evidence, update=False):
         index = matches[-1]
         prior = data["images"][index]
         prior_facts = dict(prior["facts"])
+        for key in unknown:
+            prior_facts.pop(key, None)
         prior_facts.update(clean)
         row["facts"] = prior_facts
         row["uncertain"] = [
