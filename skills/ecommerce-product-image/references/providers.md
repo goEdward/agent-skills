@@ -59,7 +59,7 @@ config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sun
 - 两种通道在提交 POST 前遇到临时连接故障重连一次。证书或配置错误直接停止。未发送的失败写入 logs/connections，记录为 not_sent，不占次数。任何一个批次失败，停止后续批次，已发出的同批请求只收集结果。
 - 用户已授权可用备用时，首次未锁定基准的单张首样用 generate 槽位 --provider gemini --fallback gpt_image 同时预检两条路径，反向同理。检查两份预览、原图权限、超时和原站，展示同一张请求卡。将备用预览中的 scope 和 preview 分别记为 approval.json 的 fallback_scope、fallback_preview，在 fallback_consent 记录用户同意的模型和站点。用相同参数和主预览提交。仅主通道连接重试耗尽且确认零发送时自动尝试备用。若共用源站，两者可能同时不可用。备用成功后先核实新首样，按实际通道重新预览余图。锁定样张后禁止擅自跨模型复用。没有获准且兼容的备用，或备用也失败，立即停止并提示用户检查网络、服务地址和通道配置。不要反复试探或继续无关工作。具体模型降级顺序和 unknown 处理按上文“已授权的模型回退顺序”执行。
 - 发送中或等待响应时超时、断连和返回异常均保留 unknown，停止后续提交，禁止盲重发。明确接受未决费用、保留占位并授权继续新请求时，才在原版本运行 acknowledge 请求哈希 --evidence "确认依据"。保留原状态和额度，禁止重发原请求。只接受从 Gemini 切换 GPT 的授权继续使用 reserve-switch，不扩大范围。只有服务商配置和文档提供已核实的查询方式时才查原请求。
-- status 的 command_seconds 是本地命令时间。task.request_timing 合并并发请求区间，缺记录的时间单独标明。旧项目只保留 TimeoutError 的记录不能反推为未发送。
+- status 的 command_seconds 是本地命令时间。task.request_timing 合并并发请求区间，缺记录的时间单独标明。响应记录中的 seconds 是接口批次时间，不是用户看到结果的端到端耗时。对用户汇报时另按[恢复与轻量审阅](recovery.md#保留进度)记录从授权开始到交付回复的墙钟时间，说明计时范围。旧项目只保留 TimeoutError 的记录不能反推为未发送。
 
 ## 选片与交付
 
