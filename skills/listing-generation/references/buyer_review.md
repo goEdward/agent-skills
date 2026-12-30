@@ -100,6 +100,11 @@ when no reference matches the exact variant. Check these angles where relevant:
   and what makes this particular variation relevant to them?
 - What would a buyer need to check before ordering, using or caring for it?
 
+Check seller-supplied materials against their actual components and visible
+construction against how the item is used. Let relevance decide space. A
+recurring scene merits review, never a quota. With no scene evidence, skip it.
+Keep fit, function and purchase-critical details ahead of secondary settings.
+
 Group equivalent ideas. For each valuable idea, record internally the question,
 source slots and fields, target support or qualifying consensus, and the
 destination field or reason to omit. Include details unique to the target.

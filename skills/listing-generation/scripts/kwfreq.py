@@ -694,7 +694,24 @@ def branded_keyword(spec, pattern):
     return pattern and any(pattern.search(v) for v in [spec["term"], *spec["variants"]])
 
 
-def discover(profiles, bullets, specs, limit=50, brand_re=None):
+def source_excerpt(field, searchable, forms):
+    """Reuse the matched line without crossing Bullet or brand boundaries."""
+    for form in forms:
+        pos = searchable.find(form)
+        if pos < 0:
+            continue
+        line = searchable.count("\n", 0, pos)
+        index = searchable.count(" ", searchable.rfind("\n", 0, pos) + 1, pos)
+        text = unicodedata.normalize("NFC", field.splitlines()[line])
+        # A joined measurement contributes two tokens at the same source span.
+        words = [m for m in TOKEN_RE.finditer(text) for _ in JOINED_UNIT_RE.split(m[0])]
+        first = words[max(0, index - 3)]
+        last = words[min(len(words), index + len(form.split()) + 3) - 1]
+        return text[first.start():last.end()]
+    return ""
+
+
+def discover(profiles, bullets, specs, limit=50, brand_re=None, *, sources=None):
     """Field coverage for editorial review. No discovery hit is a placement rule."""
     eligible = eligible_profiles(profiles, bullets)
     fields = ("title", "highlights", "bullets")
@@ -718,6 +735,7 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
     common = sorted((p for p, hits in phrases.items() if len(hits) >= 2),
                     key=lambda p: (-len(phrases[p]), -len(p.split()), p))
     candidates = {spec["term"]: spec.get("variants", []) for spec in specs}
+    requested = set(candidates)
     for phrase in common[:limit]:
         candidates.setdefault(phrase, [])
     searchable = [["\n".join(" " + " ".join(line) + " " for line in field) for field in row]
@@ -730,6 +748,13 @@ def discover(profiles, bullets, specs, limit=50, brand_re=None):
                 for pos, key in enumerate(fields)}
         matched = set().union(*hits.values())
         exact = sum(any(exact_count(field, phrase) for field in records[i]) for i in matched.intersection(eligible))
+        if sources is not None and phrase in requested and matched.intersection(eligible):
+            slots = sorted(matched.intersection(eligible))
+            i = min(slots, key=lambda n: profiles[n]["tier"])
+            col = next(j for j, key in enumerate(fields) if i in hits[key])
+            excerpt = source_excerpt(records[i][col], searchable[i][col], forms)
+            sources[phrase] = dict(slots=[n + 1 for n in slots], example_slot=i + 1,
+                                   field=fields[col], excerpt=excerpt)
         rows.append({"keyword": phrase, "coverage": len(matched.intersection(eligible)), "exact_coverage": exact,
                      "eligible": len(eligible), "available_by_field": available,
                      "by_tier": {tier: sum(profiles[i]["tier"] == tier for i in matched)
@@ -742,12 +767,16 @@ def recurring_title_phrases(profiles, selected, brand_re=None, limit=12):
     """Surface long title spans separately from high-frequency Bullet vocabulary."""
     hits = {}
     examples = {}
+    normalized = set()
     for i in selected:
         title = profiles[i].get("title", "")
         if brand_re:
             title = brand_re.sub("\n", title)
         # Keep decimal punctuation, apostrophes and hyphens in the source example.
         for part in re.split(r"(?<!\d)[.,]|[.,](?!\d)|[\n|/;:()\[\]&+–—]", title):
+            # Split joined inches before forming spans, without changing literal checks.
+            original = part
+            part = re.sub(r"\b(\d+(?:[.,]\d+)?)(inch(?:es)?)\b", r"\1 \2", part, flags=re.I)
             words = list(TOKEN_RE.finditer(part))
             for start, first in enumerate(words):
                 if not is_content_token(first[0].lower()):
@@ -758,7 +787,12 @@ def recurring_title_phrases(profiles, selected, brand_re=None, limit=12):
                     span = part[first.start():last.end()]
                     key = tuple(tokens(span))
                     hits.setdefault(key, set()).add(i + 1)
-                    examples.setdefault(key, span)
+                    if key not in examples or (key in normalized and span in original):
+                        examples[key] = span
+                        if span in original:
+                            normalized.discard(key)
+                        else:
+                            normalized.add(key)
     # Drop nested spans only if the longer one covers the same source slots.
     ranked = sorted((k for k in hits if len(hits[k]) >= 2),
                     key=lambda k: (-len(hits[k]), -len(k)))
@@ -910,16 +944,27 @@ def main() -> None:
             pattern = brand_pattern(p.get("brand", "") for p in profiles)
             specs = [s for s in specs if not branded_keyword(s, pattern)]
             excluded = screen_forms(specs, data.get("marketplace", "US"))
-            rows = discover(profiles, bullets, specs, brand_re=pattern)
+            review = normalize_keyword_specs(data.get("review_terms"), "review_terms")
+            review = [s for s in review if not branded_keyword(s, pattern)]
+            excluded.extend(screen_forms(review, data.get("marketplace", "US")))
+            shortlist = normalize_keyword_specs(specs + review, "discovery")
+            sources = {}
+            rows = discover(profiles, bullets, shortlist, brand_re=pattern, sources=sources)
+            compact = data.get("compact") is True
+            if compact and sources:
+                columns = ["slots", "example_slot", "field", "excerpt"]
+                sources = {"columns": columns, "rows": {term: [s[c] for c in columns]
+                                                       for term, s in sources.items()}}
             print(json.dumps({
+                "sources": sources,
                 "brand_review": dict(brand_leads(profiles)),
                 "excluded_forms": excluded,
                 "title_phrases": recurring_title_phrases(profiles, selected, pattern),
-                "discovery": compact_discovery(rows) if data.get("compact") is True else rows,
+                "discovery": compact_discovery(rows) if compact else rows,
                 "benchmark": bullet_metrics([s["term"] for s in specs],
                     [flatten_competitor(bullets[i]) for i in selected],
                     {s["term"]: s["variants"] for s in specs}, pattern)
-            }, ensure_ascii=False))
+            }, ensure_ascii=False, separators=(",", ":") if compact else None))
         except ValueError as error:
             raise SystemExit(str(error)) from error
         return

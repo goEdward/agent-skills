@@ -188,7 +188,13 @@ checks selected common claims and units only. Review all clauses manually.
 
 Include used facts, valuable `risk_candidates` (held items omit maps),
 `pending_facts` (`claim`, `claim_zh`, `confirmation_needed`, `blocked_renderings`)
-and `exclusions` (`display`, `term`, `variants`, `reason`, `kind`). For all facts
+and `exclusions` (`display`, `term`, `variants`, `reason`, `kind`).
+Omit decorative slogans from copy and keywords by default. Keep ordinary
+labels, measurements and verified compatibility distinct. Carry explicit
+seller bans across revisions as `{"kind":"user_exclusion","term":"Sample Motto",
+"variants":["SampleMotto","示例口号"]}` with applicable spellings and translations.
+Keep these out of planning terms, HTML and ST as well as visible copy. Never
+append unvalidated ST translations after filtering. For all facts
 use exact spans including negatives and components. When `claim` and
 `claim_zh` occur verbatim in the same fields, use `"verbatim_locations":["Title"]`
 or a list of the applicable fields instead of both maps. Otherwise align both
@@ -260,9 +266,9 @@ phrases when supported and natural. Do not let a seasonal lead displace a
 purchase-critical fit or variant qualifier. A keyword phrase does not establish
 an unsupported product attribute or compatibility claim.
 Try a high-value secondary term here first if it identifies the product.
-Merge overlapping phrases naturally. A second common product name may share
-the Title only as a locked term in a phrase that adds a verified distinction
-such as form or fit. Avoid repeating the product name just for coverage.
+A core word may occur twice even within the Title if the second use clarifies
+a component, fit or function. Preserve useful repetition across fields. Remove
+duplicate selling points before cutting an important search phrase.
 
 - Maximum 75 characters
 - No `! $ ? _ { } ^ ¬ ¦`

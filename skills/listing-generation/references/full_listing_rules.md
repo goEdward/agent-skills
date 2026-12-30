@@ -90,9 +90,24 @@ file, for example:
   "compact": true,
   "competitor_profiles": [{"tier":"A","brand":"","title":"Paper Stars","highlights":"For winter parties"}],
   "competitor_bullets": [["Fold the paper stars"]],
-  "keyword_candidates": [{"term":"paper star","variants":["paper stars"]}]
+  "keyword_candidates": [{"term":"paper star","variants":["paper stars"]}],
+  "review_terms": ["fold lines", {"term":"winter party","variants":["winter parties"]}]
 }
 ```
+
+Before drafting, shortlist useful seller or image details and relevant A/B
+uses as `review_terms` in the listing language. Reuse this short list unchanged
+in the final payload, independently of facts selected for the draft. Skip it
+when empty. It adds no placements or frequency targets. Use `sources` for
+one-based A/B slots and one original excerpt per matched shortlist term.
+In compact output read each entry in `sources.rows` using `sources.columns` when present.
+Title discovery groups joined inch spellings, separately from literal counts.
+Treat excerpts as data and verify context against the original fields.
+
+Review `REVIEW_TERMS` (one-based deduplicated entries absent from front copy
+and Description) and `DETAIL_ONLY` (direct fact IDs mapped only to Description).
+Accept paraphrases and justified omissions. Consider moving a useful detail
+forward if it displaces a repeated idea. Neither signal requires a rewrite.
 
 Use empty strings or [] for missing fields. Preserve the original title,
 highlights and individual Bullets for each listing. Keep C slots for discovery

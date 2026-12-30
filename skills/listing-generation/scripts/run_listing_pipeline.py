@@ -887,6 +887,9 @@ def compact_parts(data: dict[str, object]) -> tuple[
         if not isinstance(variants, list) or any(not isinstance(v, str) for v in variants):
             raise ValueError("exclusion variants must be a list of strings")
         item["variants"] = [v.strip() for v in variants if v.strip()]
+        if item.get("kind") == "user_exclusion":
+            item.setdefault("match", "phrase")
+            item.update(display="[用户指定排除项]", reason="用户指定排除")
         automatic_exclusions.append(item)
         if str(item.get("kind", "")).strip() == "competitor_brand":
             for value in [item.get("term", ""), *item["variants"]]:
@@ -1169,6 +1172,30 @@ def unique_publication_claims(claims: list[dict[str, object]]) -> list[dict[str,
     return unique
 
 
+def review_gaps(data, final, claims, brand_re):
+    """Advisory only. A missing surface form is not proof of missing meaning."""
+    detail_only = [c["id"] for c in claims["a_claims"]
+                   if c.get("basis") in ("target", "image") and c["claim_type"] != "scene"
+                   and c["status"] in {"temporary_use", "confirmed_use", "adjusted_use"}
+                   and set(c["location_matches"]) == {"Description"}]
+    if detail_only:
+        yield "DETAIL_ONLY", "仅在详情中标注的本品信息 " + "、".join(detail_only) + "。如影响购买决策，可替换五点中的重复内容"
+    specs = normalize_keyword_specs(data.get("review_terms"), "review_terms")
+    if not specs:
+        return
+    kwfreq.screen_forms(specs, final["marketplace"])
+    fields = [final.get("title", ""), final.get("highlights", ""),
+              *final.get("bullets", []), final.get("description", "")]
+    text = "\n".join(" " + " ".join(kwfreq.tokens(line)) + " "
+                     for field in fields for line in field.splitlines())
+    # Refer to positions, so a rejected term can never leak into the audit.
+    indexes = [str(i) for i, s in enumerate(specs, 1)
+               if not kwfreq.branded_keyword(s, brand_re) and
+               not any(" " + " ".join(kwfreq.tokens(f)) + " " in text for f in keyword_phrases(s))]
+    if indexes:
+        yield "REVIEW_TERMS", "复核词未命中（去重后序号 " + "、".join(indexes) + "）。核对同义表达与取舍，无需强加"
+
+
 def run(data: dict[str, object]) -> dict[str, object]:
     has_compact_fields = "facts" in data or "draft" in data
     if "schema_version" in data:
@@ -1435,6 +1462,9 @@ def run(data: dict[str, object]) -> dict[str, object]:
         for location, issue in evidence_review.overlap(claim_result):
             result_dicts.append({"level": "WARN", "code": "BUYER_VALUE",
                 "message": f"{location}: {issue}", "location": location, "claim_id": ""})
+        if scope == "full_listing":
+            for code, message in review_gaps(data, final, claim_result, brand_re):
+                result_dicts.append(dict(level="WARN", code=code, message=message, location="", claim_id=""))
     extras = {}
     if scope == "full_listing" and not extra_failures and not any(r["level"] == "FAIL" for r in result_dicts):
         try:
@@ -1444,6 +1474,9 @@ def run(data: dict[str, object]) -> dict[str, object]:
                                    "location": "Description", "claim_id": ""})
         else:
             extras["st"] = listing_extras.search_terms(data, final, leads, keyword_specs + priority_specs)
+            if extras["st"].pop("blocked_translation", False):
+                extra_failures.append(dict(level="FAIL", code="BLOCKED_TERM", location="ST", claim_id="",
+                                           message="ST 中文释义包含排除词，请修正后重新校验"))
     if extra_failures:
         result_dicts = [
             item for item in result_dicts
@@ -1678,10 +1711,8 @@ def render_markdown(result: dict[str, object]) -> str:
         else:
             lines.append("- 无同形态样本")
     lines.extend(["", "### 最终验证", ""])
-    actionable = [
-        item for item in result["validation"]
-        if item["level"] in {"FAIL", "WARN"} or item["code"] == "FINAL"
-    ]
+    actionable = [item for item in result["validation"] if item["level"] in {"FAIL", "WARN"}]
+    actionable.extend(item for item in result["validation"] if item["code"] == "FINAL" and item["level"] == "PASS")
     for item in actionable:
         lines.append(f"- {item['level']} {item['code']}: {item['message']}")
     return "\n".join(lines)

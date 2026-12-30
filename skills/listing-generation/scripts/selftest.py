@@ -10,6 +10,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -3633,6 +3634,100 @@ class PipelineTests(unittest.TestCase):
         profiles = [{"title":"Blue Paper Stars, Blue Paper Stars"}, {"title":"Blue ExampleCo Paper Stars"}]
         self.assertEqual(kwfreq.recurring_title_phrases(profiles, [0, 1],
                          kwfreq.brand_pattern(["ExampleCo"])), [])
+
+    def test_title_discovery_groups_joined_inches_but_keeps_literal_checks(self):
+        title = "12 Inch Round Pot Covers"
+        joined = "12inch Round Pot Covers"
+        profiles = [{"title": t} for t in (joined, title, "X12inch Round Pot Covers")]
+        rows = kwfreq.recurring_title_phrases(profiles, range(3))
+        self.assertIn(dict(phrase=title, slots=[1, 2]), rows)
+        self.assertNotIn("Inch Round Pot Covers", [r["phrase"] for r in rows])
+        self.assertFalse(kwfreq.exact_count(joined, title))
+        self.assertFalse(kwfreq.phrase_count(joined, title))
+
+    def test_review_source_excerpt_preserves_boundaries_and_eligible_slots(self):
+        profiles = [dict(tier="B", title="Runder Tisch aus Filz"), dict(tier="C", title="Runder Tisch"),
+                    dict(tier="A", title="Tisch", brand="ExampleCo")]
+        bullets = [[], ["Nur Referenz"], ["Beispiel", "ExampleCo 2,5mm Filz für Tische und Leuchten", "Ende"]]
+        sources = {}
+        kwfreq.discover(profiles, bullets, [dict(term=t) for t in
+                        ("runder Tisch", "nur Referenz", "Tisch Ende", "Filz")],
+                        brand_re=kwfreq.brand_pattern(["ExampleCo"]), sources=sources)
+        self.assertEqual(set(sources), {"runder Tisch", "Filz"})
+        self.assertEqual(sources["runder Tisch"]["slots"], [1])
+        self.assertEqual(sources["Filz"], dict(slots=[1, 3], example_slot=3,
+                         field="bullets", excerpt="2,5mm Filz für Tische und"))
+
+    def test_review_terms_never_create_bullet_targets(self):
+        plan = dict(mode="plan", compact=True, marketplace="DE",
+                    competitor_profiles=[dict(tier="A", title="Papiersterne")],
+                    competitor_bullets=[["Für Fenster und Türen"]],
+                    review_terms=["Fenster", "Schaufenster", "Türen"])
+        proc = subprocess.run([sys.executable, "-B", str(HERE / "kwfreq.py")],
+                              input=json.dumps(plan), text=True, encoding="utf-8", capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(set(result["sources"]["rows"]), {"Fenster", "Türen"})
+        source = dict(zip(result["sources"]["columns"], result["sources"]["rows"]["Fenster"]))
+        self.assertEqual(source["excerpt"], "Für Fenster und Türen")
+        self.assertEqual(result["benchmark"], [])
+
+    def test_review_terms_work_without_competitor_scenes_or_fact_maps(self):
+        data = self.traced_input()
+        base = pipeline.run(data)
+        data["review_terms"] = [dict(term="pitchers", variants=["pitcher"]), "linen", "linen"]
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"])
+        self.assertEqual(result["keyword_benchmark"], base["keyword_benchmark"])
+        self.assertEqual(result["final_payload"], base["final_payload"])
+        notice, = [r for r in result["validation"] if r["code"] == "REVIEW_TERMS"]
+        self.assertEqual(notice["level"], "WARN")
+        self.assertIn("序号 2）", notice["message"])
+        self.assertNotIn("REVIEW_TERMS", str(base["validation"]))
+
+    def test_detail_only_omits_scenes_and_already_visible_facts(self):
+        fact = dict(id="A1", status="temporary_use", basis="image", claim_type="attribute",
+                    location_matches={"Description": "side tab"})
+        claims = dict(a_claims=[fact, dict(fact, id="A2", claim_type="scene"),
+                                dict(fact, id="A3", basis="consensus"),
+                                dict(fact, id="A4", location_matches={"Bullet 3": "tab"}),
+                                dict(fact, id="A5", status="omit")])
+        (code, message), = pipeline.review_gaps({}, {}, claims, None)
+        self.assertEqual(code, "DETAIL_ONLY")
+        self.assertEqual(re.findall(r"A\d+", message), ["A1"])
+
+    def test_seller_exclusions_across_fields_and_translations(self):
+        data = self.traced_input()
+        data["exclusions"].append(dict(term="Sample Motto", variants=["示例牌语"], kind="user_exclusion"))
+        self.assertTrue(pipeline.run(data)["hard_pass"])
+        for translated in (True, False):
+            for key in ("title", "highlights", "bullets", "description"):
+                bad = copy.deepcopy(data)
+                target = bad["draft"]["translations"] if translated else bad["draft"]
+                suffix = " 示例牌语" if translated else " SAMPLE-MOTTO"
+                if key == "bullets":
+                    target[key][-1] += suffix
+                else:
+                    target[key] += suffix
+                result = pipeline.run(bad)
+                self.assertFalse(result["hard_pass"])
+                self.assertIn("BLOCKED_TERM", {r["code"] for r in result["validation"]})
+                self.assertNotIn("description_code", result)
+
+    @unittest.skipUnless(pipeline.listing_extras.FITTER.is_file(), "optional sibling byte fitter unavailable")
+    def test_final_st_translation_respects_seller_exclusions(self):
+        data = self.traced_input()
+        data["exclusions"].append(dict(term="Sample Motto", variants=["示例牌语"], kind="user_exclusion"))
+        data.update(st_candidates=["Sample Motto", "kitchen"], st_zh={"kitchen": "厨房示例牌语"})
+        result = pipeline.run(data)
+        self.assertFalse(result["hard_pass"])
+        self.assertIn("BLOCKED_TERM", {r["code"] for r in result["validation"]})
+        self.assertNotIn("示例牌语", pipeline.render_listing_markdown(result))
+        data["st_zh"] = {"kitchen": "厨房"}
+        result = pipeline.run(data)
+        self.assertTrue(result["hard_pass"])
+        self.assertEqual(result["st"]["search_terms"], "kitchen")
+        self.assertEqual(result["st"]["zh"], "厨房")
 
     def test_discovery_respects_token_and_line_boundaries(self):
         profiles = [dict(tier="A", title="14.2 inch clips", highlights="Red ExampleCo flowers")]

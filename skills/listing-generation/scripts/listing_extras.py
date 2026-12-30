@@ -62,15 +62,18 @@ def search_terms(data, final, leads, specs):
     patterns = (*policy_rules.HIGH_RISK_PATTERNS, *checks.UNSUPPORTED_MARKETING_PATTERNS,
                 *(p for _, p in checks.NONRECOVERABLE_PATTERNS.get(final.get("marketplace"), ())))
 
-    def unsafe(text):
-        if (brands and brands.search(text)) or PROMO.search(text) or re.search(r"\d", text):
-            return True
+    def excluded(text):
         for b in blocked:
             if isinstance(b, str):
                 b = {"term": b}
             if b.get("term") and checks.phrase_found(text, b["term"], b.get("match", "phrase")):
                 return True
-        return any(re.search(p, text, re.I) for p in patterns)
+        return False
+
+    def unsafe(text):
+        if (brands and brands.search(text)) or PROMO.search(text) or re.search(r"\d", text):
+            return True
+        return excluded(text) or any(re.search(p, text, re.I) for p in patterns)
 
     # Keep title overlap for reviewed multiword queries. Standalone repeats
     # and unreviewed fallback terms do not justify spending the byte budget.
@@ -104,5 +107,8 @@ def search_terms(data, final, leads, specs):
         if (" ".join(order) == fitted["search_terms"] and
                 all(isinstance(v, str) and re.search(r"[\u3400-\u9fff]", v)
                     and len(v.splitlines()) == 1 for v in kept.values())):
-            result["zh"] = "、".join(kept[k].strip() for k in order)
+            translation = "、".join(kept[k].strip() for k in order)
+            if excluded(translation) or (brands and brands.search(translation)):
+                return dict(result, blocked_translation=True)
+            result["zh"] = translation
     return {**result, **fitted}
