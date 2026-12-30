@@ -427,7 +427,13 @@ def run(args):
                 from recovery import preview
 
                 result = preview(
-                    root, args.keys, args.crop, args.repeat, args.detail, args.native
+                    root,
+                    args.keys,
+                    crop=args.crop,
+                    repeat=args.repeat,
+                    detail=args.detail,
+                    native=args.native,
+                    texture=args.texture,
                 )
             elif cmd == "image-note":
                 from image_notes import note_image
@@ -680,6 +686,9 @@ def main(argv=None):
             p.add_argument("--crop", nargs=4, type=int)
             p.add_argument("--detail", action="store_true")
             p.add_argument("--native", action="store_true")
+            p.add_argument(
+                "--texture", action="store_true", help="2560 px / 1.5 MB material review"
+            )
             p.add_argument("--repeat", action="store_true")
         if cmd == "image-note":
             p.add_argument("source", help="project image key or candidate token")

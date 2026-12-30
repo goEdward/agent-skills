@@ -8,6 +8,7 @@ from PIL import Image
 from project import config, digest, picture, read, require, save, sha, valid_slot
 
 MAX_BATCH = 2
+TEXTURE_EDGE = 2560
 
 
 def optional(root, path):
@@ -74,59 +75,117 @@ def image_source(root, key):
     return candidate(root, key, entries[key]), 1600
 
 
-def review_jpeg(canvas, maximum=500_000, quality=92):
-    """Resize from the same original at each step, avoiding serial JPEG losses."""
-    edge = max(canvas.size)
+def review_jpeg(canvas, maximum=500_000, qualities=(92, 90, 88, 85), edge=None):
+    """Try quality steps before reducing dimensions. Always resample the source."""
+    edge = min(edge or max(canvas.size), max(canvas.size))
+    optimize = True
     while True:
-        image = canvas.copy()
-        image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        image.save(buf, "JPEG", quality=quality, subsampling=0)
-        if buf.tell() <= maximum:
-            return buf.getvalue()
+        image = canvas
+        if max(canvas.size) > edge:
+            image = canvas.copy()
+            image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        for quality in qualities:
+            buf = io.BytesIO()
+            try:
+                image.save(
+                    buf, "JPEG", quality=quality, subsampling=0, optimize=optimize
+                )
+            except OSError:
+                # Some high-entropy 4:4:4 images overflow Pillow's optimizer buffer.
+                if not optimize:
+                    raise
+                optimize = False
+                buf = io.BytesIO()
+                image.save(buf, "JPEG", quality=quality, subsampling=0)
+            if buf.tell() <= maximum:
+                return buf.getvalue()
         require(edge > 1, "preview cannot fit budget")
-        edge = max(1, int(edge * min(0.94, (maximum / buf.tell()) ** 0.5)))
+        edge = max(1, int(edge * min(0.98, (maximum / buf.tell()) ** 0.5)))
+
+
+def reusable_preview(file):
+    """Reuse only plain JPEG/PNG files without ancillary metadata or trailers."""
+    data = file.read_bytes()
+    with Image.open(io.BytesIO(data)) as src:
+        if src.mode not in ("RGB", "L"):
+            return None
+        if src.format == "PNG":
+            offset = 8
+            while offset + 12 <= len(data):
+                kind = data[offset + 4 : offset + 8]
+                offset += 12 + int.from_bytes(data[offset : offset + 4], "big")
+                if kind == b"IEND" and offset == len(data):
+                    return data, "png", list(src.size)
+                if kind not in (b"IHDR", b"IDAT"):
+                    return None
+        if (
+            src.format == "JPEG"
+            and data.endswith(b"\xff\xd9")
+            and data.count(b"\xff\xd9") == 1
+            and not re.search(rb"\xff[\xe1-\xef\xfe]", data)
+            and data.count(b"\xff\xe0") == len(src.applist)
+            and all(
+                marker == "APP0" and len(value) == 14 and value.startswith(b"JFIF\0")
+                for marker, value in src.applist
+            )
+        ):
+            return data, "jpg", list(src.size)
+    return None
 
 
 def render_preview(file, edge, maximum, crop, detail, native):
     im = picture(file)
-    if (
-        file.name == "overview.jpg"
-        and file.parent.name == "collection"
-        and not (native or crop)
-        and max(im.size) <= edge
-        and file.stat().st_size <= maximum
-    ):
-        return file.read_bytes(), "jpg", list(im.size)
+    small = file.stat().st_size <= maximum
+    if not (native or crop) and small and max(im.size) <= edge:
+        original = reusable_preview(file)
+        if original:
+            return original
     if crop:
         x, y, r, b = crop
         require(
             0 <= x < r <= im.width and 0 <= y < b <= im.height, "invalid pixel crop"
         )
         im = im.crop(tuple(crop))
-    if not native:
-        im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    if native:
+        buf = io.BytesIO()
+        if im.getextrema()[3] == (255, 255):
+            im = im.convert("RGB")
+        im.save(buf, "PNG")
+        require(
+            buf.tell() <= maximum, "native preview too large; crop a smaller region"
+        )
+        return buf.getvalue(), "png", list(im.size)
     canvas = Image.new("RGB", im.size, "white")
     canvas.paste(im, mask=im.getchannel("A"))
-    # Favor a lossless crop or small original. A native review must never silently resize.
-    if native or detail or crop or file.stat().st_size <= maximum:
+    del im
+    if detail or crop or small:
+        lossless = canvas
+        if max(canvas.size) > edge:
+            lossless = canvas.copy()
+            lossless.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        canvas.save(buf, "PNG")
+        lossless.save(buf, "PNG", optimize=small)
         if buf.tell() <= maximum:
-            return buf.getvalue(), "png", list(canvas.size)
-        require(not native, "native preview too large; crop a smaller region")
-    payload = review_jpeg(canvas, maximum, 95 if detail or crop else 92)
+            return buf.getvalue(), "png", list(lossless.size)
+
+    qualities = (95, 92, 90, 88) if detail or crop else (92, 90, 88, 85)
+    if edge == TEXTURE_EDGE:
+        qualities = (92,)
+    payload = review_jpeg(canvas, maximum, qualities, edge)
     with Image.open(io.BytesIO(payload)) as result:
         return payload, "jpg", list(result.size)
 
 
-def preview(root, keys, crop=None, repeat=False, detail=False, native=False):
+def preview(
+    root, keys, crop=None, repeat=False, detail=False, native=False, texture=False
+):
     from preview_budget import issue
 
     require(
         0 < len(keys) <= MAX_BATCH and (not (crop or native) or len(keys) == 1),
         "preview one crop/native image or up to two files",
     )
+    require(not (texture and (native or detail)), "choose one review mode")
     folder = root / "reports/preview"
     folder.mkdir(parents=True, exist_ok=True)
     history = optional(root, "reports/preview/index.json")
@@ -136,9 +195,11 @@ def preview(root, keys, crop=None, repeat=False, detail=False, native=False):
         maximum = 300_000 if edge == 1200 else 500_000
         if detail or crop:
             edge, maximum = 2000, 800_000
+        if texture:
+            edge, maximum = TEXTURE_EDGE, 1_500_000
         if native:
             edge, maximum = None, 3_000_000
-        stamp = digest(["review-v2", sha(file), edge, crop, maximum, detail])
+        stamp = digest(["review-v3", sha(file), edge, crop, maximum, detail])
         record = history.get(stamp, {})
         out = folder / (stamp + (".png" if record.get("format") == "png" else ".jpg"))
         require(not out.is_symlink(), "invalid preview file")

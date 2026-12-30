@@ -14,7 +14,7 @@
 | backgrounds | 自制或有明确权利的独立空景。必须登记依据 |
 | masks | 本 SKU 同方向同分辨率灰度遮罩，确认有权使用和非竞品提取 |
 
-执行 `scan`，按 analysis/asset_manifest.json 的 files 读取缩略图，关键区域放大回看原件。对新增、替换、删除文件逐一处理。errors 先处理格式或损坏，保留错误清单。各文件的 key 是相对于 input 的路径，统一正斜线。自有照片默认可本地编辑，若存在疑虑在 rights.json 对应 key 写 {"blocked":true}。供应商或背景授权示例如下。
+执行 `scan`，按 analysis/asset_manifest.json 的 files 取素材键。640 px 缩略图只用于索引。按[预览规则](recovery.md#控制审阅量)看首次全貌与原件关键局部，复用已有观察。对新增、替换、删除文件逐一处理。errors 先处理格式或损坏，保留错误清单。各文件的 key 是相对于 input 的路径，统一正斜线。自有照片默认可本地编辑，若存在疑虑在 rights.json 对应 key 写 {"blocked":true}。供应商或背景授权示例如下。
 
 ```json
 {"backgrounds/desk.png":{"sha256":"复制该文件完整哈希","commercial_edit":true,"evidence":"自摄并核实场地权利，或授权记录编号及适用市场、日期、媒介"}}

@@ -1,5 +1,6 @@
 """Synthetic offline tests for two independent byte budgets."""
 
+import io
 import os
 import sys
 import tempfile
@@ -17,7 +18,7 @@ except ImportError as exc:
 import preview_budget
 from project import init, read, save, sha
 from providers import image_budget
-from recovery import preview
+from recovery import preview, render_preview, review_jpeg
 
 
 class ImageBudgets(unittest.TestCase):
@@ -112,6 +113,98 @@ class ImageBudgets(unittest.TestCase):
             preview(self.root, [self.key] * 2, native=True)
         with patch("recovery.render_preview", side_effect=AssertionError):
             self.assertEqual(preview(self.root, [self.key], detail=True)["bytes"], 0)
+
+    def test_small_jpeg_reused_without_leaking_metadata(self):
+        source = self.file.with_suffix(".jpg")
+        photo = Image.new("RGB", (90, 50), "teal")
+        photo.save(source, progressive=True)
+        data = source.read_bytes()
+        for detail in (False, True):
+            self.assertEqual(
+                render_preview(source, 1200, len(data), None, detail, False),
+                (data, "jpg", [90, 50]),
+            )
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[315] = "private"
+        photo.save(source, exif=exif)
+        result, _, size = render_preview(source, 1200, 300_000, None, False, False)
+        self.assertEqual(size, [50, 90])
+        self.assertNotIn(b"private", result)
+        source.write_bytes(data + b"private")
+        self.assertNotIn(
+            b"private", render_preview(source, 1200, 300_000, None, False, False)[0]
+        )
+
+    def test_plain_png_reuse_and_native_alpha(self):
+        from PIL.PngImagePlugin import PngInfo
+
+        photo = Image.new("RGB", (100, 60), "teal")
+        photo.save(self.file)
+        data = self.file.read_bytes()
+        plain = render_preview(self.file, 1600, 500_000, None, False, False)
+        self.assertEqual(plain, (data, "png", [100, 60]))
+        info = PngInfo()
+        info.add_text("author", "private")
+        photo.save(self.file, pnginfo=info)
+        clean = render_preview(self.file, 1600, 500_000, None, False, False)
+        self.assertNotIn(b"private", clean[0])
+        photo.putalpha(64)
+        photo.save(self.file)
+        crop = (0, 0, 50, 30)
+        native = render_preview(self.file, None, 3_000_000, crop, False, True)
+        with Image.open(io.BytesIO(native[0])) as decoded:
+            self.assertEqual(decoded.tobytes(), photo.crop(crop).tobytes())
+
+    def test_preview_quality_steps_precede_resizing(self):
+        from PIL.JpegImagePlugin import get_sampling
+
+        pixels = np.random.default_rng(12).integers(50, 140, (300, 380), dtype=np.uint8)
+        source = Image.fromarray(pixels).convert("RGB")
+        for qualities in ((92, 90, 88, 85), (95, 92, 90, 88)):
+            low = review_jpeg(source, qualities=qualities[-1:])
+            self.assertGreater(
+                len(review_jpeg(source, qualities=qualities[:1])), len(low)
+            )
+            data = review_jpeg(source, len(low), qualities)
+            with Image.open(io.BytesIO(data)) as decoded:
+                self.assertEqual(get_sampling(decoded), 0)
+                self.assertEqual(decoded.size, source.size)
+            reduced = review_jpeg(source, len(low) // 2, qualities)
+            self.assertLessEqual(len(reduced), len(low) // 2)
+            with Image.open(io.BytesIO(reduced)) as decoded:
+                self.assertLess(decoded.width, source.width)
+
+    def test_texture_preview_and_native_limit(self):
+        source = Image.new("RGB", (3100, 500), "orange")
+        source.save(self.file)
+        save(
+            self.root / "analysis/asset_manifest.json",
+            {"files": {self.key: {"sha256": sha(self.file)}}},
+        )
+        row = preview(self.root, [self.key], texture=True)["previews"][0]
+        self.assertEqual(max(row["size"]), 2560)
+        self.assertLessEqual(row["bytes"], 1_500_000)
+        with self.assertRaises(ValueError):
+            preview(self.root, [self.key], texture=True, detail=True)
+        with self.assertRaisesRegex(ValueError, "crop a smaller region"):
+            render_preview(self.file, None, 32, None, False, True)
+
+    def test_optimizer_failure_retries_same_quality(self):
+        original = Image.Image.save
+        calls = []
+
+        def save_or_fail(image, buffer, fmt, **options):
+            calls.append((options["quality"], options.get("optimize", False)))
+            if options.get("optimize"):
+                buffer.write(b"partial")
+                raise OSError("optimizer failed")
+            original(image, buffer, fmt, **options)
+
+        with patch.object(Image.Image, "save", save_or_fail):
+            data = review_jpeg(Image.new("RGB", (120, 120)))
+        self.assertEqual(calls, [(92, True), (92, False)])
+        self.assertTrue(data.startswith(b"\xff\xd8"))
 
     def test_priority_and_cache_isolation(self):
         primary = image_budget.Source(self.file, "primary", 3200)
