@@ -37,6 +37,21 @@ class TestFbaPricing(unittest.TestCase):
                 result = fba_pricing.cost_limit(Decimal(net), Decimal("86.70"), Decimal(25))
                 self.assertEqual(result["max_purchase_cost_cny"], expected)
 
+    def test_batch_keeps_route_ids_and_isolates_missing_inputs(self):
+        rows = [
+            {"id": "a", "command": "freight", "dimensions_cm": [11, 7, 3],
+             "gross_kg": "0.02", "rates": [25, 56]},
+            {"id": "b", "command": "freight", "dimensions_cm": [11, 7], "rates": [25, 56]},
+            {"id": "a/ocean", "command": "cost-limit", "net_at_zero_cny": "28.01",
+             "revenue_cny": "86.70", "target_percent": 25},
+        ]
+        result = fba_pricing.batch_quotes(rows)
+        self.assertEqual(result["a"]["air_cny"], "2.16")
+        self.assertIn("error", result["b"])
+        self.assertEqual(result["a/ocean"]["max_purchase_cost_cny"], "6.33")
+        with self.assertRaises(ValueError):
+            fba_pricing.batch_quotes(rows + [rows[0]])
+
 
 if __name__ == "__main__":
     unittest.main()

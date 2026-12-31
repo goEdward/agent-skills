@@ -81,6 +81,79 @@ class TestCacheLock(unittest.TestCase):
             self.assertEqual(set(cards), set(map(str, range(12))))
 
 
+class TestCardCandidates(unittest.TestCase):
+    def test_priority_order_and_style_review_are_per_distinct_product(self):
+        incoming = [
+            {"name": "座套", "url": "https://amazon.com/dp/B0EXAMPLE1"},
+            {"name": "坐垫", "url": "https://amazon.com/dp/B0EXAMPLE2"},
+            {"name": "【重点】座套", "url": "https://amazon.com/dp/B0EXAMPLE3"},
+            {"name": "座套", "url": "https://amazon.com/dp/B0EXAMPLE3?th=1", "note": "优先"},
+            {"name": "座套", "url": "https://detail.1688.com/offer/123456789012.html", "note": "优先"},
+        ]
+        groups = bookmarks_tool.check_links(incoming, [])
+        cards = bookmarks_tool.card_candidates(groups)
+        self.assertEqual([card["members"] for card in cards], [[2, 3, 0], [1]])
+        self.assertEqual(cards[0]["priority_members"], [2, 3])
+        self.assertNotIn("compare_styles", cards[0])
+        incoming.append({"name": "座套，优先款", "url": "https://amazon.com/dp/B0EXAMPLE4"})
+        cards = bookmarks_tool.card_candidates(bookmarks_tool.check_links(incoming, []))
+        self.assertEqual(cards[0]["compare_styles"], [2, 4])
+        self.assertEqual(cards[0]["members"], [2, 3, 4, 0])
+
+    def test_priority_context_and_conflicting_notes(self):
+        inputs = [
+            "优先观望", "都是优先找的新款", "这款数据最好", "不优先", "非重点",
+            "优先，仅参考", "优先", "重点", "主推", "这款优先",
+        ]
+        incoming = [
+            {"name": "座套", "url": f"https://amazon.com/dp/B0000000{i:02d}", "note": note}
+            for i, note in enumerate(inputs)
+        ]
+        incoming.append(dict(incoming[6], note="不上这款"))
+        cards = bookmarks_tool.card_candidates(bookmarks_tool.check_links(incoming, []))
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["priority_members"], [7, 8, 9])
+        self.assertEqual(cards[0]["members"], [7, 8, 9, 0, 1, 2, 3, 4, 5, 6])
+
+    def test_plan_preserves_notes_and_links_suppliers_after_exact_matching(self):
+        incoming = [
+            {"name": "推车 防雨罩", "url": "https://detail.1688.com/offer/123456789012.html"},
+            {"name": "推车　防雨罩，都是优先找的新款", "url": "https://amazon.com/dp/B0EXAMPLE1"},
+            {"name": "推车 防雨罩，这款数据最好", "url": "https://amazon.com/dp/B0EXAMPLE2"},
+            {"name": "推车 防雨罩，评分差，参考款式", "url": "https://amazon.com/dp/B0EXAMPLE3"},
+            {"name": "推车 防雨罩", "url": "https://amazon.com/dp/B0EXAMPLE4", "note": "单独建卡"},
+            {"name": "推车 非防雨罩", "url": "https://amazon.com/dp/B0EXAMPLE5"},
+            {"name": "推车 防雨罩", "url": "https://amazon.com/dp/B0EXAMPLE6"},
+            {"name": "推车 防雨罩，优先观望", "url": "https://amazon.com/dp/B0EXAMPLE2?th=1"},
+        ]
+        existing = [{"url": incoming[6]["url"], "page_url": "https://example.com/old"}]
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "check-links", "--plan"],
+            input=json.dumps({"incoming": incoming, "existing": existing}, ensure_ascii=False).encode(),
+            capture_output=True, check=True,
+        )
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan["groups"], bookmarks_tool.check_links(incoming, existing))
+        self.assertEqual([card["members"] for card in plan["candidates"]], [[0, 1, 2, 3], [4], [5]])
+        self.assertEqual(plan["candidates"][1]["reason"], "separate")
+        self.assertEqual(plan["groups"][2]["inputs"], [incoming[2], incoming[7]])
+
+    def test_ambiguous_suppliers_and_conflicting_labels_stay_unassigned(self):
+        incoming = [
+            {"url": "https://amazon.com/dp/B0EXAMPLE1", "name": "折叠椅"},
+            {"url": "https://amazon.de/dp/B0EXAMPLE1", "name": "折叠椅"},
+            {"url": "https://detail.1688.com/offer/123456789012.html", "name": "折叠椅"},
+            {"url": "https://amazon.com/dp/B0EXAMPLE2", "name": "折叠椅"},
+            {"url": "https://amazon.com/dp/B0EXAMPLE2", "name": "收纳袋"},
+            {"url": "https://amazon.com/dp/B0EXAMPLE3"},
+            {"url": "https://amazon.com/dp/B0EXAMPLE4"},
+        ]
+        cards = bookmarks_tool.card_candidates(bookmarks_tool.check_links(incoming, []))
+        self.assertEqual([card["members"] for card in cards], [[i] for i in range(6)])
+        self.assertEqual(cards[2]["reason"], "review_supply")
+        self.assertTrue(all(card["reason"] == "review" for card in cards[3:]))
+
+
 class TestTabScope(unittest.TestCase):
     def test_no_window_scan_without_scope(self):
         from unittest.mock import patch

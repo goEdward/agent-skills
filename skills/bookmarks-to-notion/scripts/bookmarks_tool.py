@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -264,6 +265,100 @@ def check_links(
         {"inputs": inputs, "matched_pages": list(pages_by_link.get(key, {}))}
         for key, inputs in inputs_by_link.items()
     ]
+
+
+# Only strip a trailing assessment at a clause boundary. Keep qualifiers such
+# as use, fit, style and negation in the label for the product-page check.
+ASSESSMENT = re.compile(
+    r"[,;。|]\s*(?:这款|该款|这条|这个|都是|都)?\s*"
+    r"(?:(?:数据|销量|评分|流量|竞争|客单价)(?:很|最|较|还|好|差|强|大|高|低|小|一般|不错|\d)"
+    r"|优先找|优先观望|(?:仅|只)供?参考|不上这款|暂不上|先观望|不优先|非重点|不是重点)"
+)
+SEPARATE_CARD = re.compile(r"单独建卡|独立建卡|单独一张|单独放|不要合并|不合并|独立选品")
+PRIORITY_TAG = re.compile(
+    r"(?:^|(?<=[\s,;。:、|/]))(?:这款|这条|这个)?(?:优先考虑|优先做|优先|重点看|重点|主推)"
+    r"(?:这款|这条|这个|款)?(?=$|[\s,;。:、|/!])"
+    r"|【\s*(?:优先|重点|主推)款?\s*】|\[\s*(?:优先|重点|主推)款?\s*\]|\(\s*(?:优先|重点|主推)款?\s*\)"
+)
+REFERENCE_ONLY = re.compile(r"观望|(?:仅|只)供?参考|不上这款|暂不上|不优先|非重点|不是重点")
+
+
+def source_label(value: str) -> str:
+    """Remove standalone editorial tags, preserving style and fit details."""
+    value = PRIORITY_TAG.sub(" ", value)
+    value = ASSESSMENT.split(value, maxsplit=1)[0].strip(" \t\n,;。:、|/!")
+    return " ".join(value.split()).casefold()
+
+
+def card_candidates(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Suggest cards by source label within one database. Indices refer to check_links."""
+    candidates = []
+    by_label = {}
+    suppliers = []
+    priority_indices = set()
+    priority_products = set()
+    for index, group in enumerate(groups):
+        if group["matched_pages"]:
+            continue
+        records = group["inputs"]
+        identity = incoming_identity(records[0])
+        labels = set()
+        separate = False
+        priority = False
+        reference_only = False
+        for record in records:
+            title = unicodedata.normalize("NFKC", str(record.get("name") or record.get("title") or ""))
+            note = unicodedata.normalize("NFKC", str(record.get("note") or ""))
+            annotations = f"{title} {note}"
+            if SEPARATE_CARD.search(annotations):
+                separate = True
+            if PRIORITY_TAG.search(annotations):
+                priority = True
+            if REFERENCE_ONLY.search(annotations):
+                reference_only = True
+            label = source_label(title) or source_label(note)
+            if label:
+                labels.add(label)
+        if priority and not reference_only:
+            priority_indices.add(index)
+            if identity[0] == "amazon":
+                priority_products.add(index)
+        label = next(iter(labels)) if len(labels) == 1 else ""
+        entry = {"label": label, "members": [index]}
+        if separate or not label or identity[0] == "url":
+            entry["reason"] = "separate" if separate else "review"
+            candidates.append(entry)
+        elif identity[0] == "1688":
+            suppliers.append(entry)
+        else:
+            market = identity[1]
+            markets = by_label.setdefault(label, {})
+            if market in markets:
+                markets[market]["members"].append(index)
+            else:
+                entry["marketplace"] = market
+                markets[market] = entry
+                candidates.append(entry)
+
+    # Resolve offers after all Amazon records, even when the offer came first.
+    for supplier in suppliers:
+        markets = by_label.get(supplier["label"], {})
+        if len(markets) == 1:
+            target = next(iter(markets.values()))
+            target["members"].extend(supplier["members"])
+        else:
+            supplier["reason"] = "review_supply"
+            candidates.append(supplier)
+    # Keep the card order independent of which product is promoted within it.
+    candidates.sort(key=lambda entry: min(entry["members"]))
+    for entry in candidates:
+        members = entry["members"]
+        members.sort(key=lambda index: (index not in priority_indices, index))
+        entry["priority_members"] = [index for index in members if index in priority_indices]
+        compare_styles = [index for index in entry["priority_members"] if index in priority_products]
+        if len(compare_styles) > 1:
+            entry["compare_styles"] = compare_styles
+    return candidates
 
 
 def is_browser_running(browser_family: str) -> bool:
@@ -544,7 +639,10 @@ def cmd_check_links(args: argparse.Namespace) -> int:
     # Escaped JSON also works when a Windows terminal uses a non-UTF-8 code page.
     data = json.loads(sys.stdin.buffer.read())
     groups = check_links(data["incoming"], data["existing"])
-    print(json.dumps({"groups": groups}))
+    result = {"groups": groups}
+    if args.plan:
+        result["candidates"] = card_candidates(groups)
+    print(json.dumps(result))
     return 0
 
 
@@ -819,6 +917,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_parse.set_defaults(func=cmd_parse_urls)
 
     p_check = sub.add_parser("check-links", help="Group incoming links and match supplied Notion links from JSON stdin.")
+    p_check.add_argument("--plan", action="store_true", help="Suggest cards for unmatched links in one database.")
     p_check.set_defaults(func=cmd_check_links)
 
     p_cdiff = sub.add_parser(
