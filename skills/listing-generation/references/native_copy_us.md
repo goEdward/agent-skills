@@ -24,6 +24,10 @@ For US copy, put US customary units first for physical dimensions, lengths, and 
 - Begin each Bullet with a concise Title Case heading and a colon. Prefer
   `Pour Control: Use the side handle to guide the pitcher` over all-caps
   labels or repeating the heading in the body.
+- In Title and Highlights, prefer `Pink hearts, bows, stars` for a list and
+  `classroom prizes` for a natural phrase. Keep `for` in `gifts for kids`.
+  Use `&` or `and` when a pair needs a clear link or spare space improves
+  readability. Avoid bare word chains that change what a modifier describes.
 - Write Item Highlights as concise feature phrases. Use commas for related
   attributes and a period between independent functions, scenes, or purchase
   reasons when a comma would blur the meaning. Avoid a long explanatory

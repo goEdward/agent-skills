@@ -60,7 +60,7 @@ For fit-dependent parts, assign the five buyer questions in this order:
 
 1. compatibility and purchase-error prevention
 2. primary function or observable outcome
-3. material and structure
+3. structure or handling, including material when it affects selection or use
 4. package contents or care
 5. a distinct constraint, maintenance, installation, or remaining buyer question
 
@@ -96,7 +96,14 @@ file, for example:
 ```
 
 Before drafting, shortlist useful seller or image details and relevant A/B
-uses as `review_terms` in the listing language. Reuse this short list unchanged
+uses as `review_terms` in the listing language. Include proposed specific names
+from images or copy, even if considered only for backend terms. Skip existing
+exclusions. Apply [name review](buyer_review.md#name-review) to the shortlist.
+The plan's `sparse_terms` lists shortlisted phrases seen in at most one A/B
+listing or at most 20% of those with text, including accepted variants. This
+editorial cue covers ordinary words too. Inspect literal counts, available
+fields and excerpts. It neither bans words nor clears more frequent names.
+Reuse the reviewed list minus newly excluded entries
 in the final payload, independently of facts selected for the draft. Skip it
 when empty. It adds no placements or frequency targets. Use `sources` for
 one-based A/B slots and one original excerpt per matched shortlist term.
@@ -198,7 +205,9 @@ Write three to five concise feature points rather than one prose paragraph.
 Use the extra space to answer a remaining question, walk through a supported
 use, or explain how dimensions relate to a buying decision. Keep repeated
 specifications easy to find. Avoid copying all five Bullets or padding tips.
-Add Specifications and Package Includes only when supported. Finish with
+Add Specifications and Package Includes only when supported. Avoid copying
+a supplier materials list into Specifications. Keep details that pass the
+buyer review, plus required disclosures. Finish with
 exactly these localized tips:
 
 DE:
@@ -227,7 +236,7 @@ Add top-level `st_candidates` (ordered list of reviewed phrases) and
 queries as the front copy. Without data, infer only defensible local synonyms,
 alternate names and uses from the product and comparable copy. Never invent
 traffic. Prefer relevant new words when they add query value. Reviewed multiword phrases with distinct search value may overlap the title or highlights.
-Skip standalone title repeats. Deduplicate words within ST and avoid simple US plural variants.
+Skip standalone title repeats. Do not move low-value technical terms into ST just to fill the byte budget. Deduplicate words within ST and avoid simple US plural variants.
 Order important phrases first, since deduplication can split later phrases. Exclude all brands, ASINs, unverified attributes, incompatible intent, offensive, promotional and regulated wording. Review the final joined line in context.
 Leave empty when no safe additions remain. The pipeline uses the sibling byte
 utility only, with a strict UTF-8 budget below 250 excluding spaces. Keep ST

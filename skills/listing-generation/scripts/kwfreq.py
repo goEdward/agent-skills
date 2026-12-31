@@ -807,6 +807,15 @@ def recurring_title_phrases(profiles, selected, brand_re=None, limit=12):
     return [{"phrase": examples[k], "slots": sorted(hits[k])} for k in kept]
 
 
+def sparse_terms(rows, shortlist, observed):
+    """Surface thin evidence for editorial review without changing placements."""
+    if not observed:
+        return []
+    requested = {spec["term"] for spec in shortlist}
+    return [r["keyword"] for r in rows if r["keyword"] in requested
+            and (r["coverage"] <= 1 or 5 * r["coverage"] <= observed)]
+
+
 def compact_discovery(rows):
     """Factor out shared denominators without dropping candidates or changing their order."""
     if not rows:
@@ -950,6 +959,8 @@ def main() -> None:
             shortlist = normalize_keyword_specs(specs + review, "discovery")
             sources = {}
             rows = discover(profiles, bullets, shortlist, brand_re=pattern, sources=sources)
+            observed = sum(any(s.strip() for s in (profiles[i].get("title", ""),
+                               profiles[i].get("highlights", ""), *bullets[i])) for i in selected)
             compact = data.get("compact") is True
             if compact and sources:
                 columns = ["slots", "example_slot", "field", "excerpt"]
@@ -957,6 +968,7 @@ def main() -> None:
                                                        for term, s in sources.items()}}
             print(json.dumps({
                 "sources": sources,
+                "sparse_terms": sparse_terms(rows, shortlist, observed),
                 "brand_review": dict(brand_leads(profiles)),
                 "excluded_forms": excluded,
                 "title_phrases": recurring_title_phrases(profiles, selected, pattern),

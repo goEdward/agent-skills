@@ -46,6 +46,14 @@ only for a verified own brand and map the target brand at the start of its
 Title evidence. Keep it out of keyword candidates. OEM compatibility alone
 does not establish ownership.
 
+Apply [name review](buyer_review.md#name-review) before final selection, including
+names suggested independently of competitor brands. For an unresolved name
+removed from this draft, use a scoped exclusion such as
+`{"kind":"unsupported_term","term":"Example Fox","match":"phrase","variants":["ExampleFox","示例狐"],"reason":"名称依据不足"}`.
+Block the full expression and relevant forms, preserving ordinary uses of its
+parts. Reserve `user_exclusion` for explicit seller bans. Remove excluded names
+from the final candidate and review lists, retaining raw competitor evidence.
+
 For each shortlisted keyword, track its source, evidence, priority, exactness or allowed
 variants, field, position and grammar constraints outside the payload. After
 drafting, verify the visible span and report counts by their actual scope.
@@ -70,6 +78,10 @@ claim scopes separate; preserve all confirmation records and mapping checks.
 
 ## Before drafting
 
+Before assembling questions, apply the wording and buyer value checks in
+`buyer_review.md`. Skip optional supplier details already excluded from copy.
+An original example within a confirmed use needs no new consensus vote or
+question. Ask if the example would introduce an unresolved material decision.
 For both generation scopes, screen only facts relevant to the requested fields.
 Summarize settled facts briefly. Compare target evidence first, then relevant
 competitors and keyword fit. Group related issues into one concise Chinese
@@ -82,7 +94,7 @@ to clarify or omit when optional. Never resolve a target conflict by voting.
   intended audience is unknown, settle targeting before choosing those terms.
   Ask about a consequential format or application detail when relevant.
 - Include provisional A claims you intend to add solely from competitor
-  consensus. Include useful unverified B claims tied to the target or a
+  consensus. Include decision-relevant unverified B claims tied to the target or a
   requested selling point, with the evidence needed and an omission option.
   Competitor-only performance promises do not by themselves need questions.
   Do not ask for every absent feature or for obvious styling suggestions.
@@ -373,6 +385,17 @@ reviewed source. Confirm:
 - terminology changes occur only for a planned keyword, not artificial variety
 - ambiguous source wording and `pending_facts.blocked_renderings` are absent
 - selected source copy reads naturally aloud and Chinese reflects the revised meaning
+
+For both generation scopes, try the compact Title and Highlights first.
+Separate parallel features with commas. Use plain spaces where the words
+already form a natural phrase. Check each preposition and conjunction.
+Keep it for meaning, grammar, required wording or a clear relationship such
+as compatibility. Otherwise use a connector only when it reads better and
+room remains after useful supported details. Never spend space just to reach
+a length target. In Bullets and Description trim filler while keeping clear
+sentences, quantities, qualifiers and the fixed tips intact.
+Review each technical detail for buyer value and each new scene for implied
+claims. Preserve useful original wording even if absent from competitor text.
 
 Before the first complete pipeline run, perform a short front-copy preflight.
 Check seller-designated core phrases against their planned fields, Title and

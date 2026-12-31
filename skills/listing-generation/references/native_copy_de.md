@@ -19,6 +19,10 @@ checks, not idiomatic German. Keep factual and compliance gates authoritative.
   mit 58-mm-Brühgruppe`.
 - Prefer concrete verbs over abstract nominalizations. State what the buyer can
   see, do, check, remove, or clean.
+- In Title and Highlights, prefer commas for parallel attributes, ordinary
+  spacing for natural phrases such as `rote Herzen`. Keep required links
+  like `für` in `Geschenke für Kinder`. Use `&` or `und` when needed or
+  when space permits a clearer reading. Preserve German compounds and case.
 - Write Item Highlights as concise feature phrases. Use commas for related
   attributes and a period between independent functions, scenes, or purchase
   reasons when a comma would blur the meaning. Avoid a long explanatory

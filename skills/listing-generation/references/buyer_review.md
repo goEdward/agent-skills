@@ -89,6 +89,64 @@ downgrading a listing. If a supplier label and another seller disagree about
 composition, use the readable target label. If the target itself is ambiguous,
 follow the core omission or clarification rules.
 
+## Wording and buyer value
+
+Apply to both generation scopes, including revisions. Keep three decisions separate.
+
+1. **Search language.** After explicit requirements, product fit and reliable
+   query data, prefer natural terms used by close competitors for the same
+   product, audience and use. Check distinct listings and field availability.
+   A missing phrase means unobserved in that sample. It establishes neither a
+   policy restriction nor lack of demand. Describe a term as prohibited only
+   with an applicable rule. Keep brand and evidence checks independent.
+2. **Original examples.** Write a concrete suggestion when a buyer can use it
+   to choose, plan or avoid a mistake. Verify the underlying facts, audience
+   and setting, then ask what extra promise the example implies. For example,
+   given 60 bookmarks intended for classroom exchanges, suggest two per
+   student for a class of 30 even if no competitor says “student”. Check the
+   arithmetic. Map the quantity and supported scene, without counting the
+   example as another product fact or as measured conversion evidence.
+   Do not infer school approval, an age range, safety, extra supplies or a new
+   application. If the example adds a substantive claim, verify that claim
+   separately. Otherwise no extra seller confirmation is needed.
+3. **Technical details.** Keep supplier data for verification. In sales copy
+   use the simplest accurate term that changes selection, compatibility,
+   handling, care or the understanding of a real advantage. If a material
+   code, ingredient or process needs explanation yet changes none of these,
+   omit it, especially when comparable listings also leave it out. Prefer a
+   useful example. Preserve required disclosures, relevant restrictions,
+   explicit user requests and essential distinctions even when rare.
+   For instance, keep a verified wool content buyers need to choose yarn,
+   but omit an incidental print coating code on a gift tag. Apply the same
+   decision to translations, descriptions and search terms.
+
+## Name review
+
+Before drafting or revising, single out proposed motif, toy, character, mascot,
+collection and stylized names, including familiar words used as a distinctive
+phrase. Check the whole expression even if each word looks ordinary. An image
+can show a shape or color. It cannot identify a licensed character or establish
+permission to use its name or artwork.
+
+- Use only allowed material. Check distinct comparable listings, the original
+  phrase and its context. A single seller repeating a name gives one example.
+  Missing fields are unknown. With no comparisons, rely on the target alone.
+  Never fetch extra pages to increase coverage.
+- Give unseen or sparsely used names extra scrutiny. If a specific name adds
+  little to the buying decision, omit it or describe a verified feature in
+  ordinary language. Keep useful generic nouns, factual distinctions and
+  grounded scenarios even when rare. For example, a picture of a fox on a
+  bookmark supports “fox pattern” if helpful. A nickname seen in one seller's
+  Bullet adds no value. Classroom distribution can still mention students.
+- Regardless of frequency, withhold a suspected third-party name without
+  support for that use. If its identity matters to the product or a required
+  term, resolve it in the existing pre-draft questions. Flag a recognizable
+  artwork concern separately. Rewording cannot resolve rights to the image.
+  Avoid legal conclusions from frequency or automatic validation.
+- Recheck later additions, translations, HTML and backend terms. Never move a
+  discarded name to search terms. Apply the exclusions in core_generation.md
+  without altering the source records.
+
 ## Extract buying reasons for full listings
 
 Read each A and B listing for buyer questions beyond frequent words, especially

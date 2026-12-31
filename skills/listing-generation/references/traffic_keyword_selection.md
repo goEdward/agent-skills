@@ -83,7 +83,11 @@ and e.g. `"metric_columns":{"volume":"搜索次数"}` for nonstandard metrics.
 2. Prioritize reliable target orders and conversion. For disjoint matching
    periods divide total orders by total clicks. Check sample size, date and
    seasonality. Never promote a single lucky click or zero orders as proof.
-3. Weigh explicit preferences, purchase intent, exact fit, incremental reach,
+3. For comparable choices, favor terminology seen in the closest eligible
+   listings. Distinguish a search phrase from original supporting language
+   in a usage example. Do not require a competitor hit for ordinary words in
+   a supported scenario or force those words into keywords or ST.
+   Weigh explicit preferences, purchase intent, exact fit, incremental reach,
    comparable purchase rates, volume, traffic share and organic rank. Keep
    sponsored rank separate. Market estimates cannot establish SKU conversion.
    Review high-conversion or high-traffic terms even with little or no visible

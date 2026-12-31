@@ -3778,6 +3778,18 @@ class PipelineTests(unittest.TestCase):
         source = dict(zip(result["sources"]["columns"], result["sources"]["rows"]["Fenster"]))
         self.assertEqual(source["excerpt"], "Für Fenster und Türen")
         self.assertEqual(result["benchmark"], [])
+        self.assertEqual(result["sparse_terms"], ["Fenster", "Schaufenster", "Türen"])
+
+    def test_sparse_names_use_distinct_comparable_listings_and_declared_forms(self):
+        profiles = [dict(tier="A", title="Example Fox patterns", highlights="Example Fox"),
+                    dict(tier="B", title="Fox pattern"), dict(tier="C", title="Example Fox toy")]
+        shortlist = [dict(term="Example Fox"), dict(term="toy"),
+                     dict(term="pattern", variants=["patterns"])]
+        rows = kwfreq.discover(profiles, [["Example Fox"], [], []], shortlist)
+        self.assertEqual(kwfreq.sparse_terms(rows, shortlist, 2), ["Example Fox", "toy"])
+        self.assertEqual(kwfreq.sparse_terms(rows, shortlist, 0), [])
+        self.assertIn("pattern", kwfreq.sparse_terms(rows, shortlist, 10))
+        self.assertNotIn("pattern", kwfreq.sparse_terms(rows, shortlist, 9))
 
     def test_review_terms_work_without_competitor_scenes_or_fact_maps(self):
         data = self.traced_input()
