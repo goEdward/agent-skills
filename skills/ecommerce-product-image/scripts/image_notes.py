@@ -4,9 +4,10 @@ import re
 
 from project import read, require, save, sha
 from recovery import candidate, optional
+from source_review import NOTES as PATH
+from source_review import classification
 
 FIELD = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
-PATH = "analysis/visual_observations.json"
 
 
 def target(root, source):
@@ -55,7 +56,20 @@ def list_notes(root, source=None):
     }
 
 
-def note_image(root, source, facts, uncertain, evidence, update=False):
+def note_image(
+    root,
+    source,
+    facts,
+    uncertain,
+    evidence,
+    update=False,
+    *,
+    origin=None,
+    form=None,
+    match=None,
+    use=None,
+    trust=None,
+):
     require(bool(evidence.strip()), "record visible evidence")
     if root.name == ".intake" and (root / "issued.json").exists():
         require(
@@ -80,7 +94,7 @@ def note_image(root, source, facts, uncertain, evidence, update=False):
         )
         clean[key] = value.strip()
     unknown = list(dict.fromkeys(uncertain))
-    require(bool(clean or unknown), "record a visible fact or uncertain field")
+    classify = any(v is not None for v in (origin, form, match, use, trust))
     require(all(FIELD.fullmatch(key) for key in unknown), "invalid uncertain field")
     require(
         not set(clean).intersection(unknown),
@@ -96,6 +110,10 @@ def note_image(root, source, facts, uncertain, evidence, update=False):
     if matches and not update:
         row = data["images"][matches[-1]]
         return {"already_recorded": True, "file": PATH, "image": row}
+    require(
+        clean or unknown or (matches and classify),
+        "record a visible fact or uncertain field",
+    )
     row = {
         "source": identity,
         "sha256": content_hash,
@@ -119,8 +137,23 @@ def note_image(root, source, facts, uncertain, evidence, update=False):
         row["evidence"] = " | ".join(
             dict.fromkeys([prior["evidence"], evidence.strip()])
         )
+        if "classification" in prior and not classify:
+            spec = prior["classification"]
+            # A changed observation needs a fresh judgement before reuse.
+            row["classification"] = dict(
+                spec,
+                trust=[
+                    k
+                    for k in spec["trust"]
+                    if k not in unknown and prior["facts"].get(k) == row["facts"].get(k)
+                ],
+            )
         data["images"][index] = row
     else:
         data["images"].append(row)
+    if classify:
+        row["classification"] = classification(
+            source, row, origin, form, match, use, trust
+        )
     save(file, data)
     return {"already_recorded": False, "file": PATH, "image": row}

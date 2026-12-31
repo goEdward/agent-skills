@@ -38,7 +38,9 @@ def module_plan(root, modules=(), tier="premium"):
         "edit existing A+ slots",
     )
     added = {}
-    own = [k for k in s["hashes"] if k.startswith("self_photos/")]
+    from source_review import primary_sources
+
+    sources = primary_sources(s)
     for group, name in enumerate(modules, 1):
         require(name in catalog, "unknown module for tier")
         tpl = catalog[name]
@@ -58,7 +60,7 @@ def module_plan(root, modules=(), tier="premium"):
                     "size": size,
                     "ratio": RATIOS[tuple(size)],
                     "route": "E",
-                    "source": own[0] if len(own) == 1 else "",
+                    "source": sources[0] if len(sources) == 1 else "",
                     "roles": {},
                     "objective": "Show a distinct, verified product benefit.",
                     "scene": "",

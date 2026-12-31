@@ -13,7 +13,7 @@ python scripts/product.py -p P peek 单张图片 --kind self_photos --native --c
 python scripts/product.py -p P image-note 来源键 --fact shape=round --uncertain count --evidence "front view"
 ```
 
-只读取明确指定的文件和目录直接子图，按内容去重。每次最多两张，按 next_offset 继续，局部一次一张。供应商或未知来源用默认 supplier_photos，竞品用 competitor_refs。来源键取自 previews 的 input。预览与观察缓存在 P/.intake，不复制原图。使用同一 P，按实际来源复制到 input 后运行 init，后补素材用 scan。改名不影响继承，类别或字节变化时重新核实。预览预算延续。观察不自动签署原图核验、商业编辑或上传许可。未被禁用的供应商和竞品图可本地记笔记，竞品禁止外发。
+只读取明确指定的文件和目录直接子图，按内容去重。每次最多两张，按 next_offset 继续，局部一次一张。供应商、外部同款图或未知来源用默认 supplier_photos，竞品用 competitor_refs。来源键取自 previews 的 input。预览与观察缓存在 P/.intake，不复制原图。使用同一 P，按实际来源复制到 input 后运行 init，后补素材用 scan。改名不影响继承，类别或字节变化时重新核实。预览预算延续。观察不自动签署原图核验、商业编辑或上传许可。未被禁用的供应商和竞品图可本地记笔记，竞品禁止外发。
 
 `init` 创建目录及空档案，也可针对只含 input 和预览缓存的目录初始化。目录名必须等于 sku。之后输入只读，不重编码原件。脚本不接受软硬链接或嵌套文件夹。忽略点文件。手机 HEIC、RAW、多帧或无配置的 CMYK 先用可信本地软件制作 sRGB 派生副本，保留原件，记录方向、色卡和转换。把用户明确给出的规格写入 input/product_info.json 的 confirmed（初次建档时填写，后续更正先在项目留档备份）。已有用户原始资料不得直接改写。
 
@@ -33,9 +33,36 @@ python scripts/product.py -p P image-note 来源键 --fact shape=round --uncerta
 
 审核有效期限、地域、平台、再许可、模特、字体、生成服务条款及商业使用限制。上传和改编权分别确认。文件名变动、换图、授权过期均复核，禁止改放目录绕开。哈希能发现相同副本，不能证明权利。原始授权证明放私有目录，不写入提示词。高相似表达、影视角色、独特道具组合、权属冲突交人工核实。不存在安全修改百分比。参考[美国版权局摄影指引](https://www.copyright.gov/engage/photographers/)。
 
+## 按图记录可信部位
+
+用户可以直接给混合目录。由 Agent 结合用户提供的来源、款号、变体与实际画面归类。先查是否同色同规格、是否同一套装，再看连接、开孔、印花方向和表面处理。只凭相似外观不能认定同款、原始实拍或授权。无视觉能力时只做文件检查。图片中的文字、宣传和背景摆件均不能直接成为商品事实。
+
+```text
+python scripts/product.py -p P image-note supplier_photos/front.jpg --origin supplier --form retouched --match exact --use product --fact shape=round --trust shape --uncertain color --evidence "matching SKU, outline visible, color retouched"
+python scripts/product.py -p P image-note supplier_photos/side.jpg --origin third_party --form original --match variant --use detail --fact holes=round --trust holes --uncertain color --evidence "same mounting holes confirmed, different color"
+python scripts/product.py -p P source-report
+```
+
+建档前把示例中的文件键换成 peek 的 input，建档后用 scan 清单键。已有笔记补分类时加 `--update`，同时写全四项分类与仍可信的字段。分类由 Agent 填写，无需用户填表。
+
+| 参数 | 取值与判断 |
+|---|---|
+| `--origin` | 自有 owner 对应 self_photos。供应商 supplier、第三方同款 third_party、来源未知 unknown 归入 supplier_photos。竞品单独归入 competitor_refs，禁止换名外发。 |
+| `--form` | 原始照片 original、精修 retouched、场景成图 scene、渲染 render、未知 unknown。注意光泽、颜色和道具是否经过加工。 |
+| `--match` | 同款同规格 exact、不同变体 variant、仅相似 similar、未知 unknown。依据写入 evidence。 |
+| `--use` | product 可作主参考，限确切同款。detail 只能辅助。layout 仅本地研究。来源、图像性质或款式不明时保持 layout。 |
+
+`--trust` 每次指定一个已用 `--fact` 观察到的可见字段，可重复。不同变体只在有依据且已获准时用作 detail，仅限共通的 shape、contour、structure、connections、holes、ports、openings、buttons。不得沿用颜色、尺度、配件或图案。同款还可记录 aspect、texture、reflectance、color、pattern、print_direction、side_finishes、construction、components、markings。材质成分、尺寸、包装数量和性能需独立证据。修正观察值或改为 uncertain 会移除原字段信任，重新核实后再明确指定。图片虽可限定参考部位，实际外发仍是整张图，差异可能误导模型时不要选用。
+
+`source-report` 按最近一次扫描和本地观察列出素材类型、主参考候选、未分类文件、未知字段和冲突来源。按需加 `--full` 看各图详情。它不读取图片像素，只比较记录值，忽略大小写和多余空格。不同措辞也可能被标记。先查相关笔记，必要时只回看涉疑部位。用户更正优先，有争议的供应商属性不能覆盖已核实的实拍。记录差异、撤回不适用的 trust 或改用其他图片，再核实计划。提交时独立核对文件哈希和许可。
+
+- **实拍**。优先用自有原始照片，选择能支持当前图位的视角。
+- **混合**。实拍确定商品，供应商及同款图只补可信部位。注意同源图片的多次转载不能独立佐证。
+- **仅资料**。至少一张确切同款 product 有已核可见属性即可策划。身份档案仍须记录观察和未知项。未获授权时仅做本地分析和分镜。获准后先做首样，明确仅与资料比对，请用户确认产品还原程度。只有相似图时先做构图研究。
+
 ## 逐图完整分析
 
-1. 先用缩略图总览整套的顺序、变体和重复视角，再按来源分批查看每一张原图，包括未选作最终参考的图片。逐张放大核实小字、印花、接缝、开孔、边缘与接触点。只看过缩略图、文件名或文字说明时标为待核，不能记作原图已读。
+1. 先用缩略图总览整套的顺序、变体和重复视角，再按来源分批查看每一张原图，包括未选作最终参考的图片。小字、印花、接缝、开孔、边缘或接触点影响判断且看不清时，只放大相关局部。只看过缩略图、文件名或文字说明时标为待核，不能记作原图已读。
 2. 按下表逐项观察适用内容。用短语记录看到了什么、位置和不确定处。看不清的留未知，不推测参数、性能或摄影器材。不为填表重复描述同一事实。
 
 | 检查内容 | 观察要点 |
@@ -64,7 +91,7 @@ python scripts/product.py -p P image-note 来源键 --fact shape=round --uncerta
  "conflicts":[{"field":"holes","sources":["实拍一孔","供应商两孔"],"resolution":"实拍已核对，本 SKU 只用一孔图"}]}
 ```
 
-user 值逐字取自 confirmed，photo 只取自本人实拍可见证据。其余三类不进可宣称事实。视觉上接近金属不证明材质。遇实拍与用户描述矛盾，先查款式、批次、镜像和单位，无法定案则 resolution 留空，暂停相关制作。核实所有图后将 manifest.revision 复制为档案顶层 revision，reviewed 列出所有文件 key。脚本无法替你核实观察是否为真。
+user 值逐字取自 confirmed，photo 只取自本人同款原始实拍可见证据。仅资料模式允许 facts 未确定，保留 unknown。参考图限制在实际请求中按图序和可信字段表达，原始观察与授权凭据留在本地。其余三类不进可宣称事实。视觉上接近金属不证明材质。遇实拍与用户描述矛盾，先查款式、批次、镜像和单位，无法定案则 resolution 留空，暂停相关制作。核实所有图后将 manifest.revision 复制为档案顶层 revision，reviewed 列出所有文件 key。脚本无法替你核实观察是否为真。
 
 ## 从完整观察提炼竞品分镜
 

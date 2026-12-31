@@ -24,6 +24,12 @@
 
 macOS 和 Windows 均用现有 Pillow 在本地处理交付副本，无需额外工具。适配目标尺寸后，单张不超过 5 MB（十进制）原样保留。超限先尝试无损优化，再按需以 JPEG 4:4:4 从质量 100 逐级降低至不超过 4.9 MB。压缩不改变尺寸，不覆盖源图，不上传文件。透明图和有蒙版的图仅作无损优化，无法满足时提示。审阅预览和接口请求体各有独立上限。
 
+## 混合图片与供应商资料
+
+可直接说“这些是同款和供应商做的图，没有自拍，先做一张让我看产品还原得怎么样”。无需自行分类。由 Agent 实际看图并核对款号、规格与可采信部位，脚本负责去重、记录和比对。比如精修图只参考形状，颜色存疑时回看对应实拍。只提供同款资料也能策划，未核实的参数保留未知。商业改编、外发和首样复用分别核实。
+
+`python scripts/product.py -p P source-report` 汇总最近扫描的记录，默认不读取图片内容。具体字段见[来源与可信部位](references/evidence.md#按图记录可信部位)。
+
 ## 本地读图
 
 建档前可执行 `python scripts/product.py -p P peek 图片目录 --kind self_photos`，按返回的 next_offset 分页。用 `image-note` 记录可见事实，建档时按来源类别与文件哈希继承，详见[证据登记](references/evidence.md)。
@@ -46,7 +52,7 @@ macOS 和 Windows 均用现有 Pillow 在本地处理交付副本，无需额外
 
 给出一个或多个 Amazon 竞品链接，宿主使用公开内置浏览器先速览当前变体的图库，按需补看 A+ 和品牌故事。手选参考优先。程序负责规范化链接和导入宿主已核对的图片，浏览器不可用时接受本地素材。默认融合展示方式重排分镜，只有明确要求才按竞品顺序制作。见[采集与分析](references/browser.md)。
 
-新项目默认只做 **1:1、2000×2000** 的 Listing。主图、细节优先实拍。每张用 1–3 张已授权实拍。用户确认首样后，默认不把生成图传给后续请求。仅在需要统一风格且用户明确授权时附加首样，总输入仍不超过三张。商品事实以原始实拍和已核资料为准。候选是一图一请求，关键场景可用三种方向，新项目首样确认后，独立余图默认最多 8 张并发，受项目预算约束。对话审图每批最多两张，按分析用途自适应处理并计数。制作必须配置接口，仓库不含实际配置。仅严格模式要求 choose 选片和 board 联审。
+新项目默认只做 **1:1、2000×2000** 的 Listing。主图、细节优先实拍。先做首样，让用户确认 AI 还原的产品是否准确。获得同站复用许可后，余图默认使用选中的首样和本图对应的 1–2 张商品素材。保持产品外观一致，场景、布光和构图可独立变化。总输入仍不超过三张。商品事实以原始实拍和已核资料为准。候选是一图一请求，关键场景可用三种方向，新项目首样确认后，独立余图默认最多 8 张并发，受项目预算约束。对话审图每批最多两张，按分析用途自适应处理并计数。制作必须配置接口，仓库不含实际配置。仅严格模式要求 choose 选片和 board 联审。
 
 用户确认继续制作后，默认追加高级 A+，支持基础版。预览和文案由 proof 生成，按模块分别构图和检查，见[模块流程](references/aplus.md)。
 
@@ -99,7 +105,7 @@ py -3.12 -m venv $V
 ## 最小操作流程
 
 1. `python scripts/product.py -p P init` 建项目，先复制图片到 input，见 [输入例](examples/input/product_info.json)。实拍放 self_photos，供应商放 supplier_photos，竞品放 competitor_refs，获准使用的编辑蒙版放在项目的 assets/masks。现有素材由 Agent 归类，只有授权或商品身份不清时需要补充。原始供应商和竞品图片默认不能商用。SKU、变体与可核实规格放 product_info.json。
-2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。无实拍仍可研究竞品与缺口。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
+2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。没有实拍时可用获准的确切同款资料制作，有竞品图时仅作本地研究。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
 3. 同一前缀 `python scripts/product.py -p P` 接 `plan main` 只做主图，接 `plan` 读取原创分镜，`plan --sequence` 采用指定顺序，另用 `aplus` 追加高级模块。按[制作参数](references/production.md)完善每个槽位。
 4. 先确认实物、分镜和授权，按[接口说明](references/providers.md)预览 series，验首张再并发。先展示 ready.file，严格模式再按[验收表](references/quality.md)运行 decide、choose、board 和 deliver。status 检查耗时及费用记录。旧版渲染和模拟代码只留离线回归，制作入口禁用。
 

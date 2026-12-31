@@ -375,6 +375,10 @@ def snapshot(root):
             ),
             "record visual notes: " + key,
         )
+    from source_review import check_photo, collect
+
+    rights = read(root / "rights.json")
+    sources = collect(root, inventory_hashes, rights)
     facts = {}
     require(set(FIELDS) <= profile["facts"].keys(), "missing identity fields")
     for key, row in profile["facts"].items():
@@ -390,6 +394,7 @@ def snapshot(root):
                 asset in inventory_hashes and asset.startswith("self_photos/"),
                 "invalid photo evidence",
             )
+            check_photo(sources, rights, asset, key)
         if src == "user":
             require(
                 key in info["confirmed"] and info["confirmed"][key] == value,
@@ -397,8 +402,12 @@ def snapshot(root):
             )
         if src in ("user", "photo") and value is not None and value != "":
             facts[key] = value
+    has_reference = any(r["use"] == "product" and r["trust"] for r in sources.values())
     require(
-        facts and brief["audience"] and brief["lighting"] and brief["camera"],
+        (facts or has_reference)
+        and brief["audience"]
+        and brief["lighting"]
+        and brief["camera"],
         "incomplete identity or brief",
     )
     require(
@@ -424,7 +433,8 @@ def snapshot(root):
         "facts": facts,
         "brief": brief,
         "constraints": constraints,
-        "rights": read(root / "rights.json"),
+        "rights": rights,
+        **({"sources": sources, "confirmed": info["confirmed"]} if sources else {}),
         "review_hash": digest([profile, studies]),
     }
 
@@ -540,7 +550,9 @@ def plan(root, kinds=None, sequence=False):
             "interaction",
             "contents",
         ]
-    sources = [k for k in s["hashes"] if k.startswith("self_photos/")]
+    from source_review import primary_sources
+
+    sources = primary_sources(s)
     rows = {}
     for i, k in enumerate(kinds):
         require(k in shots, "unknown shot " + k)
@@ -668,6 +680,9 @@ def job(root, slot, *, cache=None):
             and row["route"] == ("E" if row["kind"] in MIXED else "A"),
             "use real images for effect and inset",
         )
+    from source_review import check_sources
+
+    check_sources(s, row)
     asset(root, s, row["source"])
     if row.get("panel_source"):
         require(row["kind"] in MIXED, "unexpected panel")
@@ -873,9 +888,13 @@ def prompt(root, slot, s, row):
         data += "\nDeliver one complete finished image with the actual product. Preserve construction, side-specific finishes, colors and relative scale."
         if row["kind"] in ("main", "white"):
             data += "\nPure white background. Show only included items, entirely visible. No props or added text."
-    if row.get("_anchor_index") and "use_style" in row:
+    if (
+        row.get("_anchor_index")
+        and "use_style" in row
+        and not row.get("use_product_pilot")
+    ):
         data += f"\nImage {row['_anchor_index']} is an optional lighting reference only. Original product photos control all product details. Do not copy generated defects, props, layout or text."
-    elif row.get("_anchor_index"):
+    elif row.get("_anchor_index") and not row.get("use_product_pilot"):
         data += f"\nImage {row['_anchor_index']} is the approved generated visual reference. Match its product color rendering, finish and photographic style closely. Earlier original photos control identity, geometry, material, count, connections, dimensions and every factual conflict. Follow this shot's own layout and lighting. Do not copy the reference background, props, framing, text or defects."
     if row.get("variant_direction"):
         data += "\nShot direction: " + row["variant_direction"]
@@ -896,6 +915,25 @@ def prompt(root, slot, s, row):
         }.get(market_code(cfg))
         if system:
             data += f"\nUse {system} for added measurements. Render only the approved labels. Do not add conversions or alter markings printed on the physical product."
+    if row.get("_anchor_index") and row.get("use_product_pilot"):
+        data += (
+            f"\nImage {row['_anchor_index']} is the user-approved generated product appearance reference. "
+            "Keep this same product recognizable across views. Preserve its silhouette, proportions, "
+            "color, finish, connections and markings only where supported by the product evidence. "
+            "User corrections and original product evidence override the generated image. "
+            "Never copy its errors, added text, props, background or framing. "
+            + (
+                "Use its lighting as a secondary guide."
+                if row.get("use_style")
+                else "Choose lighting and composition for this shot independently."
+            )
+        )
+    if not bg and s.get("sources"):
+        from source_review import guidance
+
+        limits = guidance(s, row)
+        if limits:
+            data += "\n" + limits
     if not bg and s.get("updates"):
         from features import instructions
 

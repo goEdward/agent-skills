@@ -150,7 +150,14 @@ def edit_prompt(row):
         "Change only the listed attributes. Preserve all other regions, camera, background, object positions, silhouettes, spacing, typography and lighting unless explicitly changed below.",
         "Images 2 onward are original product photos for physical accuracy only. Do not copy their backgrounds or composition.",
     ]
-    if row.get("_anchor_index"):
+    if "use_product_pilot" in row:
+        lines[-1] = (
+            "Image 2 is product evidence. Image 3 is the approved pilot. "
+            "Keep image 1 as the edit target."
+            if row.get("_anchor_index")
+            else "The following product references guide physical accuracy only."
+        )
+    if row.get("_anchor_index") and not row.get("use_product_pilot"):
         lines[-1] = (
             "Image 2 is the original product photo for physical accuracy. "
             "Image 3 is the approved series style only. Neither replaces image 1 as the edit target."

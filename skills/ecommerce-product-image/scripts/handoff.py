@@ -78,7 +78,13 @@ def storyboard(root, plan, requests):
             )
             inputs.append(["input/" + key, role])
         if req.get("visual_anchor"):
-            inputs.append([req["visual_anchor"]["file"], "approved style"])
+            anchor = req["visual_anchor"]
+            role = {
+                "product": "approved product appearance",
+                "product_and_style": "approved product appearance and lighting",
+                "style": "approved style",
+            }
+            inputs.append([anchor["file"], role[anchor.get("purpose", "style")]])
         if req.get("edit_mask"):
             inputs.append(["assets/masks/" + row["edit_mask"]["file"], "edit mask"])
         cards.append(

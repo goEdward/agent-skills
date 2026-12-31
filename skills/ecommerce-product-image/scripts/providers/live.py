@@ -376,11 +376,14 @@ def pilot_reference(root, slot, row, name, spec, cache):
         "use_style", review.get("anchor_for") == group and "approved_for" not in review
     )
     require(type(use) is bool, "use_style must be boolean")
-    if use:
+    product = row.get("use_product_pilot", False)
+    require(type(product) is bool, "use_product_pilot must be boolean")
+    if product or use:
         allowed = review.get("edit_models", [])
         require(
             not entry.get("visual_anchor")
-            and review.get("anchor_for") == group
+            and (not product or review.get("product_for") == group)
+            and (not use or review.get("anchor_for") == group)
             and entry["origin"] == review.get("upload_to") == spec["base_url"]
             and (
                 (entry["provider"] == name and entry["model"] == spec["model"])
@@ -408,6 +411,8 @@ def pilot_reference(root, slot, row, name, spec, cache):
                 "pilot design changed",
             )
         cache[key] = {"token": token, "sha256": entry["sha256"], "file": entry["file"]}
+    if product:
+        return dict(cache[key], purpose="product_and_style" if use else "product"), True
     return cache[key], use
 
 
@@ -467,12 +472,12 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "competitors are for local analysis only",
     )
     require(not refs or cfg["allow_upload"] is True, "uploads disabled")
-    pilot, use_style = (
+    pilot, attach_pilot = (
         (None, False)
         if original or not refs
         else pilot_reference(root, slot, row, name, spec, anchor_cache)
     )
-    anchor = pilot if use_style else None
+    anchor = pilot if attach_pilot else None
     target_image = None
     if "revision" in row:
         from revisions import edit_source
@@ -481,7 +486,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     count = len(refs) + int(bool(anchor)) + int(bool(target_image))
     require(
         count <= 3,
-        "edit target plus originals and optional style pilot must fit three inputs",
+        "edit target, product references and pilot must fit three inputs",
     )
     if anchor:
         row["_anchor_index"] = count
@@ -519,7 +524,9 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
             )
         if anchor:
             sources.append(
-                image_budget.Source(root / anchor["file"], "style", edge or 2000)
+                image_budget.Source(
+                    root / anchor["file"], anchor.get("purpose", "style"), edge or 2000
+                )
             )
         images, details = image_budget.initial(sources, anchor_cache)
     else:

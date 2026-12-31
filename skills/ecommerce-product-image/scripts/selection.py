@@ -123,7 +123,7 @@ def confirm_pilot(root, token, evidence, upload_to=None):
     group = "aplus" if base.startswith("A-PLUS") else "listing"
     reviews = optional(root, "analysis/series_reviews.json")
     for old in reviews.values():
-        for key in ("approved_for", "anchor_for"):
+        for key in ("approved_for", "anchor_for", "product_for"):
             if old.get(key) == group:
                 old.pop(key)
     review = {
@@ -132,12 +132,23 @@ def confirm_pilot(root, token, evidence, upload_to=None):
         "notes": evidence.strip(),
         "approved_for": group,
     }
+    remaining = [
+        s
+        for k, s in plan["shots"].items()
+        if k != base and k.startswith("A-PLUS") == (group == "aplus")
+    ]
+    style = any(s.get("use_style", True) for s in remaining)
+    product = any(s.get("use_product_pilot") is True for s in remaining)
     if upload_to is not None:
         require(
             upload_to and upload_to == row["origin"] and not row.get("visual_anchor"),
             "confirm original pilot and same relay",
         )
-        review.update(anchor_for=group, upload_to=upload_to)
+        review["upload_to"] = upload_to
+        if product:
+            review["product_for"] = group
+        if style or ("use_product_pilot" not in plan["shots"][base] and not product):
+            review["anchor_for"] = group
     reviews[token] = review
     save_path = root / "analysis/series_reviews.json"
     save(save_path, reviews)
@@ -147,6 +158,7 @@ def confirm_pilot(root, token, evidence, upload_to=None):
     return {
         "pilot": token,
         "group": group,
-        "style_allowed": bool(upload_to),
+        "style_allowed": bool(upload_to) and style,
+        "product_reuse_allowed": review.get("product_for") == group,
         "submitted": False,
     }

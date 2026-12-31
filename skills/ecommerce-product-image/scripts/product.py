@@ -74,8 +74,9 @@ def api_plan(root, slots):
         row.update(
             route="C",
             use_style=False,
+            use_product_pilot=True,
             priority="standard",
-            edit="Preserve the complete photographed product.",
+            edit="Preserve the product shown in the verified references.",
         )
         if row["kind"] in ("main", "white"):
             row["isolated"] = True
@@ -188,6 +189,7 @@ def api_series(root, args):
                     "references",
                     "edit_source",
                     "visual_anchor",
+                    "pilot_review",
                     "edit_mask",
                     "corrections",
                     "preserve",
@@ -389,6 +391,11 @@ def run(args):
                     args.uncertain,
                     args.evidence,
                     args.update,
+                    origin=args.origin,
+                    form=args.form,
+                    match=args.match,
+                    use=args.use,
+                    trust=args.trust,
                 )
             result["file"] = ".intake/" + result["file"]
             return result
@@ -458,11 +465,20 @@ def run(args):
                     args.uncertain,
                     args.evidence,
                     args.update,
+                    origin=args.origin,
+                    form=args.form,
+                    match=args.match,
+                    use=args.use,
+                    trust=args.trust,
                 )
             elif cmd == "image-notes":
                 from image_notes import list_notes
 
                 result = list_notes(root, args.source)
+            elif cmd == "source-report":
+                from source_review import report
+
+                result = report(root, full=args.full)
             elif cmd == "feature":
                 from features import update
 
@@ -659,6 +675,7 @@ def main(argv=None):
         "confirm-pilot",
         "image-note",
         "image-notes",
+        "source-report",
         "feature",
         "decide",
         "scan",
@@ -719,6 +736,8 @@ def main(argv=None):
                 help="2560 px / 1.5 MB material review",
             )
             p.add_argument("--repeat", action="store_true")
+        if cmd == "source-report":
+            p.add_argument("--full", action="store_true")
         if cmd == "image-notes":
             p.add_argument("--source")
         if cmd == "image-note":
@@ -726,6 +745,13 @@ def main(argv=None):
             p.add_argument("--fact", action="append", default=[], metavar="FIELD=VALUE")
             p.add_argument("--uncertain", action="append", default=[])
             p.add_argument("--evidence", required=True)
+            from source_review import FORMS, MATCHES, ORIGINS, USES
+
+            p.add_argument("--origin", choices=ORIGINS)
+            p.add_argument("--form", choices=FORMS)
+            p.add_argument("--match", choices=MATCHES)
+            p.add_argument("--use", choices=USES)
+            p.add_argument("--trust", action="append", metavar="VISIBLE_FIELD")
             p.add_argument("--update", action="store_true")
         if cmd == "feature":
             p.add_argument("key")

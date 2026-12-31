@@ -117,6 +117,11 @@ def update(root, key, value, status, evidence, source):
     if data.get(key) == row:
         return {"changed": False}
     if source == "photo":
+        from source_review import check_photo, collect
+
+        rights = read(root / "rights.json")
+        sources = collect(root, {evidence: row["sha256"]}, rights)
+        check_photo(sources, rights, evidence, key)
         prior = data.get(key) or read(a / "product_identity.json")["facts"].get(key, {})
         require(
             (prior.get("source") != "user" or prior.get("status") == "unknown")
@@ -163,6 +168,9 @@ def apply(root, state, shot):
                 row["sha256"] == state["hashes"].get(row["evidence"]),
                 "stale photo correction",
             )
+            from source_review import check_photo
+
+            check_photo(state.get("sources", {}), state["rights"], row["evidence"], key)
         facts.pop(key, None)
         if row["status"] == "confirmed":
             facts[key] = row["value"]
