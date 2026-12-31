@@ -258,6 +258,7 @@ def api_series(root, args):
                     "reason",
                     "connection_attempts",
                     "sent_bytes",
+                    "endpoint",
                 )
             }
             for key, row in result["results"].items()
@@ -519,6 +520,23 @@ def run(args):
                 result = board(root)
             elif cmd in ("series", "generate"):
                 result = api_series(root, args)
+            elif cmd == "revise" and args.licensed:
+                from revisions import stage_licensed
+
+                require(
+                    not any(
+                        (
+                            args.upload_to,
+                            args.change,
+                            args.keep,
+                            args.drop,
+                            args.hard_mask,
+                            args.clear_mask,
+                        )
+                    ),
+                    "licensed edits use the exact recorded grant only",
+                )
+                result = stage_licensed(root, args.slot)
             elif cmd == "revise":
                 from revisions import revise
 
@@ -775,7 +793,13 @@ def main(argv=None):
             p.add_argument("--mode", choices=["smart"], default="smart")
         if cmd == "revise":
             p.add_argument("slot")
-            p.add_argument("--base")
+            source = p.add_mutually_exclusive_group()
+            source.add_argument("--base")
+            source.add_argument(
+                "--licensed",
+                action="store_true",
+                help="stage a one-shot target from analysis/licensed_edits.json",
+            )
             p.add_argument("--upload-to")
             p.add_argument(
                 "--change",

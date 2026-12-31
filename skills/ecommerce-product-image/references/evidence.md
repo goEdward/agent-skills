@@ -13,7 +13,7 @@ python scripts/product.py -p P peek 单张图片 --kind self_photos --native --c
 python scripts/product.py -p P image-note 来源键 --fact shape=round --uncertain count --evidence "front view"
 ```
 
-只读取明确指定的文件和目录直接子图，按内容去重。每次最多两张，按 next_offset 继续，局部一次一张。供应商、外部同款图或未知来源用默认 supplier_photos，竞品用 competitor_refs。来源键取自 previews 的 input。预览与观察缓存在 P/.intake，不复制原图。使用同一 P，按实际来源复制到 input 后运行 init，后补素材用 scan。改名不影响继承，类别或字节变化时重新核实。预览预算延续。观察不自动签署原图核验、商业编辑或上传许可。未被禁用的供应商和竞品图可本地记笔记，竞品禁止外发。
+只读取明确指定的文件和目录直接子图，按内容去重。每次最多两张，按 next_offset 继续，局部一次一张。供应商、外部同款图或未知来源用默认 supplier_photos，竞品用 competitor_refs。来源键取自 previews 的 input。预览与观察缓存在 P/.intake，不复制原图。使用同一 P，按实际来源复制到 input 后运行 init，后补素材用 scan。改名不影响继承，类别或字节变化时重新核实。预览预算延续。观察不自动签署原图核验、商业编辑或上传许可。未被禁用的供应商和竞品图可本地记笔记，普通竞品参考图禁止外发。逐图授权的编辑底图仅按[指定底图单次编辑](providers.md#指定底图单次编辑)执行。
 
 `init` 创建目录及空档案，也可针对只含 input 和预览缓存的目录初始化。目录名必须等于 sku。之后输入只读，不重编码原件。脚本不接受软硬链接或嵌套文件夹。忽略点文件。手机 HEIC、RAW、多帧或无配置的 CMYK 先用可信本地软件制作 sRGB 派生副本，保留原件，记录方向、色卡和转换。把用户明确给出的规格写入 input/product_info.json 的 confirmed（初次建档时填写，后续更正先在项目留档备份）。已有用户原始资料不得直接改写。
 
@@ -21,7 +21,7 @@ python scripts/product.py -p P image-note 来源键 --fact shape=round --uncerta
 |---|---|
 | self_photos | 本人有商业权利的商品照片。核对包装印花、人物肖像及第三方图案 |
 | supplier_photos | 默认仅理解。获明确商用及改编权后才作为可编辑来源 |
-| competitor_refs | 仅用于本地构图分析。禁止作为生图输入或改放实拍目录外发 |
+| competitor_refs | 默认仅用于本地构图分析。禁止用作商品证据或改放实拍目录外发。指定底图单次编辑见上文 |
 | backgrounds | 自制或有明确权利的独立空景。必须登记依据 |
 | masks | 本 SKU 同方向同分辨率灰度遮罩，确认有权使用和非竞品提取 |
 

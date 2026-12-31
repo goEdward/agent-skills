@@ -4,6 +4,8 @@
 
 可直接说「这张商品主图我自己生成，给我提示词和参考图顺序」。质量返工暂停时直接给出问题、修法、可点击的参考图与目录、可复制的中文提示词。其他可行操作放在末行，无需先回复编号。只提供指导时不会发起生图请求。普通头像绘制、通用 AI 生图教程不属于本技能。
 
+“商品图换 GPT”使用原站图片编辑 API。只用 `--provider gpt_image`，不提供对话内置生图备选。已获单独授权的附件可作为第一张编辑底图，实拍用于核实商品，详见[指定底图单次编辑](references/providers.md#指定底图单次编辑)。
+
 ## 站点与单位
 
 未指定站点时按美国站制作，新增标注默认使用 in、ft、oz、lb、fl oz 等美制单位。德国站使用 mm、cm、m、g、kg、mL、L 等公制单位和小数逗号。逐项优先采用用户给出的站点数值，只有缺项才从另一套单位换算。单件、整套分别判断。适用于 Listing、单张修改和 A+。保留原始测量记录与实物印刷内容。详见[换算与复核](references/marketplaces.md)。
@@ -107,7 +109,7 @@ py -3.12 -m venv $V
 ## 最小操作流程
 
 1. `python scripts/product.py -p P init` 建项目，先复制图片到 input，见 [输入例](examples/input/product_info.json)。实拍放 self_photos，供应商放 supplier_photos，竞品放 competitor_refs，获准使用的编辑蒙版放在项目的 assets/masks。现有素材由 Agent 归类，只有授权或商品身份不清时需要补充。原始供应商和竞品图片默认不能商用。SKU、变体与可核实规格放 product_info.json。
-2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。没有实拍时可用获准的确切同款资料制作，有竞品图时仅作本地研究。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
+2. `python scripts/product.py -p P scan` 后由 Agent 按[证据说明](references/evidence.md)核实信息、填档案、权限及[设计简报](references/direction.md)。没有实拍时可用获准的确切同款资料制作，普通竞品图仅作本地研究。只做文件检查用 `python scripts/product.py inspect 图片路径1 图片路径2`，也可只给一个文件。
 3. 同一前缀 `python scripts/product.py -p P` 接 `plan main` 只做主图，接 `plan` 读取原创分镜，`plan --sequence` 采用指定顺序，另用 `aplus` 追加高级模块。按[制作参数](references/production.md)完善每个槽位。
 4. 先确认实物、分镜和授权，按[接口说明](references/providers.md)预览 series，验首张再并发。先展示 ready.file，严格模式再按[验收表](references/quality.md)运行 decide、choose、board 和 deliver。status 检查耗时及费用记录。旧版渲染和模拟代码只留离线回归，制作入口禁用。
 

@@ -685,6 +685,108 @@ class Studio(unittest.TestCase):
         verdict = decide(self.root, edited, "pass", "synthetic")
         self.assertEqual(verdict["verdict"], "regression")
 
+    def test_licensed_target_one_shot_with_only_relay_gpt(self):
+        import base64
+        from argparse import Namespace
+        from unittest.mock import patch
+        from product import api_series
+        from providers import live
+        from revisions import stage_licensed
+        from selection import verify_selection
+
+        key = "competitor_refs/sample.png"
+        self.make(key, "green")
+        save(
+            self.a / "competitor_analysis.json",
+            {
+                "studies": [
+                    {
+                        "asset": key,
+                        "buyer_question": "what?",
+                        "new_design": "licensed target",
+                    }
+                ]
+            },
+        )
+        slot, _, origin, conf = self.relay_edit()
+        self.edit(slot, use_style=False, use_product_pilot=False)
+        spec = conf["providers"]["gpt_image"]
+        target = self.root / "input" / key
+        grant = dict(
+            slot=slot,
+            asset=key,
+            sha256=sha(target),
+            upload_to=origin,
+            model=spec["model"],
+            commercial_edit=True,
+            upload_approved=True,
+            evidence="single mock edit",
+            photos=[OWN],
+            changes={"print": "use photo"},
+            keep=["framing"],
+        )
+        path = self.a / "licensed_edits.json"
+        with patch.object(live, "send") as send:
+            for field, invalid in (
+                ("slot", "PT99"),
+                ("asset", OWN),
+                ("sha256", "x"),
+                ("upload_to", "https://other.example"),
+                ("model", "other"),
+                ("commercial_edit", False),
+                ("upload_approved", False),
+                ("evidence", " "),
+                ("photos", [key]),
+                ("changes", {"bad key": "wrong"}),
+                ("keep", "wrong"),
+            ):
+                save(path, {slot: dict(grant, **{field: invalid})})
+                self.assertRaises(ValueError, stage_licensed, self.root, slot)
+            save(path, {slot: grant})
+            stage_licensed(self.root, slot)
+            for provider in [None, "gemini", "gpt_image_2_5"]:
+                self.assertRaises(ValueError, live.prepare, self.root, slot, provider)
+            args = Namespace(
+                command="generate",
+                slot=slot,
+                provider="gpt_image",
+                fallback=None,
+                submit=None,
+                brief=True,
+            )
+            preview = api_series(self.root, args)
+            req = preview["requests"][0]
+            self.assertEqual(req["edit_source"]["file"], "input/" + key)
+            self.assertEqual(req["endpoint"], "/v1/images/edits")
+            self.assertEqual(
+                [i["role"] for i in req["encoded_inputs"]], ["edit", "primary"]
+            )
+            self.approve_scope("gpt_image", spec)
+            args.submit = preview["preview"]
+            save(path, {slot: dict(grant, changes={"print": "different"})})
+            self.assertRaises(ValueError, api_series, self.root, args)
+            send.assert_not_called()
+            save(path, {slot: grant})
+            # Match the synthetic response's aspect to the requested square.
+            import io
+
+            sample = io.BytesIO()
+            Image.new("RGB", (512, 512), "green").save(sample, "PNG")
+            send.return_value = {
+                "data": [{"b64_json": base64.b64encode(sample.getvalue()).decode()}]
+            }
+            result = api_series(self.root, args)
+            self.assertEqual(result["results"][slot]["status"], "candidate")
+            self.assertEqual(send.call_args.args[1], "/v1/images/edits")
+            ledger = read(self.root / "logs/live.json")
+            verify_selection(self.root, req["token"], ledger, read(self.file), {})
+            from providers.task import check_batch
+
+            self.assertRaisesRegex(
+                ValueError, "single-use", check_batch, self.root, [("f" * 64, req)]
+            )
+            self.assertEqual(send.call_count, 1)
+
     def test_same_relay_edit_switch_preserves_base_and_budget(self):
         import base64
         from argparse import Namespace

@@ -442,6 +442,12 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     base, sep, index = slot.partition("~")
     require(not sep or index in ("2", "3"), "invalid variant")
     s, row = job(root, base, cache=anchor_cache)
+    licensed = "asset" in row.get("revision", {})
+    if licensed:
+        require(
+            name == "gpt_image" and provider == "gpt_image" and not original,
+            "licensed edits require explicit --provider gpt_image on the authorized relay",
+        )
     compact = version >= 2
     choices = directions(row, legacy=not compact)
     n = int(index or "1")
@@ -483,7 +489,13 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     )
     anchor = pilot if attach_pilot else None
     target_image = None
-    if "revision" in row:
+    if licensed:
+        from revisions import licensed_source
+
+        target_image = licensed_source(
+            root, slot, row, s, spec["base_url"], spec["model"]
+        )
+    elif "revision" in row:
         from revisions import edit_source
 
         target_image = edit_source(root, slot, row, spec["base_url"])
@@ -597,6 +609,9 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if licensed:
+        require(path == "/v1/images/edits", "wrong GPT edit endpoint")
+        info["endpoint"] = path
     if copy_fields:
         info["resolved_copy"] = copy_fields
     variants = [
@@ -779,6 +794,9 @@ def dispatch(root, requests, entries, parallel):
             require(
                 len(requests) == 1, "review each same-shot edit before more submissions"
             )
+            if "asset" in info["edit_source"]:
+                # check_batch enforces this grant across all task versions under lock.
+                continue
             attempts = sum(
                 1
                 for item in entries.values()

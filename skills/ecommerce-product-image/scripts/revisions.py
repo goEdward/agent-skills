@@ -7,6 +7,92 @@ from project import digest, job, read, require, save, sha
 FIELD = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 
 
+def stage_licensed(root, slot):
+    """Bind a previously recorded grant without editing source rights or the ledger."""
+    from providers.live import profile
+
+    state, row = job(root, slot)
+    grant = read(root / "analysis/licensed_edits.json")[slot]
+    require(not row.get("edit_mask"), "cannot replace a masked edit target")
+    require(
+        not row.get("use_style") and not row.get("use_product_pilot"),
+        "disable pilot upload explicitly for a licensed edit",
+    )
+    _, spec = profile("gpt_image")
+    row["revision"] = {
+        "asset": grant["asset"],
+        "grant_hash": digest(grant),
+        "keep": grant["keep"],
+        "changes": grant["changes"],
+    }
+    target = licensed_source(root, slot, row, state, spec["base_url"], spec["model"])
+    edit_prompt(row)
+    path = root / "analysis/image_plan.json"
+    plan = read(path)
+    if plan["shots"][slot] != row:
+        save(path.with_name("previous-" + digest(plan)[:16] + ".json"), plan)
+        plan["shots"][slot] = row
+        save(path, plan)
+    return {"slot": slot, "edit_source": target, "submitted": False}
+
+
+def licensed_source(root, slot, row, state, origin, model):
+    """A per-shot grant for an edit target only, never a product reference."""
+    rev = row["revision"]
+    key = rev["asset"]
+    grants = read(root / "analysis/licensed_edits.json")
+    grant = grants.get(slot, {})
+    require(
+        isinstance(key, str)
+        and key.startswith(("competitor_refs/", "supplier_photos/"))
+        and key in state["hashes"]
+        and not state["rights"].get(key, {}).get("blocked")
+        and grant.get("asset") == key
+        and grant.get("sha256") == state["hashes"][key]
+        and grant.get("slot") == slot
+        and grant.get("upload_to") == origin
+        and grant.get("model") == model
+        and grant.get("commercial_edit") is True
+        and grant.get("upload_approved") is True
+        and isinstance(grant.get("evidence"), str)
+        and grant["evidence"].strip()
+        and isinstance(rev["changes"], dict)
+        and all(
+            isinstance(k, str)
+            and FIELD.fullmatch(k)
+            and isinstance(v, str)
+            and v.strip()
+            for k, v in rev["changes"].items()
+        )
+        and isinstance(rev["keep"], list)
+        and all(isinstance(v, str) and v.strip() for v in rev["keep"])
+        and grant.get("changes") == rev["changes"]
+        and grant.get("keep") == rev["keep"]
+        and grant.get("photos") == [row["source"], *row["roles"]]
+        and all(k.startswith("self_photos/") for k in grant["photos"])
+        and 1 <= len(grant["photos"]) <= 2
+        and row.get("use_product_pilot") is False
+        and row.get("use_style") is False
+        and not row.get("edit_mask")
+        and not rev.get("token")
+        and rev["grant_hash"] == digest(grant),
+        "confirm a single licensed edit with exact target, photos, changes, model and relay",
+    )
+    path = root / "input" / key
+    require(
+        path.resolve() == root.resolve() / "input" / key
+        and path.stat().st_nlink == 1
+        and sha(path) == grant["sha256"],
+        "licensed edit target changed",
+    )
+    return {
+        "asset": key,
+        "file": "input/" + key,
+        "sha256": grant["sha256"],
+        "grant_hash": rev["grant_hash"],
+    }
+
+
 def edit_source(root, slot, row, origin):
     revision = row["revision"]
     token = revision["token"]
@@ -70,6 +156,9 @@ def revise(
     """Stage an edit locally. This never submits or grants production approval."""
     _, row = job(root, slot)
     previous = row.get("revision", {})
+    if "asset" in previous:
+        require(base, "record a new licensed edit grant or select a candidate")
+        previous = {}
     current = dict(previous)
     if base is not None and base != previous.get("token"):
         require(upload_to, "confirm upload destination for this edit source")
@@ -181,7 +270,14 @@ def edit_prompt(row):
         lines.append("Exact approved labels: " + " | ".join(row["approved_labels"]))
     if row["kind"] in ("main", "white"):
         lines.append("Only the included product on pure white. No props or added text.")
-    lines.append("Preserve existing product markings. Add no other text or watermark.")
+    if "asset" in revision:
+        lines.append(
+            "Product photographs control the replacement artwork. Add no other text or watermark."
+        )
+    else:
+        lines.append(
+            "Preserve existing product markings. Add no other text or watermark."
+        )
     return "\n".join(lines)
 
 

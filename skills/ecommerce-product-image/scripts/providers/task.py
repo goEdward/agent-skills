@@ -97,6 +97,9 @@ def account(root, persist=False):
                     if k in row
                 }
             )
+            grant = row.get("edit_source", {}).get("grant_hash")
+            if grant:
+                record["edit_grant"] = grant
             record.setdefault("position", position(base, row.get("slot", "unknown")))
             if row.get("status") == "unknown":
                 record["accepted_unknown"] = bool(
@@ -207,7 +210,14 @@ def check_batch(root, requests):
     cap = 1 + min(
         2, cfg.get("max_rework", 2), cfg["budget"].get("max_retries_per_image", 2)
     )
+    grants = {r.get("edit_grant") for r in entries.values()}
     for token, info, *_ in requests:
+        grant = info.get("edit_source", {}).get("grant_hash")
+        if grant:
+            require(
+                grant not in grants, "single-use edit authorization already submitted"
+            )
+            grants.add(grant)
         require(
             token not in entries,
             "existing task request: inspect original version, do not replay",

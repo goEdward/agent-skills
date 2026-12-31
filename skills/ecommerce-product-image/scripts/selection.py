@@ -101,6 +101,15 @@ def verify_selection(root, token, entries, plan, cache):
     for link in (pilot, entry.get("edit_source")):
         if not link:
             continue
+        if link is not pilot and "asset" in link:
+            require(
+                link["asset"] == row["revision"]["asset"]
+                and link["grant_hash"] == row["revision"]["grant_hash"]
+                and link["file"] == "input/" + link["asset"]
+                and sha(root / link["file"]) == link["sha256"],
+                "licensed edit target changed",
+            )
+            continue
         key = link["token"]
         ref = entries[key]
         checked(key)

@@ -31,10 +31,38 @@ Gemini 生成和编辑均走 `/v1beta/models/{model}:generateContent`。Gemini 3
 ## 授权与首张
 
 1. 默认优先使用已配置的 Gemini。明确传 `--provider gemini` 或 `--provider gpt_image`，后者要求服务支持 /v1/images/edits 多图表单和内嵌结果，不能静默退到纯文字。站点和协议以用户实际配置为准。新配置默认响应超时 120 秒，不覆盖旧配置。确认商业编辑、每个源站的外发范围、请求上限及备用授权，费用未知需说明。不能强制金额上限时不接有硬金额限制的请求。
-2. 授权后才在 settings.json 设置 allow_upload 和正整数 budget.max_images_per_task。仅当用户明确不限制次数时，才可设为 null 并在 analysis/approval.json 的 unlimited_requests 写入具体授权依据。缺省、仅说放宽或未明确新上限均不能当作不限次数。若需先取得预览，可先记录该字段，预览后保留字段并补齐 scope 与其余授权。reserve_images 预留返工，max_parallel_requests 新项目默认 8，保留已有项目设置。首样单独确认后，把已获授权且相互独立的余图放在同一次 series 中，按并发上限分批。单图返工仍逐次验收。并发上限不增加任务额度。批内有失败时收齐在途结果，停止下一批。会话预览仍每批最多两张。rights.json 对每个 source 和 roles 的文件键绑定 sha256 与 upload_to（完整 HTTPS 源站），供应商另核权利。变更权限后重新检查档案与计划。最多三张去元数据参考图，首样和编辑底图均占一个名额。禁发竞品、未经许可的文字与隐私信息。
+2. 授权后才在 settings.json 设置 allow_upload 和正整数 budget.max_images_per_task。仅当用户明确不限制次数时，才可设为 null 并在 analysis/approval.json 的 unlimited_requests 写入具体授权依据。缺省、仅说放宽或未明确新上限均不能当作不限次数。若需先取得预览，可先记录该字段，预览后保留字段并补齐 scope 与其余授权。reserve_images 预留返工，max_parallel_requests 新项目默认 8，保留已有项目设置。首样单独确认后，把已获授权且相互独立的余图放在同一次 series 中，按并发上限分批。单图返工仍逐次验收。并发上限不增加任务额度。批内有失败时收齐在途结果，停止下一批。会话预览仍每批最多两张。rights.json 对每个 source 和 roles 的文件键绑定 sha256 与 upload_to（完整 HTTPS 源站），供应商另核权利。变更权限后重新检查档案与计划。最多三张去元数据参考图，首样和编辑底图均占一个名额。禁发普通竞品参考图、未经许可的文字与隐私信息。逐图授权的编辑底图仅按下节执行。
 3. `series PT01 MAIN PT02 --provider gemini` 仅预览。在 analysis/image_plan.json 顶层用 `"pilots":{"listing":"PT01"}` 明确首张，A+ 另设 aplus。未指定时优先 MAIN；没有 MAIN 时取组内首个 lifestyle，否则取组内第一张。若该批包含首样，实际提交顺序会将首样移到最前，最终交付仍按原图序。首样检查现有商品资料支持的可见特征与画面方向，不推断未展示部位；如最大风险不在主图，显式指定 pilots.listing 或 pilots.aplus 的风险槽位。首样由用户确认，余图默认复用已获准的首样外观。检查 references 中的商品证据图和另列的 visual_anchor、prompt、模型、地址、预算和槽位。单槽也可用 generate，执行相同首图规则。默认每槽一次，hero 和 important 不自动扩张次数。明确授权多候选才写 variants 数组，1–3 条不同镜头方向，分别计费。新计划的首样多候选同批仅生成该槽，不夹带余图。文字按[整图参数](production.md)。实拍按单次请求体预算自适应压缩，可用 reference_edge 控制长边，不上采样。
 4. 用户确认实物和分镜后，宿主记录 analysis/approval.json。scope 用预览值，identity 写用户认可的实物及仍未知处，storyboard 写同意的分镜与差异，consent 记录已获准的站点、模型、实拍范围、费用与任务级总上限。不得虚构批准。设计、底图、参考角色、预算或模型变化会使 scope 失效。按[返工分流](production.md#按缺陷选择修订或重新设计)处理候选，并重新核对上传许可。仅缺少授权时再问。相同命令追加 `--submit <preview>` 才联网。
 5. 先展示首样，由用户判断商品还原是否可以接受。按用户实际选定的版本和[首样复用](#首样复用)记录同站许可，可选本组首样的第 1、2 或 3 稿。每组仅保留一个当前选择。保持首槽不变，再预览同组余图，可只传未完成的子集。禁止绕过首样确认。原生图与裁切结果保留，标明有无放大。
+
+## 指定底图单次编辑
+
+“换 GPT”只切换已配置中转站内的图片模型。即使额度不足、附件被拦截或同站请求失败，也不得提议改走对话内置生图。普通竞品图仅供本地分析。只有用户明确指定文件并确认商用改编权、上传权、源站、模型、用途和次数时，才可用下列专用流程。不得把原件换目录或用旧生成图替代。保留原件分类及 rights.json，不开放常规商品参考权限。
+
+1. 先 `resume --brief`。计划只保留一至两张已授权自有实拍作 source 和 roles。显式关闭 use_style、use_product_pilot，保留原选样记录。存在蒙版时不要用本流程。每次单独核实一个图位。
+2. 仅在私有项目的 `analysis/licensed_edits.json` 按图位记录以下字段。用真实授权替换占位符，照片顺序与计划一致。此例不构成许可。
+
+```json
+{
+  "PT01": {
+    "slot": "PT01",
+    "asset": "supplier_photos/layout.jpg",
+    "sha256": "<底图哈希>",
+    "upload_to": "https://relay.example",
+    "model": "<已核实的原站图片模型>",
+    "photos": ["self_photos/product.jpg"],
+    "commercial_edit": true,
+    "upload_approved": true,
+    "evidence": "<用户对指定文件、原站、用途和单次计费的明确授权>",
+    "changes": {"print": "仅替换为实拍原印"},
+    "keep": ["保持视角与构图"]
+  }
+}
+```
+
+3. `revise PT01 --licensed` 仅绑定本次授权。用 `generate PT01 --provider gpt_image --brief` 核对实际 endpoint、源站、模型、底图在首位、实拍顺序、提示词及余额。展示请求卡，按已获授权登记 scope，再用同命令加 `--submit` 和预览值提交。一次只发一张，不能附加备用模型。底图仅控制编辑区域和构图，商品事实以实拍为准。无蒙版不承诺像素不变。
+4. 一份授权只能提交一次，未决也占用。不得修改证据文字或换版本重置次数。新授权不影响原有单图及任务级上限。其他文件仍按原分类限制使用。
 
 ## 提交前核查
 
