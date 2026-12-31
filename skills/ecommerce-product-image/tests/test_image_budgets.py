@@ -276,3 +276,33 @@ class ImageBudgets(unittest.TestCase):
         self.assertEqual(
             read(self.root / "settings.json")["max_request_bytes"], 12_000_000
         )
+
+    def test_priority_reference_survives_pressure_in_both_protocols(self):
+        paths = [
+            self.file.with_name(name + ".jpg")
+            for name in ("primary", "secondary", "product")
+        ]
+        for i, path in enumerate(paths):
+            pixels = np.random.default_rng(i).integers(
+                0, 256, (1350, 1350), dtype=np.uint8
+            )
+            Image.fromarray(pixels).save(path, quality=95)
+        sources = [
+            image_budget.Source(p, p.stem, 1600, priority=i == 1)
+            for i, p in enumerate(paths)
+        ]
+        for protocol in ("gemini", "gpt_image"):
+            images, details = image_budget.initial(sources, {})
+            original = images[1]
+            excess = details[2]["bytes"] * 3 // 4
+            image_budget.fit(
+                sources,
+                images,
+                details,
+                excess * 4 // 3 if protocol == "gemini" else excess,
+                protocol,
+            )
+            self.assertEqual(details[1]["size"], [1350, 1350])
+            self.assertIs(original, images[1])
+            self.assertLess(details[0]["size"][0], 1350)
+            self.assertGreaterEqual(details[2]["size"][0], 1024)

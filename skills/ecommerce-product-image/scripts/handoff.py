@@ -66,7 +66,10 @@ def storyboard(root, plan, requests):
     """Keep the actual input order and final provider prompts available before spending."""
     cards = []
     for req in requests:
-        row = plan["shots"][req["slot"].split("~")[0]]
+        row = {
+            **plan["shots"][req["slot"].split("~")[0]],
+            **req.get("resolved_copy", {}),
+        }
         inputs = []
         if req.get("edit_source"):
             inputs.append([req["edit_source"]["file"], "edit source"])
@@ -94,6 +97,11 @@ def storyboard(root, plan, requests):
                 "scene": row["scene"],
                 "layout": row["layout"],
                 "inputs": inputs,
+                **(
+                    {"whole_variant_references": req["whole_variant_references"]}
+                    if req.get("whole_variant_references")
+                    else {}
+                ),
                 "model": req.get("model"),
                 "size": row.get("size"),
                 "preserve": req.get("preserve", []),
@@ -108,7 +116,7 @@ def storyboard(root, plan, requests):
 
 def handoff(root, tokens, *, confirmation=None):
     """Show exact tokens only. Never infer user approval from a successful render."""
-    from selection import verify_selection
+    from selection import pilot_mismatches, verify_selection
 
     plan = read(root / "analysis/image_plan.json")
     entries = read(root / "logs/live.json")
@@ -204,6 +212,9 @@ def handoff(root, tokens, *, confirmation=None):
         )
     result = {"review_mode": mode, "files": files}
     if pack:
+        result["pilot_mismatches"] = pilot_mismatches(
+            entries, optional(root, "analysis/series_reviews.json"), tokens
+        )
         require(
             len({f["slot"].split("~")[0] for f in files}) == len(files),
             "choose one version per shot",

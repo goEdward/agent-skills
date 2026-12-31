@@ -1059,10 +1059,28 @@ class Studio(unittest.TestCase):
 
         from collection_review import board
         from features import update
+        from image_notes import note_image
         from providers.preflight import scope
 
+        scan(self.root)
+        note_image(
+            self.root,
+            OWN,
+            ["shape=flat sheet"],
+            [],
+            "verified outline",
+            origin="owner",
+            form="original",
+            match="exact",
+            use="product",
+            trust=["shape"],
+        )
         slot = self.bind(
-            "lifestyle", route="C", art_direction="soft", fact_keys=["shape"]
+            "lifestyle",
+            route="C",
+            art_direction="soft",
+            fact_keys=["shape"],
+            photo_shape="flat sheet",
         )
         spec = {"model": "fixture", "base_url": "https://example.invalid"}
         before = scope(self.root, "gemini", spec)
@@ -1070,7 +1088,7 @@ class Studio(unittest.TestCase):
         self.assertNotEqual(scope(self.root, "gemini", spec), before)
         text = prompt(self.root, slot, *job(self.root, slot))
         self.assertIn("approximately five units", text)
-        self.assertNotIn("shape: fixture", text)
+        self.assertNotIn("shape: flat sheet", text)
         update(self.root, "shape", "private notes", "unknown", "insufficient", "user")
         self.assertNotIn(
             "private notes", prompt(self.root, slot, *job(self.root, slot))
@@ -1902,11 +1920,11 @@ class Studio(unittest.TestCase):
             d.text((155, 71), "PRINT -> 7A / 12 pcs", fill="black")
         im.save(self.root / "input" / name)
 
-    def bind(self, kind="main", **fields):
+    def bind(self, kind="main", *, photo_shape="fixture", **fields):
         scan(self.root)
         m = read(self.a / "asset_manifest.json")
         p = read(self.a / "product_identity.json")
-        p["facts"]["shape"] = {"source": "photo", "asset": OWN, "value": "fixture"}
+        p["facts"]["shape"] = {"source": "photo", "asset": OWN, "value": photo_shape}
         p.update(reviewed=list(m["files"]), revision=m["revision"])
         notes = {
             k: {

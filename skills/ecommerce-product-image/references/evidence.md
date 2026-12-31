@@ -52,9 +52,9 @@ python scripts/product.py -p P source-report
 | `--match` | 同款同规格 exact、不同变体 variant、仅相似 similar、未知 unknown。依据写入 evidence。 |
 | `--use` | product 可作主参考，限确切同款。detail 只能辅助。layout 仅本地研究。来源、图像性质或款式不明时保持 layout。 |
 
-`--trust` 每次指定一个已用 `--fact` 观察到的可见字段，可重复。不同变体只在有依据且已获准时用作 detail，仅限共通的 shape、contour、structure、connections、holes、ports、openings、buttons。不得沿用颜色、尺度、配件或图案。同款还可记录 aspect、texture、reflectance、color、pattern、print_direction、side_finishes、construction、components、markings。材质成分、尺寸、包装数量和性能需独立证据。修正观察值或改为 uncertain 会移除原字段信任，重新核实后再明确指定。图片虽可限定参考部位，实际外发仍是整张图，差异可能误导模型时不要选用。
+`--trust` 每次指定一个已用 `--fact` 观察到的可见字段，可重复。不同变体只在有依据且已获准时用作 detail，仅限共通的 shape、contour、structure、connections、holes、ports、openings、buttons。不得沿用颜色、尺度、配件或图案。同款还可记录 aspect、texture、reflectance、color、pattern、print_direction、side_finishes、construction、components、markings。材质成分、尺寸、包装数量和性能需独立证据。修正观察值或改为 uncertain 会移除原字段信任，重新核实后再明确指定。请求和分镜卡的 whole_variant_references 会列出整图外发的其他变体。仅凭提示词无法隔离画面中的其他部位，容易带错颜色、图案或配件时只做本地对照，提取可证实的共通特征。
 
-`source-report` 按最近一次扫描和本地观察列出素材类型、主参考候选、未分类文件、未知字段和冲突来源。按需加 `--full` 看各图详情。它不读取图片像素，只比较记录值，忽略大小写和多余空格。不同措辞也可能被标记。先查相关笔记，必要时只回看涉疑部位。用户更正优先，有争议的供应商属性不能覆盖已核实的实拍。记录差异、撤回不适用的 trust 或改用其他图片，再核实计划。提交时独立核对文件哈希和许可。
+`source-report` 按最近一次扫描和本地观察列出素材类型、主参考候选、未分类文件、未知字段和冲突来源。按需加 `--full` 看各图详情。它不读取图片像素，只比较记录值，忽略大小写和多余空格。不同措辞也可能被标记。确切同款的数量、材质及尺寸观察也会参与差异提醒，不能凭这些观察自动确认卖点。给未使用的供应商图补记 layout 不影响原计划，素材字节和授权仍会校验。先查相关笔记，必要时只回看涉疑部位。用户更正优先，有争议的供应商属性不能覆盖已核实的实拍。记录差异、撤回不适用的 trust 或改用其他图片，再核实计划。提交时独立核对文件哈希和许可。
 
 - **实拍**。优先用自有原始照片，选择能支持当前图位的视角。
 - **混合**。实拍确定商品，供应商及同款图只补可信部位。注意同源图片的多次转载不能独立佐证。
@@ -111,8 +111,12 @@ user 值逐字取自 confirmed，photo 只取自本人同款原始实拍可见�
 
 ## 制作中更正商品事实
 
-已建计划时，用 `feature material "coated paper" --status confirmed --source user --evidence "user confirmed material"` 记录跨画面的事实。依据实拍时 source 用 photo，evidence 必须给出已入档的 self_photos 文件键。仅把获准传输的英文属性写入值，依据和原始记录留在本地。仅本张的构图、亮度和位置按[连续修改](production.md#同图连续修改)处理。
+已建计划时，用 `feature material "coated paper" --status confirmed --source user --evidence "user confirmed material"` 记录跨画面的事实。依据实拍时 source 用 photo，evidence 必须给出已入档的 self_photos 文件键。实拍更正为 confirmed 前，先按图登记同款原件、可见值和相应 trust。数量需清楚看见完整内容并记录 `--fact component_count=14`，不可把局部数量当作包装件数。尺寸、材质成分、重量、容量和性能等需要独立确认，不能用 photo 确认。仅把获准传输的英文属性写入值，依据和原始记录留在本地。仅本张的构图、亮度和位置按[连续修改](production.md#同图连续修改)处理。
 
-同一个属性沿用原键。confirmed 覆盖旧判断，approximate 保留估计或范围，unknown 撤回旧断言。局部重复单元不能证明整段固定数量或间隔。原记录保留，analysis/feature_updates.json 中同名更正优先，更新会改变授权范围及整套复核表。复核每个受影响槽的场景、标注、旧修改项和实拍依据，清掉冲突文字。实际用户确认优先于实拍推断，后者不能直接覆盖用户确认。供应商说法与推断单独记录。
+输入资料的 confirmed 中只填可公开的商品参数。脚本合并已知商品字段的单值、已核档案和后续更正，保留来源记录。用户与实拍档案冲突时查看 source-report，排查后用用户明确的更正解决。无实拍时，用户确认的颜色和数量也会进入提示词。旧档案中缺依据的实拍断言应撤回，必要时更新档案和分镜。
 
-用户更正时只查本地分镜、账本和必要的历史设计记录，返回 check_shots、candidates_to_review 和明细路径。数量、外形、尺寸、连接、材质、颜色、原印等核心属性覆盖全套。采用 art_direction 并明确列出 fact_keys 的无标注分镜，可排除未引用的非核心属性。有标注、无明确范围或缺少可靠旧记录时保守复核。用实拍作更正依据时额外核对指定原件哈希。脚本无法自动识别自由文本中的冲突。需要时只查看相关条目和局部。待核候选不能作为首样、底图、恢复版本或打包选片。用 `decide TOKEN pass --evidence "核对依据"` 逐个记录已核版本，未通过用 revise 或 regression 作为判定值。按影响重新预览，用户已说明的事实不重复问，不自动重做历史候选。
+同一个属性沿用原键。`count`、`quantity` 是 `component_count` 的别名，表示商品总件数。独立包装数用 `pack_count`，局部数量用独立字段如 `holes`。不同别名记录有冲突时先统一。confirmed 覆盖旧判断，approximate 保留估计或范围，unknown 撤回旧断言。局部重复单元不能证明整段固定数量或间隔。原记录保留，analysis/feature_updates.json 中同名更正优先，更新会改变授权范围及整套复核表。复核每个受影响槽的场景、标注、旧修改项和实拍依据，清掉冲突文字。实际用户确认优先于实拍推断，后者不能直接覆盖用户确认。供应商说法与推断单独记录。
+
+分镜中优先写 `"scene":"Show {component_count} pieces"` 和 `"approved_labels":["{component_count} Pieces","Width {width}"]`。数量用纯数字，尺寸值带单位。预览时先填入本次有效值，再按站点处理标注。连续修订保留核心商品属性。缺值、已撤回的占位字段和可识别的旧件数、轴向尺寸冲突会阻止预览。按报错只改相关字段，不把估计值填为准确标注。多种部件、部分展示、自由描述和复杂单位仍须看实际提示词。
+
+用户更正时只查本地分镜、账本和必要的历史设计记录，返回 check_shots、candidates_to_review 和明细路径。数量、外形、尺寸、连接、材质、颜色、原印等核心属性覆盖全套。采用 art_direction 并明确列出 fact_keys 的无标注分镜，可排除未引用的非核心属性。有标注、无明确范围或缺少可靠旧记录时保守复核。用实拍作更正依据时额外核对指定原件哈希。脚本只能识别部分明确的文字冲突。需要时只查看相关条目和局部。待核候选不能作为首样、底图、恢复版本或打包选片。用 `decide TOKEN pass --evidence "核对依据"` 逐个记录已核版本，未通过用 revise 或 regression 作为判定值。按影响重新预览，用户已说明的事实不重复问，不自动重做历史候选。

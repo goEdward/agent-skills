@@ -2,6 +2,7 @@
 
 import re
 
+from product_facts import canonical
 from project import read, require, save, sha
 from recovery import candidate, optional
 from source_review import NOTES as PATH
@@ -94,10 +95,13 @@ def note_image(
         )
         clean[key] = value.strip()
     unknown = list(dict.fromkeys(uncertain))
+    changed_keys = {canonical(k) for k in clean}
+    unknown_keys = {canonical(k) for k in unknown}
+    require(len(changed_keys) == len(clean), "record one name per attribute")
     classify = any(v is not None for v in (origin, form, match, use, trust))
     require(all(FIELD.fullmatch(key) for key in unknown), "invalid uncertain field")
     require(
-        not set(clean).intersection(unknown),
+        not changed_keys.intersection(unknown_keys),
         "a field cannot be both observed and uncertain",
     )
     file = root / PATH
@@ -124,15 +128,17 @@ def note_image(
     if matches:
         index = matches[-1]
         prior = data["images"][index]
-        prior_facts = dict(prior["facts"])
-        for key in unknown:
-            prior_facts.pop(key, None)
+        prior_facts = {
+            k: v
+            for k, v in prior["facts"].items()
+            if canonical(k) not in changed_keys | unknown_keys
+        }
         prior_facts.update(clean)
         row["facts"] = prior_facts
         row["uncertain"] = [
             key
             for key in dict.fromkeys([*prior["uncertain"], *unknown])
-            if key not in row["facts"]
+            if canonical(key) not in changed_keys
         ]
         row["evidence"] = " | ".join(
             dict.fromkeys([prior["evidence"], evidence.strip()])

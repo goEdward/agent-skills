@@ -1,5 +1,6 @@
 """Compare recorded observations. No image inference, uploads or rights grants."""
 
+from product_facts import COUNT, INDEPENDENT, canonical, normalized, resolve, unique
 from project import read, require
 
 NOTES = "analysis/visual_observations.json"
@@ -35,8 +36,19 @@ VISIBLE = SHARED | {
 }
 
 
-def check_photo(sources, rights, key, field):
+def check_photo(sources, rights, key, field, value=None, *, correction=False):
+    field = canonical(field)
     spec = sources.get(key)
+    if value is not None:
+        require(field not in INDEPENDENT, f"{field} requires independent confirmation")
+        recorded = {**spec["values"], **spec.get("observed", {})} if spec else {}
+        if field in recorded:
+            require(
+                normalized(value) == normalized(recorded[field]),
+                f"{field} differs from the recorded photo observation",
+            )
+        elif correction:
+            raise ValueError(f"record the visible {field} on this photo first")
     require(
         key.startswith("self_photos/")
         and not rights.get(key, {}).get("blocked")
@@ -46,7 +58,7 @@ def check_photo(sources, rights, key, field):
                 spec["form"] == "original"
                 and spec["match"] == "exact"
                 and spec["use"] != "layout"
-                and field not in spec["uncertain"]
+                and field not in {canonical(k) for k in spec["uncertain"]}
                 and (field not in VISIBLE or field in spec["trust"])
             )
         ),
@@ -106,7 +118,13 @@ def collect(root, hashes, rights):
         ):
             continue
         spec = classification(key, row, **row["classification"])
+        observed = {
+            k: v
+            for k, v in unique(row["facts"]).items()
+            if k in INDEPENDENT or k == COUNT
+        }
         sources[key] = {
+            **({"observed": observed} if observed else {}),
             **spec,
             "values": {k: row["facts"][k] for k in spec["trust"]},
             "uncertain": row["uncertain"],
@@ -114,17 +132,16 @@ def collect(root, hashes, rights):
     return sources
 
 
-def normalized(value):
-    return " ".join(str(value).casefold().split())
-
-
-def compare(sources, facts):
+def compare(sources, facts, *, include_observed=False):
     """Return disputed fields and the files involved, without interpreting prose."""
     values = {}
     for key, src in sources.items():
         if src["use"] == "layout":
             continue
-        for field, value in src["values"].items():
+        compared = dict(src["values"])
+        if include_observed and src["match"] == "exact":
+            compared.update(src.get("observed", {}))
+        for field, value in compared.items():
             values.setdefault(field, {})[key] = value
     conflicts = {}
     for field, items in values.items():
@@ -145,20 +162,21 @@ def report(root, *, full=False):
     }
     rights = read(root / "rights.json")
     sources = collect(root, hashes, rights)
-    facts = dict(read(root / "input/product_info.json")["confirmed"])
-    for k, r in read(root / "analysis/product_identity.json")["facts"].items():
-        if (
-            r["source"] == "photo"
-            and r.get("asset") in hashes
-            and not rights.get(r["asset"], {}).get("blocked")
-        ):
-            facts.setdefault(k, r["value"])
+    confirmed = read(root / "input/product_info.json")["confirmed"]
+    photos = {
+        k: r["value"]
+        for k, r in read(root / "analysis/product_identity.json")["facts"].items()
+        if r["source"] == "photo"
+        and r.get("asset") in hashes
+        and not rights.get(r["asset"], {}).get("blocked")
+    }
     changes = root / "analysis/feature_updates.json"
-    for k, row in (read(changes) if changes.exists() else {}).items():
-        facts.pop(k, None)
-        if row["status"] == "confirmed":
-            facts[k] = row["value"]
-    conflicts = compare(sources, facts)
+    facts, disputes = resolve(
+        confirmed, photos, read(changes) if changes.exists() else {}
+    )
+    conflicts = compare(sources, facts, include_observed=True)
+    for k, values in disputes.items():
+        conflicts.setdefault(k, {}).update(values)
     ready = [
         k for k, src in sources.items() if src["use"] == "product" and src["trust"]
     ]
@@ -228,6 +246,12 @@ def allowed_fields(state, key):
 
 
 def check_sources(state, row):
+    pending = set(state.get("disputes", {})) - {
+        k for k, v in state.get("updates", {}).items() if v["source"] == "user"
+    }
+    require(
+        not pending, "resolve conflicting product facts: " + ", ".join(sorted(pending))
+    )
     sources = state.get("sources", {})
     for key in [row["source"], *row["roles"]]:
         if key not in sources:
@@ -254,11 +278,7 @@ def check_sources(state, row):
         )
     # Check against all trusted views, including those outside this request.
     if sources:
-        facts = {**state["facts"], **state.get("confirmed", {})}
-        for k, change in state.get("updates", {}).items():
-            facts.pop(k, None)
-            if change["status"] == "confirmed":
-                facts[k] = change["value"]
+        facts = state["facts"]
         conflicts = compare(sources, facts)
         for key in [row["source"], *row["roles"]]:
             if key not in sources:

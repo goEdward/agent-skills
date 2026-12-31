@@ -1,46 +1,8 @@
 """SKU-wide corrections, tracked separately from shot-specific editing instructions."""
 
+from product_facts import IDENTITY, canonical, resolve, unique
 from project import digest, read, require, save, sha
 from revisions import FIELD
-
-CORE = (
-    "shape",
-    "width",
-    "height",
-    "length",
-    "depth",
-    "dimensions",
-    "size",
-    "aspect",
-    "material",
-    "color",
-    "texture",
-    "component_count",
-    "print_direction",
-    "side_finishes",
-    "construction",
-)
-
-IDENTITY = CORE + (
-    "count",
-    "quantity",
-    "connections",
-    "components",
-    "holes",
-    "print",
-    "text",
-    "markings",
-    "contour",
-    "thickness",
-    "structure",
-    "reflectance",
-    "ports",
-    "openings",
-    "buttons",
-    "logo",
-    "package",
-    "accessories",
-)
 
 
 def affects(row, key):
@@ -48,19 +10,20 @@ def affects(row, key):
     keys = row.get("fact_keys")
     require(keys is None or isinstance(keys, list), "fact_keys must be a list")
     return (
-        key.split(".", 1)[0] in IDENTITY
+        canonical(key).split(".", 1)[0] in IDENTITY
         or keys is None
         or not row.get("art_direction")
         or key in keys
         or key in row.get("revision", {}).get("changes", {})
         or bool(row.get("approved_labels"))
+        or "{" + key + "}" in str(row)
     )
 
 
 def relevant(root, row):
     path = root / "analysis/feature_updates.json"
     updates = read(path) if path.exists() else {}
-    return {k: v for k, v in updates.items() if affects(row, k)}
+    return unique({k: v for k, v in updates.items() if affects(row, k)})
 
 
 def impact(root, plan, key):
@@ -95,6 +58,7 @@ def update(root, key, value, status, evidence, source):
         source in ("user", "photo") and evidence.strip() and value.strip(),
         "record evidence for the feature",
     )
+    key = canonical(key)
     if source == "photo":
         files = read(root / "analysis/asset_manifest.json")["files"]
         require(
@@ -114,22 +78,33 @@ def update(root, key, value, status, evidence, source):
     }
     if source == "photo":
         row["sha256"] = files[evidence]["sha256"]
-    if data.get(key) == row:
+    old = {k: v for k, v in data.items() if canonical(k) == key}
+    if old == {key: row}:
         return {"changed": False}
     if source == "photo":
         from source_review import check_photo, collect
 
-        rights = read(root / "rights.json")
-        sources = collect(root, {evidence: row["sha256"]}, rights)
-        check_photo(sources, rights, evidence, key)
-        prior = data.get(key) or read(a / "product_identity.json")["facts"].get(key, {})
+        prior = unique(old).get(key) or read(a / "product_identity.json")["facts"].get(
+            key, {}
+        )
         require(
             (prior.get("source") != "user" or prior.get("status") == "unknown")
             and (
-                key in data
-                or key not in read(root / "input/product_info.json")["confirmed"]
+                old
+                or key
+                not in unique(read(root / "input/product_info.json")["confirmed"])
             ),
             "photo conflicts with user evidence; confirm before replacing",
+        )
+        rights = read(root / "rights.json")
+        sources = collect(root, {evidence: row["sha256"]}, rights)
+        check_photo(
+            sources,
+            rights,
+            evidence,
+            key,
+            row["value"] if status == "confirmed" else None,
+            correction=True,
         )
     plan = (
         read(a / "image_plan.json")
@@ -138,6 +113,8 @@ def update(root, key, value, status, evidence, source):
     )
     shots, affected = impact(root, plan, key)
     save(a / ("features-" + digest(data)[:16] + ".json"), data)
+    for name in old:
+        del data[name]
     data[key] = row
     save(f, data)
     report = a / "feature_review.json"
@@ -161,7 +138,6 @@ def apply(root, state, shot):
     if not path.exists():
         return state
     updates = relevant(root, shot)
-    facts = state["facts"].copy()
     for key, row in updates.items():
         if row["source"] == "photo":
             require(
@@ -170,10 +146,15 @@ def apply(root, state, shot):
             )
             from source_review import check_photo
 
-            check_photo(state.get("sources", {}), state["rights"], row["evidence"], key)
-        facts.pop(key, None)
-        if row["status"] == "confirmed":
-            facts[key] = row["value"]
+            check_photo(
+                state.get("sources", {}),
+                state["rights"],
+                row["evidence"],
+                key,
+                row["value"] if row["status"] == "confirmed" else None,
+                correction=True,
+            )
+    facts, _ = resolve({}, state["facts"], updates)
     return dict(state, facts=facts, updates=updates)
 
 

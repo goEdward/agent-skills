@@ -30,6 +30,8 @@ macOS 和 Windows 均用现有 Pillow 在本地处理交付副本，无需额外
 
 `python scripts/product.py -p P source-report` 汇总最近扫描的记录，默认不读取图片内容。具体字段见[来源与可信部位](references/evidence.md#按图记录可信部位)。
 
+数量和尺寸等商品更正会更新[引用这些字段的分镜和标注](references/evidence.md#制作中更正商品事实)。旧标注存在可识别的冲突时会暂停预览。首样换版会列出引用旧首样的副图。你可以保留满意的图，无需重做全套。细节和尺寸图可以指定优先保留分辨率的同款参考图，详见[请求预算](references/providers.md)。
+
 ## 本地读图
 
 建档前可执行 `python scripts/product.py -p P peek 图片目录 --kind self_photos`，按返回的 next_offset 分页。用 `image-note` 记录可见事实，建档时按来源类别与文件哈希继承，详见[证据登记](references/evidence.md)。

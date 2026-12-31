@@ -313,6 +313,9 @@ class SourceReview(unittest.TestCase):
         slot = self.design()[0]
         self.t.edit(slot, roles={REF: "shared mounting hole"})
         text = prompt(self.root, slot, *job(self.root, slot))
+        self.assertEqual(
+            live.prepare(self.root, slot)[1]["whole_variant_references"], [REF]
+        )
         self.assertIn("different variant", text)
         self.assertIn("visible holes", text)
         self.t.edit(slot, source=REF, roles={})
@@ -393,3 +396,257 @@ class SourceReview(unittest.TestCase):
         self.assertEqual(
             live.prepare(self.root, slots[1])[1]["visual_anchor"]["purpose"], "product"
         )
+
+    def confirmed(self, **facts):
+        path = self.root / "input/product_info.json"
+        save(path, dict(read(path), confirmed=facts))
+
+    def test_supplier_only_uses_user_specs_but_not_private_fields(self):
+        self.confirmed(color="burgundy", quantity=14, purchase_notes="private cost")
+        self.prepare()
+        self.classify()
+        slots = self.design()
+        for provider in ("gemini", "gpt_image"):
+            self.profile.return_value = (provider, self.spec)
+            req = live.prepare(self.root, slots[0])
+            self.assertIn("burgundy", req[6])
+            self.assertIn("14", req[6])
+            self.assertNotIn("private cost", req[6])
+            self.assertNotIn("unverified metal", req[6])
+
+    def test_conflicting_count_requires_resolution_and_aliases_do_not_coexist(self):
+        self.confirmed(component_count=14)
+        self.prepare(own=True)
+        path = self.t.a / "product_identity.json"
+        data = read(path)
+        data["facts"]["component_count"] = {
+            "source": "photo",
+            "asset": OWN,
+            "value": 12,
+        }
+        save(path, data)
+        self.assertIn("component_count", report(self.root)["conflicts"])
+        slot = self.design()[0]
+        with self.assertRaisesRegex(ValueError, "component_count"):
+            live.prepare(self.root, slot)
+        update(self.root, "count", "14", "confirmed", "explicit correction", "user")
+        self.assertEqual(
+            job(self.root, slot)[0]["facts"],
+            {"shape": "square", "component_count": "14"},
+        )
+        self.assertNotIn("component_count", report(self.root)["conflicts"])
+        with self.assertRaises(ValueError):
+            update(self.root, "quantity", "12", "confirmed", OWN, "photo")
+
+    def test_observation_disagreement_is_not_a_claim(self):
+        self.prepare(own=True)
+        self.classify()
+        for key, count in [(OWN, "count=14"), (REF, "quantity=12")]:
+            note_image(self.root, key, [count], [], "count in image", True)
+        self.assertIn("component_count", report(self.root)["conflicts"])
+        self.assertNotIn("component_count", snapshot(self.root)["facts"])
+
+    def test_invalid_photo_correction_never_becomes_fact(self):
+        self.prepare(own=True)
+        for k, v in [
+            ("shape", "triangle"),
+            ("width", "20 cm"),
+            ("material", "gold"),
+            ("quantity", "14"),
+        ]:
+            with self.subTest(key=k), self.assertRaises(ValueError):
+                update(self.root, k, v, "confirmed", OWN, "photo")
+        self.assertFalse((self.t.a / "feature_updates.json").exists())
+        note_image(self.root, OWN, ["count=14"], [], "complete contents", True)
+        update(self.root, "component_count", "14", "confirmed", OWN, "photo")
+        self.assertEqual(
+            job(self.root, self.design()[0])[0]["facts"]["component_count"], "14"
+        )
+
+    def test_correction_rebinds_text_and_blocks_stale_literals(self):
+        self.confirmed(component_count=12, width="10 cm")
+        self.prepare(own=True)
+        slot = self.design()[0]
+        self.t.edit(
+            slot,
+            scene="Show exactly {count} pieces",
+            approved_labels=["{component_count} Pieces", "Width {width}"],
+        )
+        for k, v in [("quantity", "14"), ("width", "20 cm")]:
+            update(self.root, k, v, "confirmed", "corrected", "user")
+        for provider in ("gemini", "gpt_image"):
+            self.profile.return_value = (provider, self.spec)
+            req = live.prepare(self.root, slot)
+            self.assertIn("Show exactly 14 pieces", req[6])
+            self.assertIn("14 Pieces", req[6])
+            self.assertIn("7.87 in", req[6])
+            self.assertNotIn("{count}", req[6])
+            for changes in (
+                {"approved_labels": ["12 pieces"]},
+                {"scene": "Show exactly 12 pieces"},
+                {"art_direction": "12件装"},
+                {"approved_labels": ["Width 10 cm"]},
+            ):
+                self.t.edit(
+                    slot,
+                    **dict(
+                        {
+                            "scene": "display",
+                            "approved_labels": [],
+                            "art_direction": "clean",
+                        },
+                        **changes,
+                    ),
+                )
+                with self.assertRaises(ValueError):
+                    live.prepare(self.root, slot)
+            self.t.edit(
+                slot,
+                scene="Show exactly {count} pieces",
+                approved_labels=["{component_count} Pieces", "Width {width}"],
+            )
+        update(self.root, "count", "not known", "unknown", "retracted", "user")
+        for label in ("{quantity} pcs", "12 pcs"):
+            self.t.edit(slot, scene="show product", approved_labels=[label])
+            with self.assertRaises(ValueError):
+                live.prepare(self.root, slot)
+        self.send.assert_not_called()
+
+    def test_revision_keeps_initial_core_facts(self):
+        self.confirmed(color="burgundy", component_count=14)
+        self.prepare(own=True)
+        slots = self.design()
+        token = self.pilot(slots)
+        revise(
+            self.root, slots[0], [("lighting", "soft")], base=token, upload_to=ORIGIN
+        )
+        req = live.prepare(self.root, slots[0])
+        self.assertIn("burgundy", req[6])
+        self.assertIn("14", req[6])
+        self.assertIn("Correct lighting: soft", req[6])
+
+    def test_unused_layout_note_preserves_pack_but_changed_source_is_blocked(self):
+        self.prepare(own=True)
+        self.classify()
+        slots = self.design()
+        token = self.pilot(slots)
+        confirm_pilot(self.root, token, "first", ORIGIN)
+        self.classify(SIDE, match="similar", use="layout")
+        self.assertIn("archive", handoff(self.root, [token], confirmation="approved"))
+        self.assertEqual(
+            live.prepare(self.root, slots[1])[1]["visual_anchor"]["token"], token
+        )
+        self.t.make(OWN, "navy")
+        with self.assertRaisesRegex(ValueError, "inputs changed"):
+            handoff(self.root, [token], confirmation="approved")
+
+    def test_switched_pilot_warns_about_existing_dependent_versions(self):
+        self.prepare(own=True)
+        slots = self.design()
+        self.t.edit(slots[0], variants=["front", "side"])
+        self.t.approve_scope("gemini", self.spec)
+
+        def render():
+            preview = self.cli("series", *slots)
+            return self.cli("series", *slots, "--submit", preview["preview"])["results"]
+
+        choices = render()
+        first = choices[slots[0]]["token"]
+        other = choices[slots[0] + "~2"]["token"]
+        confirm_pilot(self.root, first, "selected", ORIGIN)
+        item = render()[slots[1]]["token"]
+        change = confirm_pilot(self.root, other, "new selection", ORIGIN)
+        self.assertEqual(change["pilot_mismatches"], {item: slots[1]})
+        pack = handoff(self.root, [other, item], confirmation="keep both")
+        self.assertEqual(pack["pilot_mismatches"], {item: slots[1]})
+        self.assertIn("archive", pack)
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_decisions_only_hash_reviewed_candidate_until_full_recovery(self):
+        self.prepare(own=True)
+        slots = self.design()
+        first = self.pilot(slots)
+        confirm_pilot(self.root, first, "selected", ORIGIN)
+        preview = self.cli("series", *slots)
+        second = self.cli("series", *slots, "--submit", preview["preview"])["results"][
+            slots[1]
+        ]["token"]
+        with patch("recovery.sha", wraps=sha) as hashes:
+            self.cli("decide", second, "pass", "--evidence", "checked")
+            self.assertEqual(hashes.call_count, 1)
+        (self.root / read(self.root / "logs/live.json")[first]["file"]).write_bytes(
+            b"changed"
+        )
+        self.assertEqual(self.cli("resume", "--brief")["damaged_count"], 1)
+
+    def test_priority_follows_verified_detail_without_reordering_or_promoting_variants(
+        self,
+    ):
+        self.prepare(own=True)
+        self.classify(SIDE, use="detail", field="holes", value="round")
+        self.classify(match="variant", use="detail")
+        slot = self.design()[1]
+        self.t.edit(slot, roles={SIDE: "detail", REF: "structure"})
+        req = live.prepare(self.root, slot)[1]
+        self.assertEqual(req["references"], [OWN, SIDE, REF])
+        self.assertEqual(
+            [bool(r.get("priority")) for r in req["encoded_inputs"]],
+            [False, True, False],
+        )
+        for key in (REF, "invalid"):
+            self.t.edit(slot, priority_reference=key)
+            with self.assertRaisesRegex(ValueError, "priority_reference"):
+                live.prepare(self.root, slot)
+
+    def test_reviewing_candidate_does_not_replace_user_pilot_approval(self):
+        self.prepare(own=True)
+        slots = self.design()
+        token = self.pilot(slots)
+        confirm_pilot(self.root, token, "approved", ORIGIN)
+        update(self.root, "count", "14", "confirmed", "correction", "user")
+        decide(self.root, token, "pass", "reviewed")
+        self.assertEqual(self.cli("resume", "--brief")["reconfirm_pilots"], [slots[0]])
+        with self.assertRaisesRegex(ValueError, "reconfirm pilot"):
+            live.prepare(self.root, slots[1])
+        confirm_pilot(self.root, token, "user confirmed after correction", ORIGIN)
+        self.assertEqual(
+            live.prepare(self.root, slots[1])[1]["visual_anchor"]["token"], token
+        )
+
+    def test_legacy_photo_cannot_invent_corrections_and_count_alias_can_be_withdrawn(
+        self,
+    ):
+        scan(self.root)
+        with self.assertRaisesRegex(ValueError, "record the visible"):
+            update(self.root, "shape", "triangle", "confirmed", OWN, "photo")
+        note_image(self.root, OWN, ["count=3"], [], "visible")
+        row = note_image(self.root, OWN, [], ["quantity"], "actually hidden", True)[
+            "image"
+        ]
+        self.assertEqual(row["facts"], {})
+        self.assertIn("quantity", row["uncertain"])
+
+    def test_bound_storyboard_and_correction_rechecked_before_submit(self):
+        self.confirmed(component_count=12)
+        self.prepare(own=True)
+        slot = self.design()[0]
+        self.t.edit(
+            slot,
+            scene="Show {quantity} pieces",
+            approved_labels=["{component_count} pcs"],
+        )
+        self.t.approve_scope("gemini", self.spec)
+        preview = self.cli("series", slot)
+        from pathlib import Path
+
+        self.assertEqual(
+            read(Path(preview["storyboard"]))[0]["scene"], "Show 12 pieces"
+        )
+        update(self.root, "quantity", "14", "confirmed", "correction", "user")
+        self.t.approve_scope("gemini", self.spec)
+        with self.assertRaisesRegex(ValueError, "preview changed"):
+            live.series(self.root, [slot], submit=preview["preview"])
+        fresh = self.cli("series", slot, "--full")
+        self.assertIn("Show 14 pieces", fresh["requests"][0]["prompt"])
+        self.cli("series", slot, "--submit", fresh["preview"])
+        self.assertEqual(self.send.call_count, 1)

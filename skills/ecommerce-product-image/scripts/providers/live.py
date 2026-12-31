@@ -342,7 +342,7 @@ def directions(row, *, legacy=False):
 def pilot_reference(root, slot, row, name, spec, cache):
     """Return the approved candidate and whether its pixels may be attached."""
     from recovery import optional
-    from selection import eligible, verify_selection
+    from selection import eligible, pilot_facts, verify_selection
 
     from providers.preflight import pilot_for
 
@@ -372,6 +372,10 @@ def pilot_reference(root, slot, row, name, spec, cache):
         "approve a current pilot with evidence",
     )
     eligible(root, token, entry)
+    require(
+        review.get("product_facts") == pilot_facts(root, plan["shots"][pilot]),
+        "reconfirm pilot appearance after product corrections",
+    )
     use = row.get(
         "use_style", review.get("anchor_for") == group and "approved_for" not in review
     )
@@ -498,7 +502,8 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "invalid encoded request limit",
     )
     row["_use_composition"] = compact
-    text = prompt(root, slot, s, row)
+    copy_fields = {}
+    text = prompt(root, slot, s, row, resolved_copy=copy_fields)
     edge = row.get("reference_edge")
     files = [verified_path(root, s, k, spec["base_url"]) for k in refs]
     if version == 3:
@@ -506,12 +511,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
             edge is None or (type(edge) is int and edge >= 512),
             "invalid reference size",
         )
-        sources = [
-            image_budget.Source(
-                file, "secondary" if i else "primary", edge or (2560 if i else 3200)
-            )
-            for i, file in enumerate(files)
-        ]
+        sources = image_budget.references(row, s, files, refs, edge)
         if target_image:
             sources.insert(
                 0,
@@ -597,6 +597,13 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if copy_fields:
+        info["resolved_copy"] = copy_fields
+    variants = [
+        k for k in refs if s.get("sources", {}).get(k, {}).get("match") == "variant"
+    ]
+    if variants:
+        info["whole_variant_references"] = variants
     if compact:
         info["encoding_version"] = version
     if version == 3:

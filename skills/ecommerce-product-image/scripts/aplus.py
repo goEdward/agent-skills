@@ -7,7 +7,18 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from market_units import localize
-from project import HOME, config, digest, job, read, require, save, snapshot, valid_slot
+from project import (
+    HOME,
+    config,
+    digest,
+    job,
+    plan_profile,
+    read,
+    require,
+    save,
+    snapshot,
+    valid_slot,
+)
 
 RATIOS = {
     (1464, 600): "21:9",
@@ -29,9 +40,10 @@ def module_plan(root, modules=(), tier="premium"):
     )
     s = snapshot(root)
     path = root / "analysis/image_plan.json"
-    plan = read(path) if path.exists() else {"profile": digest(s), "shots": {}}
+    plan = read(path) if path.exists() else {"profile": plan_profile(s), "shots": {}}
     require(
-        plan["profile"] == digest(s), "profile changed; review listing before adding A+"
+        plan["profile"] in (plan_profile(s), digest(s)),
+        "profile changed; review listing before adding A+",
     )
     require(
         not any(r["kind"] == "a-plus" for r in plan["shots"].values()),
@@ -113,6 +125,7 @@ def proof(root):
 
 def build_pages(root, out):
     from PIL import Image
+    from product_facts import bind_copy
 
     plan = read(root / "analysis/image_plan.json")
     groups, copy = {}, {}
@@ -121,7 +134,8 @@ def build_pages(root, out):
     for slot, item in plan["shots"].items():
         if item["kind"] != "a-plus":
             continue
-        _, row = job(root, slot, cache=cache)
+        state, row = job(root, slot, cache=cache)
+        row = bind_copy(row, state)
         validate(row)
         require(row["alt"].strip(), "describe the image for accessible copy")
         path = root / "candidates/selection" / (slot + ".jpg")

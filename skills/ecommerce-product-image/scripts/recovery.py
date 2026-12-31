@@ -16,7 +16,7 @@ def optional(root, path):
     return read(f) if f.is_file() else {}
 
 
-def candidate(root, token, record):
+def candidate(root, token, record, *, previous=None, verified=None):
     require(re.fullmatch("[a-f0-9]{64}", token), "invalid candidate token")
     slot = record["slot"]
     valid_slot(slot.split("~")[0])
@@ -28,10 +28,26 @@ def candidate(root, token, record):
         and record["file"] == rel
         and f.resolve() == root.resolve() / rel
         and f.is_file()
-        and f.stat().st_nlink == 1
-        and sha(f) == record["sha256"],
+        and f.stat().st_nlink == 1,
         "missing or modified candidate",
     )
+    stamp = None
+    if verified is not None:
+        stat = f.stat()
+        stamp = digest(
+            [
+                rel,
+                record["sha256"],
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+                stat.st_ino,
+            ]
+        )
+    if not stamp or stamp != previous:
+        require(sha(f) == record["sha256"], "missing or modified candidate")
+    if verified is not None:
+        verified[token] = stamp
     return f
 
 
@@ -257,7 +273,11 @@ def preview(
     return issue(root, candidates, repeat)
 
 
-def resume(root):
+def resume(root, *, checkpoint=False):
+    # Only the automatic progress report can reuse a previous file check.
+    # Explicit recovery, selection, production and packaging always verify bytes.
+    previous = optional(root, "reports/verified_files.json") if checkpoint else {}
+    verified = {}
     plan = optional(root, "analysis/image_plan.json")
     entries = optional(root, "logs/live.json")
     approvals = optional(root, "analysis/series_reviews.json")
@@ -280,7 +300,7 @@ def resume(root):
             )
             continue
         try:
-            candidate(root, token, r)
+            candidate(root, token, r, previous=previous.get(token), verified=verified)
         except (KeyError, ValueError, OSError):
             damaged.append(token)
             continue
@@ -303,7 +323,10 @@ def resume(root):
             }
         )
     pending = optional(root, "analysis/feature_review.json")
+    from selection import pilot_facts, pilot_mismatches
+
     pilots = {}
+    reconfirm = []
     for token, review in approvals.items():
         r = entries.get(token, {})
         if (
@@ -317,7 +340,13 @@ def resume(root):
             and r.get("status") == "candidate"
             and checks.get(token, {}).get("verdict") in (None, "pass")
         ):
-            pilots[r["slot"].split("~")[0]] = {
+            slot = r["slot"].split("~")[0]
+            if slot in plan.get("shots", {}) and review.get(
+                "product_facts"
+            ) != pilot_facts(root, plan["shots"][slot]):
+                reconfirm.append(slot)
+                continue
+            pilots[slot] = {
                 "token": token,
                 "group": review.get("approved_for", review.get("anchor_for")),
                 "upload_recorded": bool(review.get("upload_to")),
@@ -369,6 +398,8 @@ def resume(root):
         if damaged or any(not r["reserved"] for r in unknown)
         else "review revisions"
         if any(v["status"] in ("restore", "revise", "restored") for v in slots.values())
+        else "reconfirm pilot appearance"
+        if reconfirm
         else "check approval before generation"
         if missing
         else "check user selection"
@@ -385,6 +416,8 @@ def resume(root):
     summary = {
         "preview_budget": preview_usage(root),
         "fact_reviews": len(pending),
+        "pilot_mismatches": pilot_mismatches(entries, approvals),
+        "reconfirm_pilots": reconfirm,
         "first_pass": {
             "planned": planned,
             "suggested_total": planned,
@@ -433,6 +466,7 @@ def resume(root):
             "collection": optional(root, "reports/collection/result.json"),
         },
     )
+    save(root / "reports/verified_files.json", verified)
     return summary
 
 

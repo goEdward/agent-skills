@@ -375,11 +375,13 @@ def snapshot(root):
             ),
             "record visual notes: " + key,
         )
+    from product_facts import canonical, resolve, unique
     from source_review import check_photo, collect
 
     rights = read(root / "rights.json")
     sources = collect(root, inventory_hashes, rights)
     facts = {}
+    confirmed = unique(info["confirmed"])
     require(set(FIELDS) <= profile["facts"].keys(), "missing identity fields")
     for key, row in profile["facts"].items():
         src = row["source"]
@@ -394,14 +396,15 @@ def snapshot(root):
                 asset in inventory_hashes and asset.startswith("self_photos/"),
                 "invalid photo evidence",
             )
-            check_photo(sources, rights, asset, key)
+            check_photo(sources, rights, asset, key, value)
         if src == "user":
             require(
-                key in info["confirmed"] and info["confirmed"][key] == value,
+                canonical(key) in confirmed and confirmed[canonical(key)] == value,
                 "missing user evidence: " + key,
             )
         if src in ("user", "photo") and value is not None and value != "":
             facts[key] = value
+    facts, disputes = resolve(confirmed, facts)
     has_reference = any(r["use"] == "product" and r["trust"] for r in sources.values())
     require(
         (facts or has_reference)
@@ -431,6 +434,7 @@ def snapshot(root):
         "revision": m["revision"],
         "hashes": inventory_hashes,
         "facts": facts,
+        **({"disputes": disputes} if disputes else {}),
         "brief": brief,
         "constraints": constraints,
         "rights": rights,
@@ -475,6 +479,22 @@ def asset(root, s, key, role="product"):
     path = root / "input" / key
     require(sha(path) == h, "asset changed")
     return path
+
+
+def plan_profile(state):
+    """Layout-only supplier notes do not affect product evidence or grant rights."""
+    sources = state.get("sources", {})
+    if not sources:
+        return digest(state)
+    data = dict(state)
+    data["sources"] = {
+        k: v
+        for k, v in sources.items()
+        if not (k.startswith("supplier_photos/") and v["use"] == "layout")
+    }
+    if not data["sources"]:
+        del data["sources"], data["confirmed"]
+    return digest(data)
 
 
 def plan(root, kinds=None, sequence=False):
@@ -626,11 +646,11 @@ def plan(root, kinds=None, sequence=False):
     if path.exists():
         previous = read(path)
         save(a / ("previous-" + digest(previous)[:16] + ".json"), previous)
-        if previous["profile"] == digest(s):
+        if previous["profile"] in (plan_profile(s), digest(s)):
             rows.update(
                 {k: v for k, v in previous["shots"].items() if v["kind"] == "a-plus"}
             )
-    save(path, {"profile": digest(s), "shots": rows})
+    save(path, {"profile": plan_profile(s), "shots": rows})
     return [k for k, v in rows.items() if v["kind"] != "a-plus"]
 
 
@@ -644,7 +664,7 @@ def job(root, slot, *, cache=None):
         cache[key] = snapshot(root)
     s = cache[key]
     plan = read(root / "analysis/image_plan.json")
-    require(plan["profile"] == digest(s), "profile changed; replan")
+    require(plan["profile"] in (plan_profile(s), digest(s)), "profile changed; replan")
     from features import apply
 
     row = plan["shots"][slot]
@@ -735,7 +755,19 @@ def job(root, slot, *, cache=None):
     return s, row
 
 
-def prompt(root, slot, s, row):
+def prompt(root, slot, s, row, *, resolved_copy=None):
+    from product_facts import CORE, IDENTITY, bind_copy
+
+    original = row
+    row = bind_copy(row, s)
+    if resolved_copy is not None:
+        resolved_copy.update(
+            {
+                k: row[k]
+                for k in ("objective", "scene", "layout", "source_role", "roles")
+                if k in row and row[k] != original[k]
+            }
+        )
     cfg = config(root)
     if row.get("_use_composition", True):
         row = dict(row, _use_composition=True)
@@ -816,8 +848,6 @@ def prompt(root, slot, s, row):
     )
     if row.get("art_direction"):
         require(not bg or not row.get("roles"), "background is text only")
-        from features import CORE, IDENTITY
-
         protected = IDENTITY if "use_style" in row else CORE
 
         keys = dict.fromkeys(
@@ -906,6 +936,11 @@ def prompt(root, slot, s, row):
         from revisions import edit_prompt
 
         data = edit_prompt(row)
+        core = {k: v for k, v in s["facts"].items() if k in IDENTITY}
+        if core and not bg:
+            data += "\nVerified product identity: " + json.dumps(
+                core, ensure_ascii=False
+            )
     if labels:
         from market_units import market_code
 

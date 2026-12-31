@@ -111,6 +111,38 @@ def verify_selection(root, token, entries, plan, cache):
     return path
 
 
+def pilot_mismatches(entries, reviews, selected=None):
+    """Report old dependencies by token, keeping Listing and A+ independent."""
+    active = {
+        r["approved_for"]: k
+        for k, r in reviews.items()
+        if r.get("approved_for") and r.get("approved")
+    }
+    affected = {}
+    for key in entries if selected is None else selected:
+        entry = entries[key]
+        slot = entry["slot"].split("~")[0]
+        group = "aplus" if slot.startswith("A-PLUS") else "listing"
+        link = entry.get("visual_anchor") or entry.get("pilot_review")
+        if (
+            link
+            and entry.get("status") == "candidate"
+            and group in active
+            and link["token"] != active[group]
+        ):
+            affected[key] = slot
+    return affected
+
+
+def pilot_facts(root, shot):
+    from product_facts import IDENTITY
+
+    changes = {
+        k: v for k, v in relevant(root, shot).items() if k.split(".", 1)[0] in IDENTITY
+    }
+    return digest(changes) if changes else None
+
+
 def confirm_pilot(root, token, evidence, upload_to=None):
     """Record product acceptance independently of permission to send the photo."""
     require(evidence.strip(), "record user acceptance")
@@ -131,6 +163,7 @@ def confirm_pilot(root, token, evidence, upload_to=None):
         "approved": True,
         "notes": evidence.strip(),
         "approved_for": group,
+        "product_facts": pilot_facts(root, plan["shots"][base]),
     }
     remaining = [
         s
@@ -158,6 +191,7 @@ def confirm_pilot(root, token, evidence, upload_to=None):
     return {
         "pilot": token,
         "group": group,
+        "pilot_mismatches": pilot_mismatches(entries, {token: review}),
         "style_allowed": bool(upload_to) and style,
         "product_reuse_allowed": review.get("product_for") == group,
         "submitted": False,

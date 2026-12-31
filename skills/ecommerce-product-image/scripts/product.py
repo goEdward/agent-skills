@@ -426,6 +426,8 @@ def run(args):
                                 "review",
                                 "without_candidate",
                                 "unanchored",
+                                "pilot_mismatches",
+                                "reconfirm_pilots",
                             )
                         },
                         "unknown_count": len(result["unknown"]),
@@ -649,7 +651,7 @@ def run(args):
                     from recovery import resume
 
                     try:
-                        resume(root)
+                        resume(root, checkpoint=True)
                     except (ValueError, KeyError, TypeError, OSError) as exc:
                         import sys
 
