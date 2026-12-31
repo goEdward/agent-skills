@@ -642,6 +642,15 @@ def cmd_check_links(args: argparse.Namespace) -> int:
     result = {"groups": groups}
     if args.plan:
         result["candidates"] = card_candidates(groups)
+        # Preserve source order in groups. Only schedule unmatched Amazon items.
+        queues = {}
+        for card in result["candidates"]:
+            for index in card["members"]:
+                identity = incoming_identity(groups[index]["inputs"][0])
+                if identity[0] == "amazon":
+                    _, site, asin = identity
+                    queues.setdefault(site, []).append({"index": index, "asin": asin})
+        result["amazon"] = queues
     print(json.dumps(result))
     return 0
 

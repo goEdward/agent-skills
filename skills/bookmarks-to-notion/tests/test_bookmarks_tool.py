@@ -137,6 +137,25 @@ class TestCardCandidates(unittest.TestCase):
         self.assertEqual([card["members"] for card in plan["candidates"]], [[0, 1, 2, 3], [4], [5]])
         self.assertEqual(plan["candidates"][1]["reason"], "separate")
         self.assertEqual(plan["groups"][2]["inputs"], [incoming[2], incoming[7]])
+        self.assertEqual(plan["amazon"]["amazon.com"], [
+            {"index": i, "asin": f"B0EXAMPLE{i}"} for i in range(1, 6)
+        ])
+
+    def test_plan_read_order_is_scoped_and_does_not_change_input_order(self):
+        incoming = [
+            {"name": "座套", "url": "https://amazon.com/dp/B0EXAMPLE1"},
+            {"name": "座套", "url": "https://amazon.de/dp/B0EXAMPLE1"},
+            {"name": "座套", "url": "https://amazon.com/dp/B0EXAMPLE2", "note": "重点"},
+            {"name": "未知", "url": "https://example.com/item"},
+        ]
+        result = subprocess.check_output(
+            [sys.executable, str(SCRIPT_PATH), "check-links", "--plan"],
+            input=json.dumps({"incoming": incoming, "existing": []}).encode(),
+        )
+        plan = json.loads(result)
+        self.assertEqual([row["index"] for row in plan["amazon"]["amazon.com"]], [2, 0])
+        self.assertEqual(plan["amazon"]["amazon.de"], [{"index": 1, "asin": "B0EXAMPLE1"}])
+        self.assertEqual([group["inputs"][0] for group in plan["groups"]], incoming)
 
     def test_ambiguous_suppliers_and_conflicting_labels_stay_unassigned(self):
         incoming = [
