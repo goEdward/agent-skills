@@ -13,12 +13,10 @@ Scope routing (`full_listing` default vs explicitly requested `title_highlights`
 - Use English for US and German for DE.
 - Write analysis in Simplified Chinese and provide complete Simplified Chinese translations of every selected listing field.
 - In `full_listing`, “complete” means Title, Item Highlights, all five Bullets,
-  and Description each have a non-empty Chinese translation. Do not stop after
-  the confirmation table or audit; the final response must include the source
-  fields and their translations. Keep the generated code and ST separate from the bilingual draft.
-- In compact output, keep the pipeline's evidence summary. Use the confirmation
-  table and reply template only for unresolved items. Do not ask the seller
-  to reconfirm supplied specifications.
+  and Description each have a non-empty Chinese translation. After clearance,
+  include the source fields and their translations. Keep the generated code and ST separate from the bilingual draft.
+- Keep the evidence summary. Resolve decisions before drafting. In the final
+  response summarize accepted and excluded items without reopening decisions.
 - Use compact output by default. Read `full_audit.md` only for an explicitly requested detailed/full audit, full keyword analysis, or backend-attribute recommendations.
 
 ## Parse And Choose Facts
@@ -63,11 +61,57 @@ differences.
 
 Content richness: 3-4 usable units = 信息有限; 5-7 = 基础完整; 8-12 = 内容充实;
 13+ = 信息密集. Before drafting, batch unresolved decisions as directed by SKILL.md and wait for the seller. Include ambiguous specifications that affect the draft, unresolved marketplace or identity, incompatible product forms, or fewer than three publication-eligible facts. Omit optional unknowns. Do not delay a supported draft for speculative claims.
+
 For new listings count distinct product facts only. Exclude occasion, styling and calculated examples from the richness gate. Count target-supported ordinary facts, Group A facts, and seller-confirmed
 Group B facts; never count held Group B facts.
 Count duplicate records of the same scoped fact only once, even across `facts`
 and `risk_candidates` or multiple output fields. Keep distinct components and
 claim scopes separate; preserve all confirmation records and mapping checks.
+
+## Before drafting
+
+For both generation scopes, screen only facts relevant to the requested fields.
+Summarize settled facts briefly. Compare target evidence first, then relevant
+competitors and keyword fit. Group related issues into one concise Chinese
+message. Show competing values or the missing detail, its impact, and a choice
+to clarify or omit when optional. Never resolve a target conflict by voting.
+
+- Ask about an unresolved target contradiction or a missing decision that
+  changes positioning, audience, key use, package or an important keyword.
+  For instance, if children's use dominates the supplied examples but the
+  intended audience is unknown, settle targeting before choosing those terms.
+  Ask about a consequential format or application detail when relevant.
+- Include provisional A claims you intend to add solely from competitor
+  consensus. Include useful unverified B claims tied to the target or a
+  requested selling point, with the evidence needed and an omission option.
+  Competitor-only performance promises do not by themselves need questions.
+  Do not ask for every absent feature or for obvious styling suggestions.
+- If decisions or risk candidates exist, run the lightweight check via
+  `scripts/claim_review.py --format preflight` with JSON on stdin (or
+  `--file`). Use stable fields and short fact labels only. For example:
+
+```text
+{"marketplace":"US","claims":[
+  {"field":"use","basis":"consensus","claim":"Gift exchange"},
+  {"field":"finish","claim":"Waterproof","high_risk":true}
+],"pending_facts":[{"field":"format","claim":"Separate pieces or one sheet"}]}
+```
+
+  Use `conflict: true` on unresolved conflicting facts. Keep the conflicting
+  values for the question. The check returns conflict fields, question IDs
+  (A/B/P) and `id_history`. Inspect the action even on exit 0. On `ask`,
+  show the pending issues together and **end the turn**. On input error repair
+  the input. A `draft` result never overrides a missing required fact.
+  If there are no issues, skip this helper and draft directly.
+- Accept natural-language replies. Apply answers to the original fields,
+  reserve IDs via `id_history`, remove resolved pending items and update
+  conflicting evidence. Carry forward explicit exclusions. On the unchanged
+  review set, `confirmation` or `confirmation_text` can resolve A/B IDs.
+  Only explicit verification enables a specific B claim. If the seller says
+  to omit uncertain details, exclude them and proceed once essentials are
+  clear. Ask only about still-open decisions after a partial reply. Reuse
+  the original sources and benchmark. Never count preflight as a full run.
+  Keep declined terms blocked and omit the resolved confirmation template.
 
 ## Claims And Evidence
 

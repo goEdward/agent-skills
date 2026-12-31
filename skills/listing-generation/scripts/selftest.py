@@ -40,7 +40,76 @@ pipeline = load("run_listing_pipeline")
 link_intake = load("link_intake")
 
 
+class DraftDecisionTests(unittest.TestCase):
+    def test_ask_before_draft_and_keep_ids_across_partial_answers(self):
+        data = {"marketplace": "US", "claims": [
+            {"field": "use", "claim": "Gift exchange", "basis": "consensus"},
+            {"field": "finish", "claim": "Waterproof", "high_risk": True, "basis": "target"},
+        ], "pending_facts": [{"field": "format", "claim": "Sheet or individual pieces"}]}
+        first = claim_review.preflight(data)
+        self.assertEqual(first["action"], "ask")
+        self.assertEqual(first["questions"], ["A1", "B1", "P1"])
+        data.update(id_history=first["id_history"], confirmation_text="A全部确认")
+        self.assertEqual(claim_review.preflight(data)["questions"], ["B1", "P1"])
+        data["pending_facts"] = []
+        data["confirmation_text"] += "\nB暂不使用：B1"
+        self.assertEqual(claim_review.preflight(data)["action"], "draft")
+        self.assertEqual(claim_review.classify(data)["b_claims"][0]["status"], "hold")
+        data["confirmation_text"] = "A全部确认\nB已核实并启用：B1"
+        self.assertEqual(claim_review.preflight(data)["action"], "draft")
+        self.assertEqual(claim_review.classify(data)["b_claims"][0]["status"], "confirmed_use")
+
+    def test_target_conflicts_survive_automatic_exclusion_and_blanket_confirmation(self):
+        data = {"marketplace": "DE", "claims": [
+            {"field": "count", "claim": "Stückzahl", "conflict": True, "core_identity": True},
+            {"field": "color", "claim": "Farbe", "conflicting_count": 1}],
+            "confirmation": {"confirm_all_a": True}}
+        result = claim_review.preflight(data)
+        self.assertEqual(result["action"], "ask")
+        self.assertEqual(result["conflicts"], ["count", "color"])
+
+    def test_clear_facts_and_confirmed_claims_do_not_prompt(self):
+        data = {"marketplace": "US", "claims": [
+            {"field": "color", "claim": "Blue", "basis": "image"},
+            {"field": "shape", "claim": "Round", "basis": "target"},
+            {"field": "use", "claim": "Crafts", "basis": "consensus", "seller_confirmed": True}]}
+        self.assertEqual(claim_review.preflight(data)["action"], "draft")
+        with self.assertRaises(ValueError):
+            claim_review.preflight({"marketplace": "US", "claims": [{"claim": "Blue"}]})
+
+
 class LinkIntakeTests(unittest.TestCase):
+    def test_supplied_competitors_missing_bullets_stay_offline(self):
+        rows = [{"url": f"B{i:09d}", "title": "Sample", "bullets": []} for i in range(1, 7)]
+        rows[0]["bullets"] = ["Sample feature"]
+        result = link_intake.plan({"links": rows, "has_target_facts": True})
+        self.assertEqual(result["read_urls"], [])
+        self.assertEqual(len(result["links"]), 6)
+        self.assertTrue(all(not r["page_read"] and not r["read_url"] for r in result["links"]))
+
+    def test_mixed_duplicates_respect_supplied_content_regardless_of_order(self):
+        copies = [{"url": "b000000001"}, {"url": "https://amazon.com/dp/B000000001", "supplied": True}]
+        for pair in (copies, copies[::-1]):
+            result = link_intake.plan({"links": pair + [{"url": "B000000002"}]})
+            self.assertEqual(result["read_urls"], ["https://www.amazon.com/dp/B000000002?language=en_US"])
+            self.assertFalse(result["needs_more_competitors"])
+            self.assertEqual(result["links"][0]["role"], "main")
+
+    def test_limited_verification_and_offline_precedence(self):
+        data = {"explicit_only": True, "links": [
+            {"url": "B000000001", "highlights": "Sample"},
+            {"url": "B000000002", "title": "Other", "verify": True},
+            {"url": "B000000003"}]}
+        self.assertEqual(link_intake.plan(data)["read_urls"],
+                         ["https://www.amazon.com/dp/B000000002?language=en_US"])
+        self.assertEqual(link_intake.plan(dict(data, offline=True))["read_urls"], [])
+        data["links"][1]["page_read"] = True
+        self.assertEqual(link_intake.plan(data)["read_urls"], [])
+        data["links"][1]["verify"] = "false"
+        with self.assertRaises(ValueError):
+            link_intake.plan(data)
+
+
     def test_defaults_to_consensus_main_link_and_us(self):
         result = link_intake.plan({"links": [
             {"url": "https://www.amazon.com/dp/B000000001", "page_read": True, "child_asin": "B000000001"},

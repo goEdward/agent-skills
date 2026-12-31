@@ -42,13 +42,13 @@ to a fabricated distinction, target frequency or unsupported benefit.
 
 ## Decide which comparisons matter
 
-For links, use the Codex in-app browser as the default reader. Set a target-
+Only for pages selected for collection by SKILL.md, follow client and site access rules. Set a target-
 country delivery postcode first and verify it is reflected in the page header.
 Use the user's postcode when provided; otherwise use 10001 on amazon.com or
 10115 on amazon.de. Set the marketplace's native shopping language and verify
 that the content itself is in that language. If either setting cannot be
 verified, keep the field/page marked unverified. Default to `consensus_only`;
-link order does not establish product identity. Treat the first unmarked link
+link order does not establish product identity. Treat the first unmarked competitor block or link
 as the main competitor for ordered comparison, then validate it against
 remaining distinct competitor listings.
 The main competitor remains one evidence record and supplies one vote. A lone

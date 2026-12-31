@@ -2,7 +2,10 @@
 """Classify listing claims into seller-confirmation groups.
 
 The script accepts UTF-8 JSON on stdin or with ``--file`` and emits either a
-stable Markdown confirmation block or JSON for ``validate_final.py``. It uses
+stable Markdown confirmation block or JSON for ``validate_final.py``.
+Use --format preflight before drafting. Pass only decision-relevant claims
+and pending facts with stable fields. See references/core_generation.md.
+A successful check returns action ask or draft. It uses
 only the Python standard library.
 
 Input schema:
@@ -608,6 +611,30 @@ def classify(data: dict[str, object]) -> dict[str, object]:
     return result
 
 
+def preflight(data):
+    """Resolve seller decisions without draft fields or a full validation run."""
+    claims = data.get("claims", [])
+    pending = data.get("pending_facts", [])
+    for row in [*claims, *pending]:
+        if not isinstance(row, dict) or not isinstance(row.get("field"), str) or not row["field"].strip():
+            raise ValueError("preflight requires stable field names")
+    result = classify(data)
+    confirmation = data.get("confirmation")
+    if confirmation is None:
+        confirmation = parse_confirmation_text(data.get("confirmation_text"))
+    disabled = set(normalize_id_list(confirmation.get("disable"), "disable"))
+    conflicts = [row["field"] for row in claims
+                 if boolean_field(row, "conflict") or claim_count(row, "conflicting_count")]
+    questions = [c["id"] for c in result["a_claims"]
+                 if c["status"] in {"temporary_use", "adjusted_use"}
+                 and c["basis"] not in {"target", "image", "calculation"}]
+    questions.extend(c["id"] for c in result["b_claims"]
+                     if c["status"] == "hold" and c["id"] not in disabled)
+    questions.extend(c["id"] for c in result["pending_facts"])
+    return {"action": "ask" if conflicts or questions else "draft",
+            "conflicts": conflicts, "questions": questions, "id_history": result["id_history"]}
+
+
 def id_map(result: dict[str, object]) -> dict[str, dict[str, object]]:
     claims = [*result["a_claims"], *result["b_claims"]]
     return {str(claim["id"]): claim for claim in claims}
@@ -968,11 +995,15 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--file", help="read UTF-8 JSON from this file instead of stdin")
-    parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--format", choices=("markdown", "json", "preflight"), default="markdown")
     args = parser.parse_args()
     try:
-        result = classify(read_input(args.file))
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+        data = read_input(args.file)
+        if args.format == "preflight":
+            print(json.dumps(preflight(data), ensure_ascii=False))
+            return
+        result = classify(data)
+    except (OSError, TypeError, ValueError) as error:
         print(f"FAIL\tINPUT\t{error}")
         raise SystemExit(1)
     if args.format == "json":

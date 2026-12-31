@@ -7,7 +7,12 @@ supports ``marketplace`` (US/DE), ``mode`` (consensus_only/target_anchored),
 ``target_language`` (en/de), and an ordered ``links`` array.
 Each link supports ``url``, ``role`` (competitor/main/target), ``resolved_url``
 for a browser-verified Amazon destination, ``page_read`` and ``child_asin`` from
-visible page verification. Run once before fetch for canonical URL deduplication
+visible page verification. Set supplied=true for an identifier attached to
+provided content (also inferred from title, highlights or bullets). Missing
+fields do not authorize fetching. Only explicit user requests set verify=true
+per record. Use explicit_only=true for a limited request such as 'only #2'.
+Top-level offline=true overrides all reads. Navigate only the
+returned read_urls. Run once before fetch for canonical URL deduplication
 and proposed routing, and again after fetching so selected child ASINs and
 marketplace are verified. A page-derived ``child_asin`` is accepted only when
 ``page_read`` is true. ``needs_more_competitors`` and ``needs_target`` are
@@ -112,8 +117,17 @@ def decide_marketplace(explicit, target_language, links):
     return "US", "default"
 
 
+def flag(data, key):
+    value = data.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
 def plan(data):
     inputs = data.get("links", [])
+    offline = flag(data, "offline")
+    explicit_only = flag(data, "explicit_only")
     explicit_mode = data.get("mode")
     if explicit_mode is not None and explicit_mode not in MODES:
         raise ValueError(f"unknown mode: {explicit_mode}")
@@ -128,6 +142,9 @@ def plan(data):
         if record is None:
             unreadable_urls.append(number)
             continue
+        record["supplied"] = flag(item, "supplied") or any(
+            item.get(key) for key in ("title", "highlights", "bullets", "description", "specs"))
+        record["verify"] = flag(item, "verify")
         key = (record["marketplace"], record["child_asin"] or record["url"].rsplit("/", 1)[-1])
         if record["marketplace"] is None:
             key = record["url"]
@@ -136,23 +153,32 @@ def plan(data):
             groups[key] = record
             continue
         preferred = record if record["page_read"] and not existing["page_read"] else existing
+        for field in ("supplied", "verify"):
+            preferred[field] = existing[field] or record[field]
         preferred["numbers"] = existing["numbers"] + record["numbers"]
         preferred["role"] = max((existing["role"], record["role"]), key=ROLES.index)
         groups[key] = preferred
     links = list(groups.values())
+    read_urls = []
+    for item in links:
+        if offline or ((explicit_only or item["supplied"]) and not item["verify"]):
+            item["read_url"] = None
+        elif not item["page_read"]:
+            read_urls.append(item["read_url"])
     if not any(item["role"] == "main" for item in links):
         for item in links:
             if item["role"] == "competitor":
                 item["role"] = "main"
                 break
     target_language = data.get("target_language") if target_marked else None
-    marketplace, reason = decide_marketplace(data.get("marketplace"), target_language, links)
+    page_sources = [item for item in links if item["page_read"] or item["read_url"]]
+    marketplace, reason = decide_marketplace(data.get("marketplace"), target_language, page_sources)
     competitor_count = sum(item["role"] != "target" for item in links)
     has_target = seller_facts or any(item["role"] == "target" and item["page_read"] for item in links)
     needs_more_competitors = mode == "consensus_only" and not has_target and competitor_count < 2
     needs_target = mode == "target_anchored" and not has_target
     return {"mode": mode, "marketplace": marketplace, "marketplace_reason": reason,
-            "links": links, "unreadable_urls": unreadable_urls,
+            "links": links, "read_urls": read_urls, "unreadable_urls": unreadable_urls,
             "needs_more_competitors": needs_more_competitors, "needs_target": needs_target}
 
 
