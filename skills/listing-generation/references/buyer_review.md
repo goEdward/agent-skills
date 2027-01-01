@@ -89,6 +89,28 @@ downgrading a listing. If a supplier label and another seller disagree about
 composition, use the readable target label. If the target itself is ambiguous,
 follow the core omission or clarification rules.
 
+## Competitor-led drafting
+
+Use the comparison already in context to plan the main draft. Start with the
+closest eligible listings. Compare which ideas recur, how sellers name them,
+where they appear, what leads, and how much explanation each gets. Group
+equivalent selling points for planning while preserving exact keyword counts.
+Use original sentences. Discard irrelevant terms, hype and keyword stacks.
+
+Judge each field separately. Repeated titles may suggest terminology. A
+single set of Bullets suggests ideas but cannot establish a typical order. For sparse or conflicting examples, use
+target facts and buyer questions to fill that gap. With no competitors, start
+from the target. Never infer that silence proves a detail has no value.
+
+Preserve explicit instructions, evidence limits and purchase-critical details.
+Reliable target orders and conversion may outweigh common wording for a query.
+Otherwise start from recurring relevant language, then refine with seller core
+terms, credible traffic data and verified advantages. Use search intent to keep
+phrases natural and avoid redundant placement. Do not assume ranking weights.
+Use general knowledge to clarify a supported use, never to invent instructions,
+timings, test results or a new audience. Keep concise grounded examples in the
+main draft when they strengthen an existing point.
+
 ## Wording and buyer value
 
 Apply to both generation scopes, including revisions. Keep three decisions separate.
@@ -178,9 +200,9 @@ particular shelf. Never infer fit from a keyword or an accessory width.
 
 ## Plan what the buyer sees first
 
-Protect required placements, safety and purchase-error prevention. Select the
-dominant question from the evidence. Combine types if appropriate. These are
-starting points for the first three answers, not required claims.
+Protect required placements, safety and purchase-error prevention. Follow
+recurring priorities from comparable fields. Use this table only to fill
+gaps where the evidence gives no useful order. Combine types as needed.
 
 | Product | Lead | Next | Then |
 |---|---|---|---|
@@ -211,9 +233,9 @@ Bullet 3. For every perceived gap choose one action:
 - Omit or hold an unsupported suggestion. Never borrow it to match a competitor.
 
 For full listings, read all five answers and the Description against the
-shortlist. For each useful, supported omission, expand the matching answer
-or replace a generic line. If two answers amount to the same claim, assign
-one to an unused buyer question. Keep the review internal. When relevant,
+shortlist. Restore missed high-value points with evidence. Check that added
+examples or minor details have not displaced a recurring buyer priority. If
+two answers repeat a claim, assign one to an unused buyer question. Keep the review internal. When relevant,
 briefly identify in the optimization summary the most useful comparison
 applied and a material difference left out. Use anonymous slot numbers.
 
@@ -230,3 +252,18 @@ If so, correct the fact or restore its qualifier where the claim appears.
 Remove or hold only the unsupported part. A finish does not imply a
 manufacturing method or lasting performance. A PASS checks syntax and selected
 claims only. Review BUYER_VALUE warnings within the existing repair budget.
+
+## Optional suggestions
+
+Only for a normal full listing, after the compact audit, append **可选优化建议**
+if a distinct, grounded alternative remains. Give one to three short Chinese
+lines, each naming the affected field, proposed change and practical benefit.
+For example, suggest moving a storage bin’s interior dimensions to Highlights
+if that helps buyers check fit. Skip changes already made.
+
+Use this space for a different emphasis, order or underused selling angle.
+Keep corrections, required facts and unresolved decisions in the normal
+workflow. Omit generic reminders, excluded terms, speculative claims, alternate
+drafts and empty headings. Skip for copy-only requests, narrow edits, migration,
+capture and full audits. Keep suggestions out of validated copy, translations,
+search terms and writebacks. Apply an accepted change through normal validation.

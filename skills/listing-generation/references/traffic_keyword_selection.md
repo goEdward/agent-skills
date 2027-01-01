@@ -83,16 +83,16 @@ and e.g. `"metric_columns":{"volume":"搜索次数"}` for nonstandard metrics.
 2. Prioritize reliable target orders and conversion. For disjoint matching
    periods divide total orders by total clicks. Check sample size, date and
    seasonality. Never promote a single lucky click or zero orders as proof.
-3. For comparable choices, favor terminology seen in the closest eligible
-   listings. Distinguish a search phrase from original supporting language
-   in a usage example. Do not require a competitor hit for ordinary words in
+3. Otherwise start with terminology and placement in the closest eligible
+   listings and refine the shortlist using seller preferences and demand.
+   Distinguish a search phrase from original language in a usage example. Do not require a competitor hit for ordinary words in
    a supported scenario or force those words into keywords or ST.
    Weigh explicit preferences, purchase intent, exact fit, incremental reach,
    comparable purchase rates, volume, traffic share and organic rank. Keep
    sponsored rank separate. Market estimates cannot establish SKU conversion.
    Review high-conversion or high-traffic terms even with little or no visible
-   competitor usage. Check these before pruning by popularity. Without data
-   rely on intent, specificity, user selection and competitor placement.
+   competitor usage. Check these before pruning by popularity. Without comparable
+   text, use seller selection, intent and specificity.
    Copy frequency alone proves neither traffic nor conversion.
 4. Use S for core precise demand, A for valuable secondary intent or aliases,
    B for useful specific scenarios and long tails, C for optional overlap.

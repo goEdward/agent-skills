@@ -309,9 +309,10 @@ equivalents to Arabic digits.
 
 ## Title
 
-Rank eligible phrases by reliable SKU orders and conversion, user preferences,
-purchase intent and incremental demand. Check high-converting low-coverage
-terms before using competitor frequency as supporting evidence.
+Use the [competitor-led plan](buyer_review.md#competitor-led-drafting) for
+Title wording and order. Preserve mandatory placements. Favor reliable SKU
+orders and conversion when they point to a different eligible phrase. Check
+seller core terms, purchase intent and incremental demand before final placement.
 
 Judge Title fit separately. Lead with the seller's own brand if supplied.
 When the target is an occasion-specific or seasonal variation and the supplied

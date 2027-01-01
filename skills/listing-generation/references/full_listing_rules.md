@@ -56,7 +56,9 @@ as blocking rules. Keep Bullets free of Amazon-restricted bullet symbols
 temperatures in Bullets without `°` or place full temperature and confirmed
 Group B details in Description.
 
-For fit-dependent parts, assign the five buyer questions in this order:
+Use comparable Bullet patterns where available. For fit-dependent parts,
+keep critical compatibility and exclusions visible early. Use this fallback
+order only where comparable evidence gives no useful sequence:
 
 1. compatibility and purchase-error prevention
 2. primary function or observable outcome
