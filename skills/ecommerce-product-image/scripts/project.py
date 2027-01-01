@@ -723,6 +723,11 @@ def job(root, slot, *, cache=None):
                 "invalid " + field,
             )
     w, h = row["size"]
+    if "shared_mobile" in row:
+        require(
+            row["kind"] == "a-plus" and "tier" in row and row["shared_mobile"] is True,
+            "invalid shared crop",
+        )
     if row["kind"] == "a-plus" and "tier" in row:
         from aplus import validate
 
@@ -928,7 +933,7 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
         data += f"\nImage {row['_anchor_index']} is the approved generated visual reference. Match its product color rendering, finish and photographic style closely. Earlier original photos control identity, geometry, material, count, connections, dimensions and every factual conflict. Follow this shot's own layout and lighting. Do not copy the reference background, props, framing, text or defects."
     if row.get("variant_direction"):
         data += "\nShot direction: " + row["variant_direction"]
-    if row.get("ratio"):
+    if row.get("ratio") and not row.get("shared_mobile"):
         data += f"\nCompose for {row['ratio']} and final crop {row['size'][0]}x{row['size'][1]}. Keep product and important details inside the crop."
     elif row.get("art_direction") and row["size"][0] == row["size"][1]:
         data += "\nSquare photograph."
@@ -941,6 +946,12 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
             data += "\nVerified product identity: " + json.dumps(
                 core, ensure_ascii=False
             )
+    if row.get("shared_mobile"):
+        data += (
+            "\nCreate ONE continuous 16:9 photograph. It must work as both a 1464x600 desktop crop and a 600x450 mobile crop."
+            " Keep the product, interaction and essential details within the central 70% of width and 68% of height."
+            " Extend the setting naturally to every edge. No panels, crop marks, borders or added text."
+        )
     if labels:
         from market_units import market_code
 

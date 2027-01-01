@@ -6,6 +6,19 @@ config/providers.example.json 已预填 Gemini Nano Banana 3、GPT Image 2.6 Sun
 
 收到用户确认的源站和凭证后，Agent 核验 HTTPS origin，确认模型、协议及 Key 环境变量后，直接写入用户本机私有目录。不要把 Key 放入项目、命令参数、Git、公开文件、结果日志或回答正文。素材上传权利另行确认。交互式安全配置也可运行 python scripts/provider_setup.py。该命令只在本机隐藏输入一次共用 Key，可选分开输入 GPT Key；完整 API 地址和密钥不进入命令历史、公开仓库或商品目录。用户把服务商地址和 Key 提供给当前 Agent 后，Agent 可直接写入本机私有配置，无须手改 JSON。
 
+## 高清请求与交付
+
+按已确认支持高清的中转站能力使用以下普通请求。先核对项目授权和价格，不能把一个站点的同价承诺推广到其他站点。默认 Google，指定 GPT 时使用 Images 接口。硬蒙版按底图面积选档，其他蒙版、备用模型及未识别的型号保留各自原参数。没有主动升到 4K 或降档重试。
+
+| 场景 | Google Nano Banana 3 | GPT Image 2.6 Sunburst | 交付 |
+|---|---|---|---|
+| Listing 方图 | 1:1，2K，预期 2048×2048 | 2048×2048 | 2000×2000 |
+| 高级 A+ 共享母图 | 16:9，2K，预期 2720×1530 | 2560×1440 | 1464×600 和 600×450 |
+
+预览核对 requested_size、image_size、mobile_target 与 storyboard。Google 发送 aspectRatio 和 imageSize，GPT 发送 size。其他比例见 [live.py](../scripts/providers/live.py) 中的 GEMINI_2K 和 GPT_HD。GPT 的 4:1 交付先取 3:1 原图。核实自定义尺寸是否有足够像素。参数参考 [Google 预设](https://docs.cloud.google.com/gemini/platform/models/capabilities/image-generation#resolution-and-dimensions) 和 [OpenAI 图像接口](https://developers.openai.com/api/docs/guides/image-generation)，中转站实际输出以回图为准。
+
+保留 native_file、native_sha256、native_size。返回像素低于请求或交付需放大时，在选片旁说明实际差异、清晰度及是否放大。放大件不得标为原生高清。用户要求原生像素时将不足项列为待处理。先检查接口和原图，不能自动重试、换模型或增加次数。旧账本沿用原请求标识，升级本身不触发重新生成。
+
 ## 当前边界
 
 仅 `generate` 和 `series` 带有效提交参数时联网。将[模板](../config/providers.example.json)和[环境示例](../templates/config.example.env)分别保存为用户主目录下 `.config/agent-secrets/ecommerce-product-image/` 中的 providers.json 和 config.env，限制本人读写。保留已有配置。顶层 default 选 gemini 或 gpt_image。各项 enabled 为 true，base_url 为确认的 HTTPS 源站，protocol 同提供方名，model 为服务商标识，auth 为 `{"type":"bearer"}`。config.env 按行填写 KEY=value，不加引号，不在项目、命令或对话中展示。两种协议只走同一已配置的 HTTPS 中转站，禁止直连厂商、内置图片工具、其他站点或临时脚本代发。私有配置和已有授权不得被重写以绕过预检。

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile
 
 from artwork import checks as artwork_checks
-from PIL import Image
+from PIL import Image, ImageOps
 from project import config, digest, image_filename, read, require, save, sha
 from recovery import candidate, optional
 
@@ -106,6 +106,11 @@ def storyboard(root, plan, requests):
                 ),
                 "model": req.get("model"),
                 "size": row.get("size"),
+                **{
+                    k: req[k]
+                    for k in ("requested_size", "image_size", "mobile_target")
+                    if k in req
+                },
                 "preserve": req.get("preserve", []),
                 "corrections": req.get("corrections", {}),
                 "prompt": req["prompt"],
@@ -116,7 +121,67 @@ def storyboard(root, plan, requests):
     return str(path)
 
 
-def handoff(root, tokens, *, confirmation=None):
+def validate_focus(focus):
+    require(
+        isinstance(focus, list)
+        and len(focus) == 2
+        and all(type(v) in (int, float) and 0 <= v <= 1 for v in focus),
+        "invalid crop focus",
+    )
+
+
+def crop_copy(root, token, entry, name, device, focus=None):
+    """Crop directly from the verified native frame, never from desktop pixels."""
+    directory = root / "reports/ready" / token
+    mobile = device == "mobile"
+    receipt = directory / (device + ".json")
+    if not mobile and focus is None and not receipt.exists():
+        return None
+    source = candidate(root, token, entry)
+    native = (
+        source
+        if entry["native_size"] == entry["size"]
+        else source.with_suffix(".native.png")
+    )
+    require(
+        entry.get("mobile_target") == [600, 450]
+        and entry.get("native_file") == native.relative_to(root).as_posix()
+        and native.resolve() == root.resolve() / entry["native_file"]
+        and native.stat().st_nlink == 1
+        and sha(native) == entry.get("native_sha256"),
+        "native A+ image changed or missing",
+    )
+    if focus is None:
+        focus = read(receipt)["focus"] if receipt.exists() else entry["focus"]
+    validate_focus(focus)
+    size = entry["mobile_target"] if mobile else entry["size"]
+    with Image.open(native, formats=["PNG"]) as original:
+        require(list(original.size) == entry["native_size"], "wrong native dimensions")
+        crop = ImageOps.fit(
+            original, tuple(size), Image.Resampling.LANCZOS, centering=tuple(focus)
+        )
+        data, fmt, quality = jpeg_copy(crop.convert("RGB"))
+    out = (
+        directory
+        / digest([entry["native_sha256"], device, focus])
+        / (name.stem + ("-mobile.jpg" if mobile else ".jpg"))
+    )
+    write_copy(out, data)
+    result = {
+        "file": str(out),
+        "size": size,
+        "sha256": sha(out),
+        "bytes": len(data),
+        "format": fmt,
+        "quality": quality,
+        "focus": focus,
+        "upscaled": any(a > b for a, b in zip(size, entry["native_size"])),
+    }
+    save(receipt, result)
+    return result
+
+
+def handoff(root, tokens, *, confirmation=None, mobile_focus=None, desktop_focus=None):
     """Show exact tokens only. Never infer user approval from a successful render."""
     from selection import pilot_mismatches, verify_selection
 
@@ -130,6 +195,18 @@ def handoff(root, tokens, *, confirmation=None):
     require(not pack or mode != "strict", "strict mode requires board and deliver")
     require(
         tokens and len(set(tokens)) == len(tokens), "specify unique candidate tokens"
+    )
+    from aplus import shared_slots
+
+    selected = {entries[t]["slot"].split("~")[0] for t in tokens}
+    shared = shared_slots(plan["shots"])
+    for focus in (mobile_focus, desktop_focus):
+        if focus is not None:
+            validate_focus(focus)
+    require(
+        (mobile_focus is None and desktop_focus is None)
+        or (not pack and len(tokens) == 1 and selected <= shared),
+        "refocus one shared candidate before packing",
     )
     files = []
     cache = {}
@@ -213,6 +290,36 @@ def handoff(root, tokens, *, confirmation=None):
                 "sha256": sha(out),
             }
         )
+        files[-1].update(
+            {
+                k: entry[k]
+                for k in (
+                    "requested_size",
+                    "native_size",
+                    "upscaled",
+                    "resolution_warning",
+                )
+                if k in entry
+            }
+        )
+        if entry.get("upscaled") and not entry.get("resolution_warning"):
+            files[-1]["resolution_warning"] = (
+                "Upscaled from smaller native image. Check sharpness."
+            )
+        if row.get("shared_mobile"):
+            desktop = crop_copy(root, token, entry, name, "desktop", desktop_focus)
+            if desktop:
+                files[-1].update(desktop)
+        if slot in shared:
+            files[-1]["mobile"] = crop_copy(
+                root, token, entry, name, "mobile", mobile_focus
+            )
+            checks.append("check both crops for product, labels and interaction")
+        elif pack and row.get("shared_mobile"):
+            require(
+                any(plan["shots"][s].get("mobile_for") == slot for s in selected),
+                "include the selected mobile replacement",
+            )
     result = {"review_mode": mode, "files": files}
     if pack:
         result["pilot_mismatches"] = pilot_mismatches(
@@ -223,22 +330,29 @@ def handoff(root, tokens, *, confirmation=None):
             "choose one version per shot",
         )
         files.sort(key=lambda f: list(plan["shots"]).index(f["slot"].split("~")[0]))
-        folder = root / "output" / digest([[f["token"], f["sha256"]] for f in files])
+        copies = [
+            item for f in files for item in ([f, f["mobile"]] if "mobile" in f else [f])
+        ]
+        folder = (
+            root
+            / "output"
+            / digest([[f.get("token", "mobile"), f["sha256"]] for f in copies])
+        )
         archive = folder / Path(image_filename(root, 1)).with_suffix(".zip").name
         folder.mkdir(parents=True, exist_ok=True)
         if not archive.exists():
             with TemporaryDirectory(dir=folder) as temp:
                 staging = Path(temp) / archive.name
                 with ZipFile(staging, "x", compression=ZIP_STORED) as bundle:
-                    for f in files:
+                    for f in copies:
                         bundle.write(f["file"], Path(f["file"]).name)
                 staging.rename(archive)
         with ZipFile(archive) as bundle:
             require(
-                bundle.namelist() == [Path(f["file"]).name for f in files]
+                bundle.namelist() == [Path(f["file"]).name for f in copies]
                 and all(
                     bundle.read(Path(f["file"]).name) == Path(f["file"]).read_bytes()
-                    for f in files
+                    for f in copies
                 ),
                 "package changed",
             )

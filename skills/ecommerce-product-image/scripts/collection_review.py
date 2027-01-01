@@ -42,6 +42,9 @@ def board(root):
     font = ImageFont.load_default(size=20)
     data = {}
     cache = {}
+    from aplus import selected_mobile, shared_slots
+
+    shared = shared_slots(slots)
     for i, slot in enumerate(slots):
         _, row = job(root, slot, cache=cache)
         x, y = i % cols * 390 + 10, i // cols * 420 + 8
@@ -58,6 +61,11 @@ def board(root):
             row.get("require_white_background") or row["kind"] in ("main", "white")
         ) and report["border_white"] < 1:
             report["errors"].append("nonwhite border")
+        if slot in shared:
+            mobile = check(selected_mobile(root, slot, path))
+            if mobile["errors"] or mobile["size"] != [600, 450]:
+                report["errors"].append("mobile")
+            report["mobile_sha256"] = mobile["sha256"]
         data[slot] = report
         im = picture(path).convert("RGB")
         im.thumbnail((370, 370), Image.Resampling.LANCZOS)
@@ -84,6 +92,11 @@ def board(root):
             features,
             decisions,
             {k: v["sha256"] if v else None for k, v in data.items()},
+            *(
+                [{k: data[k]["mobile_sha256"] if data[k] else None for k in shared}]
+                if shared
+                else []
+            ),
         ]
     )
     f = dest / (key + ".review.json")

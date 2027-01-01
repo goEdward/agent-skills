@@ -16,6 +16,7 @@ from project import (
     read,
     require,
     save,
+    sha,
     snapshot,
     valid_slot,
 )
@@ -31,12 +32,10 @@ RATIOS = {
 }
 
 
-def module_plan(root, modules=(), tier="premium"):
+def module_plan(root, modules=(), tier="premium", *, separate=False):
     catalog = read(HOME / "templates/aplus.json")[tier]
     modules = modules or (
-        ["full", "dual", "carousel"]
-        if tier == "premium"
-        else ["header", "three", "overlay"]
+        ["full"] * 3 if tier == "premium" else ["header", "three", "overlay"]
     )
     s = snapshot(root)
     path = root / "analysis/image_plan.json"
@@ -56,9 +55,10 @@ def module_plan(root, modules=(), tier="premium"):
     for group, name in enumerate(modules, 1):
         require(name in catalog, "unknown module for tier")
         tpl = catalog[name]
+        shared = not separate and "mobile" in tpl
         for panel in range(1, tpl["count"] + 1):
             for device in ("desktop", "mobile"):
-                if device not in tpl:
+                if device not in tpl or (shared and device == "mobile"):
                     continue
                 size = tpl[device]
                 slot = valid_slot(f"A-PLUS-{len(added) + 1:02}")
@@ -70,7 +70,8 @@ def module_plan(root, modules=(), tier="premium"):
                     "panel": panel,
                     "device": device,
                     "size": size,
-                    "ratio": RATIOS[tuple(size)],
+                    "ratio": "16:9" if shared else RATIOS[tuple(size)],
+                    **({"shared_mobile": True} if shared else {}),
                     "route": "E",
                     "source": sources[0] if len(sources) == 1 else "",
                     "roles": {},
@@ -96,11 +97,99 @@ def module_plan(root, modules=(), tier="premium"):
     return list(added)
 
 
+def mobile_only(root, slot):
+    """Append one independent 4:3 shot. Keep the approved desktop recipe intact."""
+    path = root / "analysis/image_plan.json"
+    plan = read(path)
+    rows = plan["shots"]
+    source = rows[valid_slot(slot)]
+    require(source.get("shared_mobile"), "select a shared A+ slot")
+    validate(source)
+    require(
+        not any(r.get("mobile_for") == slot for r in rows.values()),
+        "choose a shared panel without a mobile replacement",
+    )
+    new = valid_slot(
+        f"A-PLUS-{1 + max(int(k[-2:]) for k in rows if k.startswith('A-PLUS-')):02}"
+    )
+    save(path.with_name("previous-" + digest(plan)[:16] + ".json"), plan)
+    row = {
+        k: source[k]
+        for k in (
+            "kind",
+            "tier",
+            "module",
+            "group",
+            "panel",
+            "source",
+            "roles",
+            "objective",
+            "scene",
+            "layout",
+            "mode",
+            "headline",
+            "body",
+            "alt",
+            "artwork",
+            "fact_keys",
+            "priority_reference",
+            "source_role",
+        )
+        if k in source
+    }
+    rows[new] = dict(
+        row, device="mobile", mobile_for=slot, size=[600, 450], ratio="4:3", ready=False
+    )
+    save(path, plan)
+    return [new]
+
+
+def shared_slots(shots):
+    replaced = set()
+    for row in shots.values():
+        if "mobile_for" in row:
+            key = row["mobile_for"]
+            require(
+                key in shots and key not in replaced,
+                "missing or duplicate mobile replacement",
+            )
+            replaced.add(key)
+            base = shots[key]
+            require(
+                base.get("shared_mobile")
+                and row.get("device") == "mobile"
+                and all(
+                    row[k] == base[k] for k in ("tier", "module", "group", "panel")
+                ),
+                "wrong mobile replacement",
+            )
+    return {key for key, row in shots.items() if row.get("shared_mobile")} - replaced
+
+
+def selected_mobile(root, slot, desktop):
+    """Only use the pair bound to this exact selection by choose."""
+    folder = root / "candidates/selection"
+    mobile = folder / (valid_slot(slot) + "-mobile.jpg")
+    binding = read(folder / (slot + "-pair.json"))
+    require(
+        binding["desktop"] == sha(desktop) and binding["mobile"] == sha(mobile),
+        "selected crops changed, choose both again",
+    )
+    return mobile
+
+
 def validate(row):
     require(row["device"] in ("desktop", "mobile"), "invalid device")
     t = read(HOME / "templates/aplus.json")[row["tier"]][row["module"]]
+    shared = row.get("shared_mobile")
+    if shared:
+        require(
+            row["device"] == "desktop" and t.get("mobile") == [600, 450],
+            "invalid dual crop",
+        )
     require(
-        row["size"] == t[row["device"]] and row["ratio"] == RATIOS[tuple(row["size"])],
+        row["size"] == t[row["device"]]
+        and row["ratio"] == ("16:9" if shared else RATIOS[tuple(row["size"])]),
         "module dimensions changed",
     )
     require(1 <= row["panel"] <= t["count"], "invalid panel")
@@ -129,6 +218,7 @@ def build_pages(root, out):
 
     plan = read(root / "analysis/image_plan.json")
     groups, copy = {}, {}
+    shared = shared_slots(plan["shots"])
     cfg = config(root)
     cache = {}
     for slot, item in plan["shots"].items():
@@ -162,6 +252,13 @@ def build_pages(root, out):
             )
         }
         groups.setdefault(row["group"], {}).setdefault(row["device"], []).append(slot)
+        if slot in shared:
+            mobile = selected_mobile(root, slot, path)
+            key = slot + "-mobile"
+            (out / "mobile").mkdir(exist_ok=True)
+            copyfile(mobile, out / "mobile" / (key + ".jpg"))
+            copy[key] = dict(copy[slot], device="mobile")
+            groups[row["group"]].setdefault("mobile", []).append(key)
     require(groups, "no A+ modules")
     catalog = read(HOME / "templates/aplus.json")
     desktop_width = 970 if next(iter(copy.values()))["tier"] == "basic" else 1464

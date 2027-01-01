@@ -165,6 +165,186 @@ class SourceReview(unittest.TestCase):
         self.assertIn(message, err.getvalue())
         return json.loads(out.getvalue()) if out.getvalue() else None
 
+    def test_hd_requests_bind_pixels_keep_fallback_and_mask(self):
+        from providers.live import GPT_HD, payload
+
+        for ratio, (w, h) in GPT_HD.items():
+            self.assertEqual((w % 16, h % 16), (0, 0))
+            self.assertTrue(max(w, h) <= 3840 and 1 / 3 <= w / h <= 3)
+            self.assertTrue(655360 <= w * h <= 8294400)
+            body = payload("gpt_image", "gpt-image-2.6-sunburst", "test", [], ratio)[1]
+            self.assertIn(f"\r\n{w}x{h}\r\n".encode(), body)
+        for model, mask in (
+            ("gpt-image-2.5-sunburst", None),
+            ("gpt-image-2.6-sunburst", b"mask"),
+        ):
+            self.assertIn(
+                b"1024x1024", payload("gpt_image", model, "test", [], mask=mask)[1]
+            )
+
+        def google(model):
+            return payload("gemini", model, "test", [])[1]["generationConfig"][
+                "imageConfig"
+            ]
+
+        self.assertEqual(
+            google("gemini-nano-banana-3"), {"imageSize": "2K", "aspectRatio": "1:1"}
+        )
+        self.assertEqual(google("gemini-nano-banana-2.1"), {"aspectRatio": "1:1"})
+
+    def test_hd_upgrade_finds_v3_charge_instead_of_resending(self):
+        self.prepare(own=True)
+        self.spec["model"] = "gpt-image-2.6-sunburst"
+        slot = self.design("gpt_image")[0]
+        old = live._prepare(self.root, slot, "gpt_image", False, {}, 3, {})
+        current = live.prepare(self.root, slot, "gpt_image")
+        self.assertIn(b"1024x1024", old[4])
+        self.assertIn(b"2048x2048", current[4])
+        self.assertNotEqual(old[0], current[0])
+        save(self.root / "logs/live.json", {old[0]: dict(old[1], status="unknown")})
+        self.assertEqual(live.prepare(self.root, slot, "gpt_image")[0], old[0])
+        with self.assertRaisesRegex(ValueError, "reconcile"):
+            live.series(self.root, [slot], provider="gpt_image")
+        self.send.assert_not_called()
+
+    def test_small_native_is_disclosed_without_retry(self):
+        self.prepare(own=True)
+        self.spec["model"] = "gpt-image-2.6-sunburst"
+        slot = self.design("gpt_image")[0]
+        self.t.edit(slot, size=[2000, 2000])
+        self.t.approve_scope("gpt_image", self.spec)
+        preview = self.cli("generate", slot, "--provider", "gpt_image")
+        row = self.cli(
+            "generate", slot, "--provider", "gpt_image", "--submit", preview["preview"]
+        )["results"][slot]
+        self.assertEqual(row["native_size"], [500, 500])
+        self.assertEqual(row["requested_size"], [2048, 2048])
+        self.assertTrue(row["ready"]["upscaled"])
+        self.assertIn("Upscaled", row["resolution_warning"])
+        self.assertTrue(self.cli("resume")["resolution_warnings"][0]["upscaled"])
+        self.assertEqual(self.send.call_count, 1)
+
+    def shared_design(self, *modules):
+        self.prepare(own=True)
+        self.spec["model"] = "gemini-nano-banana-3"
+        slots = self.cli("aplus", *modules)
+        for slot in slots:
+            self.t.edit(slot, ready=True, scene="table", alt="item on table")
+        self.t.approve_scope("gemini", self.spec)
+        buf = io.BytesIO()
+        frame = Image.new("RGB", (1920, 1080), "green")
+        frame.paste("red", (0, 0, 400, 1080))
+        frame.paste("blue", (1100, 0, 1920, 1080))
+        frame.paste("yellow", (0, 0, 1920, 120))
+        frame.save(buf, "PNG")
+        self.send.return_value["candidates"][0]["content"]["parts"][0]["inlineData"][
+            "data"
+        ] = base64.b64encode(buf.getvalue()).decode()
+        return slots
+
+    def test_shared_aplus_three_calls_six_exports_and_proof(self):
+        from zipfile import ZipFile
+
+        slots = self.shared_design()
+        self.assertEqual(len(slots), 3)
+        preview = self.cli("series", *slots)
+        self.assertEqual(preview["new_requests_this_wave"], 1)
+        request = read(self.root / preview["storyboard"])[0]
+        self.assertIn("central 70%", request["prompt"])
+        self.assertEqual(request["requested_size"], [2720, 1530])
+        self.assertEqual(request["mobile_target"], [600, 450])
+        first = self.cli("series", *slots, "--submit", preview["preview"])["results"][
+            slots[0]
+        ]
+        self.assertIn("below requested", first["resolution_warning"])
+        self.assertFalse(first["upscaled"])
+        self.assertEqual(first["ready"]["size"], [1464, 600])
+        token = first["token"]
+        mobile = first["ready"]["mobile"]
+        with Image.open(mobile["file"]) as im:
+            self.assertEqual(im.size, (600, 450))
+            self.assertGreater(
+                im.getpixel((200, 6))[0], 240
+            )  # Top stripe is absent from desktop.
+        confirm_pilot(self.root, token, "approved", ORIGIN)
+        preview = self.cli("series", *slots)
+        self.assertEqual(preview["new_requests_this_wave"], 2)
+        rows = self.cli("series", *slots, "--submit", preview["preview"])["results"]
+        tokens = [token] + [rows[s]["token"] for s in slots[1:]]
+        archive = self.cli("handoff", *tokens, "--pack", "approved")
+        with ZipFile(archive["archive"]) as z:
+            self.assertEqual(len(z.namelist()), 6)
+            self.assertEqual(sum(n.endswith("-mobile.jpg") for n in z.namelist()), 3)
+        new = self.cli("handoff", token, "--mobile-focus", "1", "0.5")["files"][0]
+        self.assertNotEqual(new["mobile"]["sha256"], mobile["sha256"])
+        self.assertEqual(new["sha256"], first["ready"]["sha256"])
+        self.assertNotEqual(
+            archive["archive"],
+            self.cli("handoff", *tokens, "--pack", "updated")["archive"],
+        )
+        desktop = self.cli("handoff", token, "--desktop-focus", "0.5", "0")["files"][0]
+        self.assertNotEqual(desktop["sha256"], new["sha256"])
+        self.assertEqual(desktop["mobile"]["sha256"], new["mobile"]["sha256"])
+        for t in tokens:
+            self.cli("choose", t, "checked both")
+        out = Path(self.cli("proof")["directory"])
+        self.assertEqual(len(read(out / "copy.json")), 6)
+        self.assertEqual(sha(out / "desktop/A-PLUS-01.jpg"), desktop["sha256"])
+        self.assertEqual(
+            sha(out / "mobile/A-PLUS-01-mobile.jpg"), new["mobile"]["sha256"]
+        )
+        self.assertEqual(self.send.call_count, 3)
+        review = self.cli("board")
+        path = self.root / "reports/collection" / review["review"]
+        report = read(path)
+        for item in report["items"].values():
+            item.update(identity=True, facts=True, style=True, evidence="checked both")
+        report.update(
+            notes="offline review",
+            scores=dict.fromkeys(report["scores"], 95),
+            collection=dict.fromkeys(report["collection"], True),
+        )
+        save(path, report)
+        self.assertEqual(len(self.cli("deliver")["files"]), 6)
+        (self.root / first["native_file"]).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "native"):
+            handoff(self.root, [token], confirmation="selected")
+
+    def test_one_mobile_replacement_preserves_desktop_recipe(self):
+        slot = self.shared_design("full")[0]
+        token = self.pilot([slot])
+        before = read(self.t.file)["shots"][slot]
+        self.blocked_cli("focus", "handoff", token, "--mobile-focus", "2", "0")
+        new = self.cli("aplus", "--mobile-only", slot)[0]
+        rows = read(self.t.file)["shots"]
+        self.assertEqual(before, rows[slot])
+        self.assertEqual(rows[new]["ratio"], "4:3")
+        self.assertEqual(live.prepare(self.root, slot)[0], token)
+        self.assertNotIn("mobile", handoff(self.root, [token])["files"][0])
+        self.blocked_cli("replacement", "aplus", "--mobile-only", slot)
+        self.assertEqual(self.send.call_count, 1)
+
+        from zipfile import ZipFile
+
+        self.t.edit(new, ready=True, scene="closer")
+        self.t.approve_scope("gemini", self.spec)
+        confirm_pilot(self.root, token, "approved", ORIGIN)
+        buf = io.BytesIO()
+        Image.new("RGB", (800, 600), "red").save(buf, "PNG")
+        self.send.return_value["candidates"][0]["content"]["parts"][0]["inlineData"][
+            "data"
+        ] = base64.b64encode(buf.getvalue()).decode()
+        preview = self.cli("series", slot, new)
+        self.assertEqual(len(preview["requests"]), 1)
+        result = self.cli("series", slot, new, "--submit", preview["preview"])[
+            "results"
+        ][new]
+        self.assertEqual(result["ready"]["size"], [600, 450])
+        archive = self.cli("handoff", token, result["token"], "--pack", "both approved")
+        with ZipFile(archive["archive"]) as z:
+            self.assertEqual(len(z.namelist()), 2)
+        self.assertEqual(self.send.call_count, 2)
+
     def demand_project(self):
         cfg = read(self.root / "settings.json")
         cfg["budget"]["max_images_per_task"] = None

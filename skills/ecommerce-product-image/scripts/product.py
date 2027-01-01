@@ -250,6 +250,9 @@ def api_series(root, args):
                     "body_bytes",
                     "elapsed",
                     "native_size",
+                    "native_file",
+                    "requested_size",
+                    "resolution_warning",
                     "protected_pixels_match",
                     "upscaled",
                     "error",
@@ -316,9 +319,11 @@ def deliver(root):
     files = {}
     design = read(root / "analysis/image_plan.json")
     cache = {}
+    from aplus import selected_mobile, shared_slots
     from handoff import LIMIT
     from project import image_filename
 
+    shared = shared_slots(design["shots"])
     for index, slot in enumerate(design["shots"], 1):
         source = root / "candidates/selection" / (slot + ".jpg")
         require(
@@ -328,7 +333,10 @@ def deliver(root):
         token = choices[(slot, sha(source))]
         require(ledger[token]["slot"].split("~")[0] == slot, "wrong selection")
         verify_selection(root, token, ledger, design, cache)
-        files[image_filename(root, index)] = source
+        name = image_filename(root, index)
+        files[name] = source
+        if slot in shared:
+            files[Path(name).stem + "-mobile.jpg"] = selected_mobile(root, slot, source)
     out = root / "output" / digest([review["review"], list(files)])
     out.mkdir(exist_ok=True)
     for name, source in files.items():
@@ -437,6 +445,7 @@ def run(args):
                                 "first_pass",
                                 "preview_budget",
                                 "fact_reviews",
+                                "resolution_warnings",
                                 "next",
                                 "review",
                                 "without_candidate",
@@ -459,7 +468,13 @@ def run(args):
             elif cmd == "handoff":
                 from handoff import handoff
 
-                result = handoff(root, args.tokens, confirmation=args.pack)
+                result = handoff(
+                    root,
+                    args.tokens,
+                    confirmation=args.pack,
+                    mobile_focus=args.mobile_focus,
+                    desktop_focus=args.desktop_focus,
+                )
             elif cmd == "preview":
                 from recovery import preview
 
@@ -523,7 +538,21 @@ def run(args):
             elif cmd == "ingest":
                 result = ingest(root)
             elif cmd == "aplus":
-                result = api_plan(root, module_plan(root, args.modules, args.tier))
+                if args.mobile_only:
+                    from aplus import mobile_only
+
+                    require(
+                        not args.modules
+                        and not args.separate
+                        and args.tier == "premium",
+                        "choose only one mobile replacement",
+                    )
+                    slots = mobile_only(root, args.mobile_only)
+                else:
+                    slots = module_plan(
+                        root, args.modules, args.tier, separate=args.separate
+                    )
+                result = api_plan(root, slots)
             elif cmd == "proof":
                 result = proof(root)
             elif cmd == "choose":
@@ -761,6 +790,8 @@ def main(argv=None):
             p.add_argument("--upload-to")
         if cmd == "handoff":
             p.add_argument("tokens", nargs="+")
+            p.add_argument("--desktop-focus", nargs=2, type=float, metavar=("X", "Y"))
+            p.add_argument("--mobile-focus", nargs=2, type=float, metavar=("X", "Y"))
             p.add_argument(
                 "--pack",
                 metavar="USER_SELECTION",
@@ -867,6 +898,8 @@ def main(argv=None):
         if cmd == "aplus":
             p.add_argument("--tier", choices=("premium", "basic"), default="premium")
             p.add_argument("modules", nargs="*")
+            p.add_argument("--separate", action="store_true")
+            p.add_argument("--mobile-only", metavar="DESKTOP_SLOT")
         if cmd == "choose":
             p.add_argument("token")
             p.add_argument("evidence")

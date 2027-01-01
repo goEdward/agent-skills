@@ -224,15 +224,43 @@ RATIOS = {
 }
 
 
-def payload(name, model, text, images, ratio="1:1", mask=None):
+# Keep RATIOS for legacy requests, masks and providers without confirmed HD support.
+GEMINI_2K = {
+    "1:1": (2048, 2048),
+    "3:2": (2496, 1664),
+    "4:3": (2336, 1752),
+    "16:9": (2720, 1530),
+    "21:9": (3061, 1312),
+    "4:1": (4096, 1024),
+}
+GPT_HD = {
+    "1:1": (2048, 2048),
+    "3:2": (2496, 1664),
+    "4:3": (2304, 1728),
+    "16:9": (2560, 1440),
+    "21:9": (3024, 1296),
+    "4:1": (3072, 1024),
+}
+
+
+def hd_size(name, model, ratio):
+    if name == "gemini" and model == masks.HARD_MODEL:
+        return GEMINI_2K[ratio]
+    if name == "gpt_image" and model == "gpt-image-2.6-sunburst":
+        return GPT_HD[ratio]
+    return None
+
+
+def payload(name, model, text, images, ratio="1:1", mask=None, *, hd=True):
     require(ratio in RATIOS, "unsupported aspect ratio")
+    size = hd_size(name, model, ratio) if hd and mask is None else None
     if name == "gpt_image":
         boundary = "----CodexImage" + secrets.token_hex(16)
         fields = [
             ("model", model),
             ("prompt", text),
             ("n", "1"),
-            ("size", RATIOS[ratio]),
+            ("size", f"{size[0]}x{size[1]}" if size else RATIOS[ratio]),
         ]
         parts = []
         for key, value in fields:
@@ -264,6 +292,8 @@ def payload(name, model, text, images, ratio="1:1", mask=None):
             "multipart/form-data; boundary=" + boundary,
         )
     image_config = {"aspectRatio": ratio}
+    if size:
+        image_config["imageSize"] = "2K"
     if mask is not None:
         require(
             name == "gemini" and model == masks.HARD_MODEL and images,
@@ -429,11 +459,11 @@ def prepare(root, slot, provider=None, *, original=False, anchor_cache=None):
     }
     if anchor_cache is None:
         anchor_cache = {}
-    for version in (1, 2, 3):
-        if version != 3 and version not in versions:
+    for version in (1, 2, 3, 4):
+        if version != 4 and version not in versions:
             continue
         result = _prepare(root, slot, provider, original, anchor_cache, version, cached)
-        if version == 3 or result[0] in cached:
+        if version == 4 or result[0] in cached:
             return result
 
 
@@ -460,7 +490,10 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     require(ratio in RATIOS, "unsupported aspect ratio")
     rw, rh = map(int, ratio.split(":"))
     target = row["size"][0] / row["size"][1]
-    require(0.79 <= target / (rw / rh) <= 1.25, "choose a nearer source aspect ratio")
+    require(
+        row.get("shared_mobile") or 0.79 <= target / (rw / rh) <= 1.25,
+        "choose a nearer source aspect ratio",
+    )
     focus = row.get("focus", [0.5, 0.5])
     require(
         isinstance(focus, list)
@@ -518,7 +551,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     text = prompt(root, slot, s, row, resolved_copy=copy_fields)
     edge = row.get("reference_edge")
     files = [verified_path(root, s, k, spec["base_url"]) for k in refs]
-    if version == 3:
+    if version >= 3:
         require(
             edge is None or (type(edge) is int and edge >= 512),
             "invalid reference size",
@@ -584,10 +617,12 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
 
     def serialize():
         path, params, content_type = (
-            payload(name, spec["model"], text, images, ratio, mask)
+            payload(name, spec["model"], text, images, ratio, mask, hd=version >= 4)
             if name == "gpt_image"
             else (
-                *payload(name, spec["model"], text, images, ratio, mask),
+                *payload(
+                    name, spec["model"], text, images, ratio, mask, hd=version >= 4
+                ),
                 "application/json",
             )
         )
@@ -599,7 +634,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         return path, params, body, content_type
 
     path, params, body, content_type = serialize()
-    if version == 3 and len(body) > ceiling:
+    if version >= 3 and len(body) > ceiling:
         image_budget.fit(sources, images, details, len(body) - ceiling, name)
         path, params, body, content_type = serialize()
     info = {
@@ -609,6 +644,14 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if version >= 4:
+        requested = hd_size(name, spec["model"], ratio) if mask is None else None
+        if requested:
+            info["requested_size"] = list(requested)
+            if name == "gemini":
+                info["image_size"] = "2K"
+        if row.get("shared_mobile"):
+            info["mobile_target"] = [600, 450]
     if licensed:
         require(path == "/v1/images/edits", "wrong GPT edit endpoint")
         info["endpoint"] = path
@@ -625,7 +668,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         info["whole_variant_references"] = variants
     if compact:
         info["encoding_version"] = version
-    if version == 3:
+    if version >= 3:
         info["encoded_inputs"] = details
     if target_image:
         if mask is not None:
@@ -658,7 +701,7 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
             "reference_hashes": [s["hashes"][k] for k in refs],
         }
         token = digest([root.name, info, path, legacy])
-    if version == 3:
+    if version >= 3:
         require(
             len(body) <= ceiling,
             f"payload {len(body)} exceeds {ceiling} bytes; reduce references before sending",
@@ -720,8 +763,17 @@ def execute(root, request, *, permit=None):
             size=list(im.size),
             native_file=original.relative_to(root).as_posix(),
             native_size=native_size,
+            native_sha256=sha(original),
             upscaled=im.width > native_size[0] or im.height > native_size[1],
         )
+        if result["upscaled"]:
+            result["resolution_warning"] = (
+                "Native image below delivery size. Upscaled copy, review sharpness before use. Do not auto-retry."
+            )
+        elif any(a < b for a, b in zip(native_size, info.get("requested_size", []))):
+            result["resolution_warning"] = (
+                "Native image below requested resolution. Check the relay output. Do not auto-retry."
+            )
     except NotSent as exc:
         result.update(
             status="not_sent",
@@ -1132,18 +1184,35 @@ def choose(root, token, evidence):
     folder = root / "candidates/selection"
     folder.mkdir(exist_ok=True)
     chosen = folder / (base + ".jpg")
-    with Image.open(path) as im:
-        from handoff import jpeg_copy
+    mobile = desktop = None
+    if "-" not in token and record.get("mobile_target"):
+        from aplus import shared_slots
+        from handoff import crop_copy
 
-        rgb = im.convert("RGB")
-        # The strict review and A+ proof paths require a JPEG. Fit it before
-        # binding the selection hash so delivery never alters a reviewed image.
-        chosen.write_bytes(jpeg_copy(rgb)[0])
+        desktop = crop_copy(root, token, record, chosen, "desktop")
+        if base in shared_slots(read(root / "analysis/image_plan.json")["shots"]):
+            mobile = crop_copy(root, token, record, chosen, "mobile")
+    if desktop:
+        chosen.write_bytes(Path(desktop["file"]).read_bytes())
+    else:
+        with Image.open(path) as im:
+            from handoff import jpeg_copy
+
+            # Bind the strict review to the exact JPEG that will be delivered.
+            chosen.write_bytes(jpeg_copy(im.convert("RGB"))[0])
+    if mobile:
+        paired = folder / (base + "-mobile.jpg")
+        paired.write_bytes(Path(mobile["file"]).read_bytes())
+        save(
+            folder / (base + "-pair.json"),
+            {"token": token, "desktop": sha(chosen), "mobile": sha(paired)},
+        )
     decision = {
         "slot": base,
         "token": token,
         "evidence": evidence,
         "sha256": sha(chosen),
+        **({"mobile_sha256": mobile["sha256"]} if mobile else {}),
     }
     save(root / "reports" / ("choice-" + digest(decision)[:16] + ".json"), decision)
     return decision

@@ -315,6 +315,18 @@ def resume(root, *, checkpoint=False):
                 "token": token,
                 "status": status,
                 "file": r["file"],
+                **{
+                    k: r[k]
+                    for k in (
+                        "requested_size",
+                        "native_size",
+                        "native_file",
+                        "upscaled",
+                        "resolution_warning",
+                        "mobile_target",
+                    )
+                    if k in r
+                },
                 "base": r.get("edit_source", {}).get("token"),
                 "anchor": r.get("visual_anchor", {}).get("token"),
                 "pilot_review": r.get("pilot_review", {}).get("token"),
@@ -420,6 +432,18 @@ def resume(root, *, checkpoint=False):
     planned = sum(len(directions(row)) for row in plan.get("shots", {}).values())
     summary = {
         "preview_budget": preview_usage(root),
+        "resolution_warnings": [
+            {
+                "slot": key,
+                "token": v["token"],
+                "requested": v.get("requested_size"),
+                "native": v.get("native_size"),
+                "upscaled": v.get("upscaled", False),
+            }
+            for key, versions in history.items()
+            for v in versions
+            if v.get("resolution_warning") or v.get("upscaled")
+        ],
         "fact_reviews": len(pending),
         "pilot_mismatches": pilot_mismatches(entries, approvals),
         "reconfirm_pilots": reconfirm,

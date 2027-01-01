@@ -1397,7 +1397,7 @@ class Studio(unittest.TestCase):
 
         self.bind()
         before = read(self.file)["shots"]
-        slots = module_plan(self.root, ["full", "dual", "carousel"])
+        slots = module_plan(self.root, ["full", "dual", "carousel"], separate=True)
         self.assertEqual(len(slots), 10)
         self.assertEqual(read(self.file)["shots"]["MAIN"], before["MAIN"])
         self.assertRaises(ValueError, module_plan, self.root)
@@ -1496,7 +1496,7 @@ class Studio(unittest.TestCase):
         cfg["budget"]["max_images_per_task"] = 3
         save(self.root / "settings.json", cfg)
         self.bind()
-        slot = module_plan(self.root, ["full"])[0]
+        slot = module_plan(self.root, ["full"], separate=True)[0]
         self.edit(
             slot,
             source=OWN,
