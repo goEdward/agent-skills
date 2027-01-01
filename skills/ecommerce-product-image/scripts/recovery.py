@@ -425,7 +425,7 @@ def resume(root, *, checkpoint=False):
 
     task = usage(root)
     if next_action == "check approval before generation":
-        if task["budget_mode"] == "stopped" or task["remaining"] == 0:
+        if task["available"] == 0 and task["budget_mode"] != "unconfirmed":
             next_action = "stop paid requests and report remaining work"
         elif task["budget_mode"] == "on_demand":
             next_action = "check only the requested images and existing permissions"

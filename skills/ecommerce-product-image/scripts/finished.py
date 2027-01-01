@@ -139,7 +139,6 @@ def bind(root, args):
         args.tier == "premium" or args.aplus is not None,
         "choose an A+ tier only for A+ modules",
     )
-    require(not args.outline or args.aplus is not None, "use outline with --aplus")
     valid_origin(args.upload_to)
     refs = [register(root, ref, args.upload_to, args.native) for ref in args.ref]
     keys = ["finished/" + item["sha256"] for item in refs]
@@ -164,7 +163,9 @@ def bind(root, args):
     else:
         bootstrap(root)
         if args.aplus is not None:
-            slots = module_plan(root, args.aplus, args.tier, append=True, outline=args.outline)
+            slots = module_plan(
+                root, args.aplus, args.tier, append=True, outline=args.outline
+            )
         else:
             slots = plan(root, args.kind, append=True)
         api_plan(root, slots)

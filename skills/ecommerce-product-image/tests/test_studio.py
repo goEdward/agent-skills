@@ -393,6 +393,83 @@ class Studio(unittest.TestCase):
             self.assertEqual(result["status"], "unknown")
             self.assertIn("STOP", result["action"])
 
+    def test_attempts_follow_documented_purpose_and_edit_source(self):
+        from providers.task import check_batch, usage
+
+        child = self.root / "versions" / "next" / self.root.name
+        init(child)
+        for folder in (self.root, child):
+            cfg = read(folder / "settings.json")
+            cfg["budget"]["max_images_per_task"] = 20
+            save(folder / "settings.json", cfg)
+        first, other = "A-PLUS-01", "A-PLUS-02"
+        fit = {"purpose_id": "fit", "evidence": "approved size guide"}
+        save(self.file, {"shots": {first: fit}})
+        positions = check_batch(
+            self.root,
+            [
+                (t, {"slot": s})
+                for t, s in zip("abc", (first, first + "~2", first + "~3"))
+            ],
+        )
+        save(
+            self.root / "logs/live.json",
+            {
+                t: dict(meta, slot=first, status="candidate")
+                for t, meta in positions.items()
+            },
+        )
+        different = {"purpose_id": "care", "evidence": "verified instructions"}
+        save(self.file, {"shots": {first: different}})
+        save(
+            child / "analysis/image_plan.json",
+            {
+                "shots": {
+                    first: different,
+                    other: dict(fit, headline="New headline"),
+                }
+            },
+        )
+        check_batch(child, [("d", {"slot": first})])
+        self.assertEqual(usage(child)["available"], 17)
+        for root, request in [
+            (self.root, {"slot": first}),
+            (child, {"slot": other}),
+            (child, {"slot": first, "edit_source": {"token": "a"}}),
+        ]:
+            with self.assertRaisesRegex(ValueError, "reached 3"):
+                check_batch(root, [("d", request)])
+        save(
+            child / "analysis/image_plan.json",
+            {"shots": {first: {"purpose_id": "care"}}},
+        )
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            check_batch(child, [("d", {"slot": first})])
+
+    def test_unknown_history_and_explicit_number_mapping_keep_attempt_limit(self):
+        from providers.task import check_batch
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 10
+        save(self.root / "settings.json", cfg)
+        save(
+            self.root / "logs/live.json",
+            {t: {"slot": "PT01", "status": "candidate"} for t in "abc"},
+        )
+        save(self.root / "reports/provenance.json", {"mapping": {"PT02": "PT01 prior"}})
+        save(
+            self.file,
+            {
+                "shots": {
+                    s: {"purpose_id": "care", "evidence": "photo"}
+                    for s in ("PT01", "PT02")
+                }
+            },
+        )
+        for slot in ("PT01", "PT02"):
+            with self.assertRaisesRegex(ValueError, "reached 3"):
+                check_batch(self.root, [("d", {"slot": slot})])
+
     def test_shared_budget_counts_versions_and_unique_pilots(self):
         from providers.task import account, check_batch, task_lock, usage
 

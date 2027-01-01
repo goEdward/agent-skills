@@ -388,6 +388,187 @@ class SourceReview(unittest.TestCase):
             self.assertTrue(all((self.root / k).is_file() for k, _ in card["inputs"]))
         return self.cli(*args, "--submit", peek["preview"])["results"]
 
+    def test_single_scope_ignores_other_shot_and_skips_preview_checkpoint(self):
+        self.prepare()
+        self.classify()
+        pilot, other = self.design()
+        self.t.edit(pilot, purpose_id="capacity", evidence="capacity photo")
+        with patch("recovery.resume", side_effect=AssertionError("full checkpoint")):
+            preview = self.cli("generate", pilot)
+        approval = self.t.a / "approval.json"
+        save(approval, dict(read(approval), scope=preview["scope"]))
+        self.t.edit(other, scene="unrelated new detail")
+        self.assertEqual(self.cli("series", pilot)["scope"], preview["scope"])
+        self.blocked_cli(
+            "confirm product", "series", pilot, other, "--submit", preview["preview"]
+        )
+        result = self.cli("generate", pilot, "--submit", preview["preview"])
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(
+            read(self.root / "logs/live.json")[result["results"][pilot]["token"]]["position"],
+            "purpose:listing:desktop:capacity"
+        )
+        self.assertTrue((self.root / "reports/resume.json").is_file())
+
+    def test_single_scope_requires_target_pilot_budget_and_exact_legacy(self):
+        from providers.preflight import scope
+
+        self.prepare()
+        self.classify()
+        pilot, other = self.design()
+
+        def current():
+            return scope(self.root, "gemini", self.spec, other)
+
+        before = current()
+        preview = self.cli("generate", pilot)
+        self.t.edit(other, scene="changed detail")
+        self.assertNotEqual(current(), before)
+        args = ("generate", pilot, "--submit", preview["preview"])
+        self.blocked_cli("confirm product", *args)
+        approval = self.t.a / "approval.json"
+        save(approval, dict(read(approval), scope=preview["scope"]))
+        before = current()
+        self.t.edit(pilot, scene="changed primary")
+        self.assertNotEqual(current(), before)
+        self.blocked_cli("confirm product", *args)
+        before = current()
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["reserve_images"] = 1
+        save(self.root / "settings.json", cfg)
+        self.assertNotEqual(current(), before)
+        self.send.assert_not_called()
+
+    def test_finished_single_scope_cannot_authorize_sibling(self):
+        slots = self.reuse(self.empty_reuse(), "--aplus", "full", "full")["slots"]
+        for slot in slots:
+            self.t.edit(slot, ready=True, scene="product view", alt="display")
+        first, second = slots
+        preview = self.cli("generate", second)
+        self.t.approve_scope("gemini", self.spec)
+        approval = self.t.a / "approval.json"
+        save(approval, dict(read(approval), scope=preview["scope"]))
+        self.t.edit(first, scene="another view")
+        self.assertEqual(self.cli("generate", second)["scope"], preview["scope"])
+        self.blocked_cli(
+            "confirm product", "generate", first, "--submit", preview["preview"]
+        )
+        self.send.assert_not_called()
+
+    def test_crop_bounds_control_both_estimate_and_finished_plan(self):
+        ref = self.empty_reuse()
+        rows = [
+            dict(
+                question=f"Q{i}",
+                takeaway=f"Benefit {i}",
+                visual="display",
+                evidence="verified photo",
+                layout=layout,
+                **constraints,
+            )
+            for i, (layout, constraints) in enumerate(
+                [
+                    ("scene", {"essential_bounds": [0.02, 0.2, 0.7, 0.8]}),
+                    (
+                        "columns",
+                        {
+                            "essential_bounds": [0.15, 0.16, 0.85, 0.84],
+                            "mobile_readable": True,
+                            "purpose_id": "fit",
+                        },
+                    ),
+                    ("center", {"mobile_readable": False}),
+                    ("steps", {"essential_bounds": [0.2, 0.3, 0.8, 0.7]}),
+                ]
+            )
+        ]
+        path = self.t.a / "aplus-outline.json"
+        save(path, rows)
+        estimate = self.cli("aplus", "--estimate", "--outline")
+        self.assertEqual(estimate["requests_by_module"], [2, 1, 2, 2])
+        slots = self.reuse(ref, "--aplus", "--outline")["slots"]
+        self.assertEqual(len(slots), estimate["first_pass_requests"])
+        shared = read(self.t.file)["shots"][slots[2]]
+        self.assertEqual(shared["purpose_id"], "fit")
+        self.assertTrue(shared["shared_mobile"])
+        for bounds in ([True, 0, 1, 1], [0, 0, 2, 1], [0.8, 0, 0.2, 1], []):
+            rows[0]["essential_bounds"] = bounds
+            save(path, rows)
+            self.blocked_cli("essential_bounds", "aplus", "--estimate", "--outline")
+        self.send.assert_not_called()
+
+    def test_outline_estimate_skips_checkpoints_and_matches_reuse(self):
+        ref = self.empty_reuse()
+        rows = [
+            {
+                "question": f"Q{i}",
+                "takeaway": f"Benefit {i}",
+                "evidence": "photo",
+                "visual": "display",
+                "layout": layout,
+                "motifs": ["circle", "star"],
+            }
+            for i, layout in enumerate(
+                ["side-copy", "scene", "columns", "closeup", "steps"]
+            )
+        ]
+        save(self.t.a / "aplus-outline.json", rows)
+        state = read(self.root / "state.json")
+        with patch(
+            "recovery.resume", side_effect=AssertionError("unexpected checkpoint")
+        ):
+            plan = self.cli("aplus", "--estimate", "--outline")
+        self.assertEqual(plan["requests_by_module"], [2, 1, 2, 1, 2])
+        self.assertEqual(plan["files"], 10)
+        self.assertEqual(read(self.root / "state.json"), state)
+        slots = self.reuse(ref, "--aplus", "--outline")["slots"]
+        self.assertEqual(len(slots), plan["first_pass_requests"])
+        for slot in slots:
+            self.t.edit(slot, ready=True, alt="display")
+        preview = self.cli("series", *slots)
+        for card in read(self.root / preview["storyboard"]):
+            self.assertEqual(card["prompt"].count("A+ layout:"), 1)
+            self.assertIn("circle", card["prompt"])
+        self.t.edit(slots[2], approved_labels=["CIRCLE"])
+        extra = self.cli("aplus", "--mobile-only", slots[2])[0]
+        row = read(self.t.file)["shots"][extra]
+        self.assertEqual(row["motifs"], rows[1]["motifs"])
+        self.assertEqual(row["approved_labels"], ["CIRCLE"])
+        self.send.assert_not_called()
+
+    def test_migrate_exhausted_project_requires_fresh_scope_and_exact_batch(self):
+        self.prepare()
+        self.classify()
+        slot = self.design()[0]
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 0
+        save(self.root / "settings.json", cfg)
+        self.blocked_cli("gap 1", "generate", slot)
+        state = self.cli(
+            "on-demand", "--replace-fixed", "0", "--evidence", "project only"
+        )
+        self.assertEqual(state["budget_mode"], "on_demand")
+        preview = self.cli("generate", slot)
+        args = ["generate", slot, "--submit", preview["preview"]]
+        self.blocked_cli("confirm product", *args)
+        self.t.approve_scope("gemini", self.spec)
+        self.blocked_cli("explicit user request", *args)
+        approval = self.t.a / "approval.json"
+        save(
+            approval,
+            dict(read(approval), user_request="one image", requested_tokens=[]),
+        )
+        self.blocked_cli("explicitly requested", *args)
+        self.send.assert_not_called()
+        save(
+            approval, dict(read(approval), requested_tokens=preview["requested_tokens"])
+        )
+        result = self.cli(*args)
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(result["task"]["used"], 1)
+        self.assertIsNone(result["task"]["available"])
+        self.assertEqual(self.cli("on-demand", "--stop")["budget_mode"], "stopped")
+
     def test_review_one_reference_across_aplus_modules(self):
         slots = self.reuse(self.empty_reuse(), "--aplus", *["full"] * 4)["slots"]
         for slot in slots:

@@ -107,8 +107,7 @@ def api_series(root, args):
         )
         require(row["route"] in ("C", "D"), "whole images with product references only")
     from providers.live import profile
-    from providers.preflight import pilot_for
-    from providers.preflight import scope as approval_scope
+    from providers.preflight import approved_scope, pilot_for
 
     pilot = pilot_for(design, slots[0])
     if pilot in slots:
@@ -139,11 +138,15 @@ def api_series(root, args):
         )
     name, spec = profile(args.provider)
     primary_route = args.provider or name
-    scope = approval_scope(root, name, spec)
+    approval = {}
     if args.submit:
         path = root / "analysis/approval.json"
         require(path.is_file(), "record approval in analysis/approval.json")
         approval = read(path)
+    scope = approved_scope(
+        root, name, spec, design, slots, (approval.get("scope"),) if args.submit else ()
+    )
+    if args.submit:
         require(
             approval.get("scope") == scope
             and all(
@@ -164,7 +167,14 @@ def api_series(root, args):
             and (name, spec["model"]) != (alt, alt_spec["model"]),
             "fallback requires a single pilot or revision on the same relay",
         )
-        other_scope = approval_scope(root, alt, alt_spec)
+        other_scope = approved_scope(
+            root,
+            alt,
+            alt_spec,
+            design,
+            slots,
+            (approval.get("fallback_scope"),) if args.submit else (),
+        )
         other = series(root, slots, "smart", fallback)
         require(len(other.get("requests", [])) == 1, "preview one fresh fallback")
         backup = {
@@ -300,6 +310,8 @@ def api_series(root, args):
                 result["fallback_requested_tokens"] = [backup["request"]["token"]]
         count = len(result["requests"])
         remaining = task["remaining"]
+        if task["available"] is not None:
+            result["after_batch_available"] = max(0, task["available"] - count)
         result["after_batch_remaining"] = (
             None if remaining is None else remaining - count
         )
@@ -438,10 +450,27 @@ def run(args):
         start = time.monotonic()
         state = read(root / "state.json")
         require(state["sku"] == root.name, "SKU mismatch")
+        # An estimate neither changes the plan nor needs a candidate checkpoint.
+        if cmd == "aplus" and args.estimate:
+            from aplus_design import estimate
+
+            require(not args.mobile_only, "estimate new modules only")
+            return estimate(
+                root,
+                args.modules,
+                args.tier,
+                separate=args.separate,
+                outline=args.outline,
+            )
         key = getattr(args, "slot", getattr(args, "version", "project"))
         try:
             if cmd == "on-demand":
-                result = set_on_demand(root, args.evidence)
+                result = set_on_demand(
+                    root,
+                    args.evidence,
+                    replace_fixed=args.replace_fixed,
+                    versions=args.include_version,
+                )
             elif cmd == "resume":
                 from recovery import resume
 
@@ -553,25 +582,25 @@ def run(args):
                 result = cache_status(root, links(root, args.urls))
             elif cmd == "ingest":
                 result = ingest(root)
-            elif cmd == "aplus" and args.estimate:
-                from aplus_design import estimate
-
-                require(not args.mobile_only, "estimate new modules only")
-                result = estimate(root, args.modules, args.tier, separate=args.separate, outline=args.outline)
             elif cmd == "aplus":
                 if args.mobile_only:
                     from aplus import mobile_only
 
                     require(
                         not args.modules
-                        and not args.separate and not args.outline
+                        and not args.separate
+                        and not args.outline
                         and args.tier == "premium",
                         "choose only one mobile replacement",
                     )
                     slots = mobile_only(root, args.mobile_only)
                 else:
                     slots = module_plan(
-                        root, args.modules, args.tier, separate=args.separate, outline=args.outline
+                        root,
+                        args.modules,
+                        args.tier,
+                        separate=args.separate,
+                        outline=args.outline,
                     )
                 result = api_plan(root, slots)
             elif cmd == "proof":
@@ -732,6 +761,10 @@ def run(args):
                     "reuse",
                     "aplus",
                     "deliver",
+                ) and not (
+                    cmd in ("generate", "series")
+                    and not args.submit
+                    and state["jobs"][cmd + "/" + key]["status"] == "preview"
                 ):
                     from recovery import resume
 
@@ -792,6 +825,19 @@ def main(argv=None):
     ):
         p = sub.add_parser(cmd)
         if cmd == "on-demand":
+            p.add_argument(
+                "--replace-fixed",
+                type=int,
+                metavar="OLD_LIMIT",
+                help="Explicitly replace this project's confirmed count cap",
+            )
+            p.add_argument(
+                "--include-version",
+                action="append",
+                default=[],
+                metavar="NAME",
+                help="Also migrate this version's matching cap",
+            )
             action = p.add_mutually_exclusive_group(required=True)
             action.add_argument(
                 "--evidence",

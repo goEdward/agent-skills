@@ -7,8 +7,18 @@ from project import config, digest, read, require
 from providers.task import demand_grant, unlimited_allowed
 
 
-def scope(root, name, spec):
-    plan = read(root / "analysis/image_plan.json")
+def scope(root, name, spec, slot=None, *, plan=None):
+    """Keep the full-plan digest compatible with existing approvals."""
+    if plan is None:
+        plan = read(root / "analysis/image_plan.json")
+    if slot is not None:
+        row = plan["shots"][slot]
+        pilot = None if "finished" in row else pilot_for(plan, slot)
+        shots = {slot: row}
+        if pilot:
+            shots[pilot] = plan["shots"][pilot]
+        plan = {k: v for k, v in plan.items() if k not in ("shots", "pilots")}
+        plan.update(shots=shots, target=slot, pilot=pilot)
     cfg = config(root)
     data = [
         plan,
@@ -47,8 +57,28 @@ def scope(root, name, spec):
         data.append([cfg.get("market"), cfg.get("display_units", "auto"), localized])
     updates = root / "analysis/feature_updates.json"
     if updates.exists():
-        data.append(read(updates))
+        facts = read(updates)
+        if slot is not None:
+            from features import affects
+
+            facts = {
+                k: v
+                for k, v in facts.items()
+                if any(affects(r, k) for r in shots.values())
+            }
+        if facts or slot is None:
+            data.append(facts)
     return digest(data)
+
+
+def approved_scope(root, name, spec, plan, slots, previous=()):
+    # Full approvals always require an exact full match, even for a pilot alone.
+    targets = {s.split("~")[0] for s in slots}
+    if len(targets) == 1:
+        value = scope(root, name, spec, next(iter(targets)), plan=plan)
+        if not previous or value in previous:
+            return value
+    return scope(root, name, spec, plan=plan)
 
 
 def pilot_for(plan, slot):
@@ -130,10 +160,27 @@ def validate_batch(root, requests, entries, parallel):
         )
         tokens = [r[0] for r in requests]
     cache = {}
+    scopes = {}
+    slots = [r[1]["slot"] for r in requests]
     for req in requests:
         token, info, spec, endpoint, _, size, text, _ = req
         name, current = profile(selector(info))
-        current_scope = scope(root, name, current)
+        provider = (
+            name,
+            current["model"],
+            current["base_url"],
+            current.get("timeout_seconds"),
+        )
+        if provider not in scopes:
+            scopes[provider] = approved_scope(
+                root,
+                name,
+                current,
+                plan,
+                slots,
+                (approval.get("scope"), approval.get("fallback_scope")),
+            )
+        current_scope = scopes[provider]
         require(
             (
                 approval.get("scope") == current_scope

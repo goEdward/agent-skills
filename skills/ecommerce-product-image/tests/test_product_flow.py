@@ -138,6 +138,101 @@ class ProductFlow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixed request limit"):
             task.set_on_demand(self.root, "test")
 
+    def test_migration_keeps_history_unknowns_and_independent_version_caps(self):
+        child = self.root / "versions" / "copy" / self.root.name
+        other = self.root / "versions" / "other" / self.root.name
+        for folder in (self.root, child, other):
+            if folder != self.root:
+                init(folder)
+            cfg = read(folder / "settings.json")
+            cfg["budget"]["max_images_per_task"] = 1
+            save(folder / "settings.json", cfg)
+        save(child / "logs/live.json", {"key": {"slot": "PT01", "status": "unknown"}})
+        task.account(child, persist=True)
+        ledger = self.root / "request-ledger.json"
+        before = read(ledger)
+        with self.assertRaisesRegex(ValueError, "fixed request limit"):
+            task.set_on_demand(self.root, "wrong count", replace_fixed=2)
+        with self.assertRaisesRegex(ValueError, "version name"):
+            task.set_on_demand(self.root, "bad path", replace_fixed=1, versions=[".."])
+        self.assertIsNone(task.demand_grant(self.root))
+        self.assertEqual(read(ledger), before)
+        task.set_on_demand(
+            self.root, "project and copy", replace_fixed=1, versions=["copy"]
+        )
+        self.assertEqual(read(ledger), dict(before, max_images_per_task=None))
+        self.assertEqual(task.usage(other)["version_limit"], 1)
+        self.assertEqual(task.usage(child)["available"], 0)
+        self.assertEqual(task.usage(child)["unknown"], 1)
+        with self.assertRaisesRegex(ValueError, "unresolved request"):
+            task.check_batch(child, [("fresh", {"slot": "MAIN"})])
+        save(
+            child / "logs/live.json",
+            {"key": {"slot": "PT01", "status": "unknown", "acknowledged_charge": True}},
+        )
+        self.assertIsNone(task.usage(child)["available"])
+        with self.assertRaisesRegex(ValueError, "do not replay"):
+            task.check_batch(child, [("key", {"slot": "PT01"})])
+        task.check_batch(child, [("fresh", {"slot": "MAIN"})])
+        task.set_on_demand(self.root, None)
+        self.assertEqual(task.usage(other)["available"], 0)
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            task.check_batch(child, [("fresh", {"slot": "MAIN"})])
+
+    def test_migration_preflights_every_file_and_fails_closed_on_interruption(self):
+        child = self.root / "versions" / "local" / self.root.name
+        init(child)
+        for folder in (self.root, child):
+            cfg = read(folder / "settings.json")
+            cfg["budget"]["max_images_per_task"] = 4
+            save(folder / "settings.json", cfg)
+        for changes, reason in [
+            ({"max_cost_per_image": 1}, "monetary"),
+            ({"max_images_per_task": 2}, "conflicts"),
+        ]:
+            save(
+                child / "settings.json",
+                dict(cfg, budget=dict(cfg["budget"], **changes)),
+            )
+            with self.assertRaisesRegex(ValueError, reason):
+                task.set_on_demand(
+                    self.root, "authorized", replace_fixed=4, versions=["local"]
+                )
+            self.assertEqual(task.usage(self.root)["limit"], 4)
+            self.assertIsNone(task.demand_grant(self.root))
+        save(child / "settings.json", cfg)
+
+        def interrupted(path, data):
+            if path == child.resolve() / "settings.json":
+                raise OSError("interrupted")
+            save(path, data)
+
+        with (
+            patch.object(task, "save", side_effect=interrupted),
+            self.assertRaises(OSError),
+        ):
+            task.set_on_demand(
+                self.root, "authorized", replace_fixed=4, versions=["local"]
+            )
+        self.assertEqual(task.usage(child)["budget_mode"], "stopped")
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            task.check_batch(child, [("fresh", {"slot": "MAIN"})])
+
+    def test_estimate_matches_dispatch_after_reserves(self):
+        from aplus_design import estimate
+
+        cfg = read(self.root / "settings.json")
+        cfg["budget"].update(max_images_per_task=5, reserve_images=2)
+        save(self.root / "settings.json", cfg)
+        result = estimate(self.root, [], "premium")
+        self.assertEqual(result["budget"]["remaining"], 5)
+        self.assertEqual(result["budget"]["available"], 3)
+        self.assertEqual(result["gap"], 1)
+        requests = [(str(i), {"slot": f"PT{i:02d}"}) for i in range(4)]
+        task.check_batch(self.root, requests[:3])
+        with self.assertRaisesRegex(ValueError, "gap 1"):
+            task.check_batch(self.root, requests)
+
     def test_parent_and_ledger_cannot_raise_each_other(self):
         parent = self.root
         cfg = read(parent / "settings.json")

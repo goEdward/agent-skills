@@ -883,19 +883,25 @@ def dispatch(root, requests, entries, parallel):
 
     with task_lock(root):
         validate_batch(root, requests, entries, parallel)
-        check_batch(root, requests)
         plan_path = root / "analysis/image_plan.json"
-        if plan_path.exists():
+        plan = read(plan_path) if plan_path.exists() else None
+        positions = check_batch(root, requests, shots=plan["shots"] if plan else {})
+        if plan is not None:
             from selection import recipe
 
-            plan = read(plan_path)
             recorded = []
             for token, info, *tail in requests:
                 slot = info["slot"].split("~")[0]
                 require(re.fullmatch("[a-f0-9]{64}", token), "invalid request token")
                 record = recipe(root, plan, slot, token, info)
                 save(root / "reports/recipes" / (token + ".json"), record)
-                recorded.append((token, dict(info, recipe_hash=digest(record)), *tail))
+                recorded.append(
+                    (
+                        token,
+                        dict(info, recipe_hash=digest(record), **positions[token]),
+                        *tail,
+                    )
+                )
             requests = recorded
         try:
             _run_waves(root, requests, entries, parallel, permit=_CHECKED)
@@ -983,8 +989,10 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     )
     require(all("~" not in slot for slot in slots), "pass base slots only")
     path = root / "analysis/image_plan.json"
+    rows = {}
     if path.exists():
-        rows = read(path)["shots"]
+        design = read(path)
+        rows = design["shots"]
         slots = [
             key
             for slot in slots
@@ -1008,7 +1016,6 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     if path.exists():
         from providers.preflight import pilot_for
 
-        design = read(path)
         pilot = pilot_for(design, slots[0])
         flags = {"finished" in rows[s.split("~")[0]] for s in slots}
         require(len(flags) == 1, "preview finished and standard shots separately")
@@ -1116,13 +1123,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         require(len(pending) == 1, "preview only the shot being revised")
     reserve = cfg.get("reserve_images", 0)
     limit = cfg["max_images_per_task"]
-    from providers.preflight import within_budget
-
-    require(
-        within_budget(root, len(entries) + len(pending)),
-        "image budget not authorized or exhausted including reserve. Stop and report the gap",
-    )
-    check_batch(root, pending)
+    check_batch(root, pending, shots=rows)
     parallel, reasons = image_budget.batch_width(pending, entries, parallel)
     preview = digest(
         [slots, tokens, [req[0] for req in pending], mode, parallel, limit, reserve]

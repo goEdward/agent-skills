@@ -1,24 +1,20 @@
-# A+ 数量与双端分镜
+# 高级 A+ 分镜参数
 
-默认四屏，按独立购买问题减至三屏或增至五屏。三屏适合简单、低复杂度产品。第四屏须回答新问题，第五屏只有在仍有独立且有证据的利益时加入。换场景、重复已说清的卖点、重复铺陈图案不能单独构成新增屏。不要用竞品页数或平台上限凑数量。
+新套图按展示顺序在私有 `analysis/aplus-outline.json` 写数组，每屏一项。按[策划原则](aplus.md)先选问题和证据，脚本只检查格式和清单中的重复项，无法判断同义问题或识别实物款式。
 
-每屏记下买家问题、主结论、可见证据、视觉概念、精简文字和构图。Listing 已讲清的信息若再次放入 A+，须增加大尺度、情绪、过程或视觉证据。人物、赠礼或社交场景需由产品定位支持，不是默认配置。
-
-桌面和手机属于同一屏，需把请求数和交付文件数分开计算。共享母图是一请求、两文件。独立分镜是两请求、两文件。默认命令 `aplus` 建四个 premium full 槽，共四请求、八文件。`--estimate` 只在本地显示屏数、逐屏请求、交付文件、可用余额和缺口，不建槽、不生成、不授权超支。额度不足时直接报告可做范围及差额，然后等待。禁止反复询问加额。
-
-使用 `--outline` 时，在私有 `analysis/aplus-outline.json` 提供数组，每项必需 `question`, `takeaway`, `evidence`, `visual`, `layout`。布局允许 `center`, `scene`, `closeup`, `side-copy`, `columns`, `steps`, `spread`。可选 `people` 值为 `synthetic`, `real`, `none`, `illustration`, `unknown`。可选 `motifs` 列出该屏可见的不同图案。如需重复款，须提供 `repeat_reason` 说明已核实的重复关系。
-
-横向大图、人物或简单特写可尝试共用母图。左右图文、步骤、多栏和横向铺排按风险优先为桌面、手机单独构图，让竖版阅读层级和文字大小重新排布。共享母图安全区只能作为辅助，不能代替预览判断。大幅主视觉可以少字或无字。数字、步骤和规格要清楚。按款清点商品图案，生成模型不得复制卡片填版面。用户指定分端构图时优先照做。
-
-```bash
-python scripts/product.py -p P aplus --estimate full full full full
-python scripts/product.py -p P aplus --estimate --outline
-python scripts/product.py -p P aplus --outline
-python scripts/product.py -p P reuse --ref TOKEN --evidence "用户确认商品一致" --upload-to ORIGIN --aplus --outline
+```json
+[
+  {"question":"How much fits inside?", "takeaway":"Room for a notebook and pens", "evidence":"approved capacity photo", "visual":"Overhead view of the open bag with verified contents", "layout":"side-copy", "people":"none"}
+]
 ```
 
-实测或追加时复用已批准的商品成图和本项目已授权的模型、素材、计费方式。设计改动不重置任何账本。预算不足则完成离线分镜后停在生图前。
+- 必填 `question`、`takeaway`、`evidence`、`visual`、`layout`。问题和依据留在本地，结论和视觉说明进入提示词。多款图按出现次数逐个列出 `motifs`，有意重复用 `repeat_reason` 说明经核实的配对或数量关系。两者进入提示词，勿填私有路径。
+- 新分镜由 Agent 根据购买问题和依据填写稳定的 `purpose_id`，见[跨版本返工](providers.md#跨版本返工)。不为此追问用户或补写历史账本。
+- 先用原生文案或居中排布尝试保留大尺度商品和必要证据。针对裁切风险记录 `essential_bounds`，即 16:9 母图中包住商品关键部位、动作、数字和图内文字的最小矩形，按左、上、右、下写四个 0–1 坐标。图内文字另核对中央 60% 宽、55% 高的较窄区域。按两端最终尺寸核对阅读顺序与可读性，`mobile_readable` 填布尔值。它们是分镜判断，无法保证模型最终落点。
+- 关键范围超出中央 70% 宽、68% 高或手机上读不清时，即使是场景图也分端。侧文、多栏、步骤、横向铺排（`side-copy`、`columns`、`steps`、`spread`）默认分端，只有明确范围在安全区内且可读性为真才共享。例如两件商品与原生标题分开呈现，主体范围 [0.2,0.2,0.8,0.8]，手机仍能看清两者差异，可以共享。旧版 `center`、`scene`、`closeup` 缺标记时沿用共享默认。
+- 共用母图占一次，分端按桌面 21:9、手机 4:3 各一次独立构图。仅授权一次时，能保持信息和质量才重排为共享，否则报告缺口并保留设计，不越权、不强裁。
+- 可选 `people` 为 `synthetic`、`real`、`none`、`illustration`、`unknown`。仅确认写实生成人物时填 synthetic，交付时提示核对站点披露项，未代勾选或改写文件元数据。
 
-## 情人节纹身贴实例
+`aplus --estimate --outline` 只估新计划。先看 budget.blocked，有阻断时 gap 为空。否则 gap 为扣除预留后的次数缺口。按需项目不设固定上限，仍须核对实际授权。按[预算规则](providers.md#按需生成)处理。
 
-对这款已认可 A+，五屏保留理由分别是品牌节日主视觉、孩子交换贺卡的使用时刻、32 人每人 5 张的分装算法、80 款各两份的配对价值、转印四步。它们各自回答不同问题，且有不同商品/动作证据。普通小件无需照搬五屏。若某款已有全部 80 个花样的清晰 Listing 图，则 A+ 不再机械重复全款目录。
+按来源二选一建槽，普通制作使用 `aplus --outline`，复用定稿使用 `reuse --ref TOKEN --evidence "认可依据" --upload-to ORIGIN --aplus --outline`，逐屏按需用 `reuse --slots` 调整来源。单张共享直接指定 `aplus full` 或 `reuse … --aplus full`。无参数 `aplus` 建四个共享模块，不会自动分析版式。

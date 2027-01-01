@@ -39,7 +39,9 @@ def shared_reference_slots(shots, requests):
         row = shots[req["slot"].split("~")[0]]
         refs = req.get("references", [])
         if row["kind"] == "a-plus" and len(refs) == 1:
-            groups.setdefault(refs[0], {}).setdefault(row["group"], []).append(req["slot"])
+            groups.setdefault(refs[0], {}).setdefault(row["group"], []).append(
+                req["slot"]
+            )
     return [
         [slot for slots in modules.values() for slot in slots]
         for modules in groups.values()
@@ -47,7 +49,9 @@ def shared_reference_slots(shots, requests):
     ]
 
 
-def module_plan(root, modules=(), tier="premium", *, separate=False, append=False, outline=False):
+def module_plan(
+    root, modules=(), tier="premium", *, separate=False, append=False, outline=False
+):
     from aplus_design import design
 
     items = design(root, modules, tier, separate=separate, outline=outline)
@@ -90,11 +94,25 @@ def module_plan(root, modules=(), tier="premium", *, separate=False, append=Fals
                     "route": "E",
                     "source": sources[0] if len(sources) == 1 else "",
                     "roles": {},
-                    "objective": card.get("takeaway", "Show a distinct, verified product benefit."),
+                    "objective": card.get(
+                        "takeaway", "Show a distinct, verified product benefit."
+                    ),
                     "scene": card.get("visual", ""),
-                    **({"design_layout": card["layout"], "people": card.get("people", "unknown")} if card else {}),
-                    **({"question": card["question"], "evidence": card["evidence"]} if card else {}),
-                    **({"motifs": card["motifs"], "repeat_reason": card.get("repeat_reason", "")} if card.get("motifs") else {}),
+                    **({"design_layout": card["layout"]} if card else {}),
+                    **{
+                        k: card[k]
+                        for k in (
+                            "people",
+                            "question",
+                            "purpose_id",
+                            "essential_bounds",
+                            "mobile_readable",
+                            "evidence",
+                            "motifs",
+                            "repeat_reason",
+                        )
+                        if k in card
+                    },
                     "layout": s["brief"]["layout"],
                     "mode": "Strict",
                     "edit": "Preserve product geometry and finish.",
@@ -152,6 +170,12 @@ def mobile_only(root, slot):
             "artwork",
             "fact_keys",
             "design_layout",
+            "question",
+            "purpose_id",
+            "evidence",
+            "motifs",
+            "repeat_reason",
+            "approved_labels",
             "people",
             "priority_reference",
             "source_role",
