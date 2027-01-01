@@ -192,6 +192,7 @@ def api_series(root, args):
                     "pilot_review",
                     "edit_mask",
                     "corrections",
+                    "artwork",
                     "preserve",
                 )
             ),
@@ -277,6 +278,13 @@ def api_series(root, args):
                 row["ready"] = handoff(root, [token])["files"][0]
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 row["handoff_error"] = str(exc)
+    task = usage(root)
+    if result.get("requests"):
+        count = len(result["requests"])
+        remaining = task["remaining"]
+        result["after_batch_remaining"] = (
+            None if remaining is None else remaining - count
+        )
     return dict(
         result,
         review_mode=review_mode,
@@ -286,7 +294,7 @@ def api_series(root, args):
         model=spec["model"],
         connect_seconds=10,
         timeout_seconds=spec.get("timeout_seconds"),
-        task=usage(root),
+        task=task,
     )
 
 
@@ -532,6 +540,7 @@ def run(args):
                             args.drop,
                             args.hard_mask,
                             args.clear_mask,
+                            args.only,
                         )
                     ),
                     "licensed edits use the exact recorded grant only",
@@ -550,6 +559,7 @@ def run(args):
                     drop=args.drop,
                     hard_mask=args.hard_mask,
                     clear_mask=args.clear_mask,
+                    only=args.only,
                 )
             elif cmd == "acknowledge":
                 result = acknowledge(root, args.tokens, args.evidence)
@@ -807,6 +817,11 @@ def main(argv=None):
                 metavar=("FIELD", "INSTRUCTION"),
                 action="append",
                 default=[],
+            )
+            p.add_argument(
+                "--only",
+                action="store_true",
+                help="keep the selected base and request only the listed changes",
             )
             p.add_argument("--keep", action="append", default=[])
             p.add_argument("--drop", action="append", default=[])

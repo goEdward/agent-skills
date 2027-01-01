@@ -66,6 +66,7 @@ def licensed_source(root, slot, row, state, origin, model):
         )
         and isinstance(rev["keep"], list)
         and all(isinstance(v, str) and v.strip() for v in rev["keep"])
+        and grant.get("artwork") == row.get("artwork")
         and grant.get("changes") == rev["changes"]
         and grant.get("keep") == rev["keep"]
         and grant.get("photos") == [row["source"], *row["roles"]]
@@ -152,6 +153,7 @@ def revise(
     drop=(),
     hard_mask=None,
     clear_mask=False,
+    only=False,
 ):
     """Stage an edit locally. This never submits or grants production approval."""
     _, row = job(root, slot)
@@ -171,7 +173,7 @@ def revise(
             )
             row.pop("edit_mask", None)
         # An explicit rollback restores that candidate's own correction set.
-        if previous or record.get("corrections"):
+        if previous or record.get("corrections") or record.get("preserve"):
             previous = {
                 "changes": record.get("corrections", {}),
                 "keep": record.get("preserve", []),
@@ -180,6 +182,13 @@ def revise(
     require(current.get("token"), "select a base candidate for the first edit")
     require(not upload_to or upload_to == current["upload_to"], "changed destination")
     edits = dict(previous.get("changes", {}))
+    if only:
+        require(
+            base and changes and not drop,
+            "use --only with --base and --change, without --drop",
+        )
+        # Changes already visible on the selected base must not be requested again.
+        drop = list(edits)
     for key in drop:
         require(key in edits, "unknown correction")
         del edits[key]

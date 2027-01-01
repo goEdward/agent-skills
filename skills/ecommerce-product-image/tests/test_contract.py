@@ -27,8 +27,13 @@ from project import (
 class Contracts(unittest.TestCase):
     def test_model_switch_stays_on_relay(self):
         entry = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        for term in ("换 GPT", "--provider gpt_image", "/v1/images/edits",
-                     "禁止把对话内置生图列为选项", "禁止重放未决请求"):
+        for term in (
+            "换 GPT",
+            "--provider gpt_image",
+            "/v1/images/edits",
+            "禁止把对话内置生图列为选项",
+            "禁止重放未决请求",
+        ):
             self.assertIn(term, entry)
 
     def test_gallery_overview_no_setup(self):
@@ -270,7 +275,7 @@ class Contracts(unittest.TestCase):
         docs = (root / "references/recovery.md").read_text()
         self.assertEqual(defaults["max_request_bytes"], 12_000_000)
         self.assertEqual(defaults["budget"]["max_parallel_requests"], 8)
-        self.assertEqual(manifest["version"], "0.17.1")
+        self.assertEqual(manifest["version"], "0.18.0")
         self.assertEqual(defaults["review_mode"], "quick")
         self.assertIn("不改动 Codex 全局 Token 设置", docs)
         self.assertIn("20000000", docs)

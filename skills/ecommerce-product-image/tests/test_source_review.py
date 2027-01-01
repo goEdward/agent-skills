@@ -5,6 +5,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 import test_studio as fixture
@@ -152,6 +153,91 @@ class SourceReview(unittest.TestCase):
         return self.cli("series", *slots, "--submit", first["preview"])["results"][
             slots[0]
         ]["token"]
+
+    def test_artwork_uses_evidence_and_render_checks_survive_revisions(self):
+        self.prepare()
+        note_image(
+            self.root,
+            REF,
+            ["pattern=flower", "print_direction=reverse print"],
+            ["color"],
+            "private source note",
+            True,
+            origin="supplier",
+            form="original",
+            match="exact",
+            use="product",
+            trust=["pattern", "print_direction"],
+        )
+        slot = self.design()[0]
+        item = {
+            "source": REF,
+            "region": "front",
+            "motif": "flower",
+            "source_view": "paper",
+            "target_view": "paper",
+        }
+        applied = dict(item, region="wrist", target_view="applied")
+        self.t.edit(slot, artwork=[item, applied])
+        self.t.approve_scope("gemini", self.spec)
+        preview = self.cli("series", slot, "--full")
+        req = preview["requests"][0]
+        self.assertEqual(preview["after_batch_remaining"], 9)
+        self.assertEqual(preview["max_body_bytes"], req["bytes"])
+        self.assertEqual([p["mirror"] for p in req["artwork"]], [False, True])
+        self.assertTrue(req["encoded_inputs"][0]["priority"])
+        self.assertIn("mirror the motif horizontally once", req["prompt"])
+        self.assertNotIn("private source note", req["prompt"])
+        self.assertNotIn(REF, req["prompt"])
+        self.assertEqual(
+            read(Path(preview["storyboard"]))[0]["artwork"], req["artwork"]
+        )
+        self.send.assert_not_called()
+        self.t.edit(slot, artwork=[item])
+        with self.assertRaisesRegex(ValueError, "preview changed"):
+            live.series(self.root, [slot], submit=preview["preview"])
+        self.send.assert_not_called()
+        self.t.edit(slot, artwork=[item, applied])
+        result = self.cli("series", slot, "--submit", preview["preview"])["results"][
+            slot
+        ]
+        checks = result["ready"]["checks_requested"]
+        self.assertEqual(len(checks), 2)
+        self.assertIn("水平镜像一次", checks[1])
+        token = result["token"]
+        revise(
+            self.root,
+            slot,
+            [("background", "soft light")],
+            base=token,
+            upload_to=ORIGIN,
+            keep=["framing"],
+        )
+        before = read(self.t.file)
+        for args in ({}, {"base": token, "drop": ["background"]}):
+            with self.assertRaisesRegex(ValueError, "--only"):
+                revise(self.root, slot, [("glare", "reduce glare")], only=True, **args)
+        self.assertEqual(read(self.t.file), before)
+        self.cli(
+            "revise",
+            slot,
+            "--only",
+            "--base",
+            token,
+            "--change",
+            "glare",
+            "reduce glare",
+        )
+        edit = live.series(self.root, [slot])["requests"][0]
+        self.assertIn("wrist: Image 2", edit["prompt"])
+        self.assertEqual(edit["preserve"], ["framing"])
+        self.assertNotIn("soft light", edit["prompt"])
+        self.assertEqual(edit["retired"], ["background"])
+        self.t.edit(slot, artwork=[item])
+        self.assertEqual(
+            handoff(self.root, [token])["files"][0]["checks_requested"], checks
+        )
+        self.assertEqual(self.send.call_count, 1)
 
     def test_supplier_only_without_claims_or_silent_upload(self):
         self.prepare(grant=False)

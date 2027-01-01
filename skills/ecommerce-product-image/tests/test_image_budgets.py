@@ -22,6 +22,25 @@ from recovery import preview, render_preview, review_jpeg
 
 
 class ImageBudgets(unittest.TestCase):
+    def test_wire_width_only_reduces_parallelism(self):
+        route = {"origin": "https://example.invalid", "provider": "gemini"}
+        requests = [
+            ("key", route, None, None, range(n)) for n in (11_000_000, 10_000_000, 500)
+        ]
+        width = image_budget.batch_width
+        self.assertEqual(width(requests, {}, 8), (1, ["combined_payload"]))
+        self.assertEqual(width(requests[1:], {}, 2), (2, []))
+        self.assertEqual(width(requests, {}, 1), (1, []))
+        ledger = {
+            "a": dict(route, status="unknown", started=1, acknowledged_charge=True)
+        }
+        self.assertEqual(width(requests[1:], ledger, 2)[0], 1)
+        ledger["b"] = dict(route, status="candidate", started=2)
+        self.assertEqual(width(requests[1:], ledger, 2)[0], 1)
+        ledger["c"] = dict(route, status="candidate", started=3)
+        self.assertEqual(width(requests[1:], ledger, 2)[0], 2)
+        self.assertEqual(ledger["a"]["status"], "unknown")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

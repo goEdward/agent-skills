@@ -973,6 +973,11 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
         from features import instructions
 
         data += instructions(s)
+    if "artwork" in row:
+        import artwork
+
+        items = artwork.placements(s, row)
+        data += "\n" + artwork.instructions(items, "revision" in row)
     path = root / "prompts" / (slot + "-" + digest(data)[:16] + ".txt")
     if not path.exists():
         path.write_text(data, encoding="utf8")

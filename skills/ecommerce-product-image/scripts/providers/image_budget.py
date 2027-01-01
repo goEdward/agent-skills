@@ -25,6 +25,11 @@ class Source:
 def references(row, state, files, keys, edge):
     """Allocate detail without changing photo order, roles or upload grants."""
     selected = row.get("priority_reference")
+    if selected is None and row.get("artwork"):
+        # Placements have already been checked against this shot's actual inputs.
+        used = {item["source"] for item in row["artwork"]}
+        if len(used) == 1:
+            selected = next(iter(used))
     if selected is None and row["kind"] in ("detail", "dimensions"):
         # Only an exact, classified detail view can receive automatic priority.
         candidates = [
@@ -143,3 +148,38 @@ def fit(sources, images, details, excess, provider):
         excess <= 0,
         "payload exceeds limit at minimum detail; crop or remove secondary references",
     )
+
+
+def batch_width(requests, entries, maximum):
+    """Bound combined wire size and slow down after relay errors, without re-encoding."""
+    if len(requests) <= 1:
+        return maximum, []
+    width = maximum
+    reasons = []
+    # A fixed width must fit the heaviest possible group, even after a cached hit.
+    total = 0
+    for i, size in enumerate(sorted((len(r[4]) for r in requests), reverse=True)):
+        if i >= width:
+            break
+        total += size
+        if i and total > 20_000_000:
+            width = i
+            reasons.append("combined_payload")
+            break
+    for origin, provider in {
+        (r[1].get("origin"), r[1].get("provider")) for r in requests
+    }:
+        recent = [
+            e
+            for e in entries.values()
+            if e.get("origin") == origin and e.get("provider") == provider
+        ]
+        recent.sort(key=lambda e: e.get("started") or 0, reverse=True)
+        if any(
+            e.get("status") == "unknown" and e.get("phase") != "decode"
+            for e in recent[:2]
+        ):
+            width = 1
+            reasons.append("recent_unconfirmed_response")
+            break
+    return width, reasons

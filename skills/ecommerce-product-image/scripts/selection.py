@@ -20,7 +20,9 @@ def recipe(root, plan, slot, token, info):
                 "visual_anchor",
                 "edit_source",
                 "edit_mask",
+                "artwork",
             )
+            if k != "artwork" or k in info
         },
         "shot": shot,
         "profile": plan["profile"],

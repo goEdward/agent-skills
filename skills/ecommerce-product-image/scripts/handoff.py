@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile
 
+from artwork import checks as artwork_checks
 from PIL import Image
 from project import config, digest, image_filename, read, require, save, sha
 from recovery import candidate, optional
@@ -97,6 +98,7 @@ def storyboard(root, plan, requests):
                 "scene": row["scene"],
                 "layout": row["layout"],
                 "inputs": inputs,
+                **({"artwork": req["artwork"]} if req.get("artwork") else {}),
                 **(
                     {"whole_variant_references": req["whole_variant_references"]}
                     if req.get("whole_variant_references")
@@ -187,7 +189,8 @@ def handoff(root, tokens, *, confirmation=None):
                     "sha256": sha(out),
                 },
             )
-        checks = []
+        # Bind the requested checks to the actual render, even after a plan edit.
+        checks = artwork_checks(entry.get("artwork", []))
         if mode == "standard":
             if row["kind"] in ("main", "white", "main_lifestyle", "contents"):
                 checks.append("product, quantity and background")

@@ -689,6 +689,7 @@ class Studio(unittest.TestCase):
         import base64
         from argparse import Namespace
         from unittest.mock import patch
+
         from product import api_series
         from providers import live
         from revisions import stage_licensed
@@ -712,19 +713,19 @@ class Studio(unittest.TestCase):
         self.edit(slot, use_style=False, use_product_pilot=False)
         spec = conf["providers"]["gpt_image"]
         target = self.root / "input" / key
-        grant = dict(
-            slot=slot,
-            asset=key,
-            sha256=sha(target),
-            upload_to=origin,
-            model=spec["model"],
-            commercial_edit=True,
-            upload_approved=True,
-            evidence="single mock edit",
-            photos=[OWN],
-            changes={"print": "use photo"},
-            keep=["framing"],
-        )
+        grant = {
+            "slot": slot,
+            "asset": key,
+            "sha256": sha(target),
+            "upload_to": origin,
+            "model": spec["model"],
+            "commercial_edit": True,
+            "upload_approved": True,
+            "evidence": "single mock edit",
+            "photos": [OWN],
+            "changes": {"print": "use photo"},
+            "keep": ["framing"],
+        }
         path = self.a / "licensed_edits.json"
         with patch.object(live, "send") as send:
             for field, invalid in (
@@ -738,6 +739,7 @@ class Studio(unittest.TestCase):
                 ("evidence", " "),
                 ("photos", [key]),
                 ("changes", {"bad key": "wrong"}),
+                ("artwork", [{"region": "outside grant"}]),
                 ("keep", "wrong"),
             ):
                 save(path, {slot: dict(grant, **{field: invalid})})

@@ -612,6 +612,10 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     if licensed:
         require(path == "/v1/images/edits", "wrong GPT edit endpoint")
         info["endpoint"] = path
+    if "artwork" in row:
+        from artwork import placements
+
+        info["artwork"] = placements(s, row)
     if copy_fields:
         info["resolved_copy"] = copy_fields
     variants = [
@@ -1045,6 +1049,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         "set sufficient image budget including reserve",
     )
     check_batch(root, pending)
+    parallel, reasons = image_budget.batch_width(pending, entries, parallel)
     preview = digest(
         [slots, tokens, [req[0] for req in pending], mode, parallel, limit, reserve]
     )
@@ -1057,6 +1062,9 @@ def series(root, slots, mode="smart", provider=None, submit=None):
             "requests": details,
             "completed": completed,
             "parallel": min(parallel, len(pending)),
+            "parallel_reasons": reasons,
+            "max_body_bytes": max(len(req[4]) for req in pending),
+            "reserve_images": reserve,
             "planned_including_cached": len(slots),
             "new_requests_this_wave": len(pending),
             "limit": limit,

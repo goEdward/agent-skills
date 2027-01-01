@@ -11,6 +11,50 @@ from source_review import check_photo
 
 
 class ProductFacts(unittest.TestCase):
+    def test_artwork_views_require_exact_visible_evidence(self):
+        from artwork import placements
+
+        key = "self_photos/sample.png"
+        src = {
+            "match": "exact",
+            "use": "detail",
+            "trust": ["pattern", "print_direction"],
+        }
+        state = {"sources": {key: src}}
+        row = {
+            "route": "D",
+            "source": "self_photos/front.png",
+            "roles": {key: "detail"},
+        }
+        item = {
+            "source": key,
+            "motif": "leaf",
+            "region": "left",
+            "source_view": "applied",
+            "target_view": "applied",
+        }
+        self.assertEqual(placements(state, row), [])
+        for view, flip in [("paper", True), ("applied", False)]:
+            row["artwork"] = [dict(item, target_view=view)]
+            placement = placements(state, row)[0]
+            self.assertEqual(placement["image"], 2)
+            self.assertEqual(placement["mirror"], flip)
+        for invalid in (
+            [],
+            [item, item],
+            [dict(item, source="other")],
+            [dict(item, target_view="original")],
+            [dict(item, region=" ")],
+            [item, dict(item, region="right", source_view="paper")],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                placements(state, dict(row, artwork=invalid))
+        for bad in ({"match": "variant"}, {"use": "layout"}, {"trust": ["pattern"]}):
+            with self.assertRaises(ValueError):
+                placements({"sources": {key: dict(src, **bad)}}, row)
+        item.update(source_view="original", target_view="original")
+        self.assertFalse(placements(state, dict(row, artwork=[item]))[0]["mirror"])
+
     def test_aliases_are_consistent_but_pack_count_is_separate(self):
         facts, conflicts = resolve(
             {"count": 14, "pack_count": 2, "note": "private"}, {"quantity": 12}

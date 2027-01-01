@@ -211,3 +211,7 @@ def validate_batch(root, requests, entries, parallel):
             and normalized_body(req) == normalized_body(fresh),
             "payload changed: preview again",
         )
+    from providers.image_budget import batch_width
+
+    safe, _ = batch_width(requests, entries, parallel)
+    require(safe == parallel, "reduce batch concurrency and preview again")
