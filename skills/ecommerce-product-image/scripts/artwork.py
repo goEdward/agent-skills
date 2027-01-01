@@ -28,7 +28,10 @@ def placements(state, row):
         fields = allowed_fields(state, key)
         require(
             key in refs
-            and key.startswith(("self_photos/", "supplier_photos/"))
+            and (
+                key.startswith(("self_photos/", "supplier_photos/"))
+                or key in state.get("finished_paths", {})
+            )
             and src.get("match") == "exact"
             and src.get("use") in ("product", "detail")
             and ("pattern" in fields or "markings" in fields),

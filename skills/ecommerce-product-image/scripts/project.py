@@ -407,7 +407,11 @@ def snapshot(root):
     facts, disputes = resolve(confirmed, facts)
     has_reference = any(r["use"] == "product" and r["trust"] for r in sources.values())
     require(
-        (facts or has_reference)
+        (
+            facts
+            or has_reference
+            or (not inventory_hashes and profile.get("finished_only") is True)
+        )
         and brief["audience"]
         and brief["lighting"]
         and brief["camera"],
@@ -445,6 +449,11 @@ def snapshot(root):
 
 def asset(root, s, key, role="product"):
     require(key in s["hashes"], "unknown asset in this SKU")
+    if key in s.get("finished_paths", {}):
+        require(role in ("product", "reference"), "invalid finished reference role")
+        path = root / s["finished_paths"][key]
+        require(sha(path) == s["hashes"][key], "approved image changed")
+        return path
     kind = key.split("/")[0]
     if role == "product":
         require(kind in KINDS[:2], "only own or licensed supplier products")
@@ -497,7 +506,7 @@ def plan_profile(state):
     return digest(data)
 
 
-def plan(root, kinds=None, sequence=False):
+def plan(root, kinds=None, sequence=False, *, append=False):
     if kinds == ["a-plus"]:
         from aplus import module_plan
 
@@ -646,6 +655,33 @@ def plan(root, kinds=None, sequence=False):
     if path.exists():
         previous = read(path)
         save(a / ("previous-" + digest(previous)[:16] + ".json"), previous)
+        if append:
+            from providers.preflight import pilot_for
+
+            require(
+                previous["profile"] in (plan_profile(s), digest(s)),
+                "profile changed before append",
+            )
+            old = previous["shots"]
+            listing = [k for k in old if not k.startswith("A-PLUS")]
+            if listing:
+                previous.setdefault("pilots", {})["listing"] = pilot_for(
+                    previous, listing[0]
+                )
+            index = max([int(k[2:]) for k in listing if k.startswith("PT")], default=0)
+            added = []
+            for slot, item in rows.items():
+                if slot != "MAIN":
+                    index += 1
+                    slot = valid_slot(f"PT{index:02}")
+                require(
+                    slot not in old,
+                    "main already planned, choose a white or lifestyle alternative",
+                )
+                old[slot] = item
+                added.append(slot)
+            save(path, previous)
+            return added
         if previous["profile"] in (plan_profile(s), digest(s)):
             rows.update(
                 {k: v for k, v in previous["shots"].items() if v["kind"] == "a-plus"}
@@ -702,7 +738,12 @@ def job(root, slot, *, cache=None):
         )
     from source_review import check_sources
 
-    check_sources(s, row)
+    if "finished" in row:
+        from finished import resolve
+
+        s = resolve(root, s, row)
+    else:
+        check_sources(s, row)
     asset(root, s, row["source"])
     if row.get("panel_source"):
         require(row["kind"] in MIXED, "unexpected panel")
@@ -843,6 +884,14 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
         "Output": [cfg["market"], cfg["language"], row["size"], slot],
         "Correction": row.get("repair", "none"),
     }
+    if row.get("finished"):
+        modules["Originality"] = (
+            "Follow this shot's objective and the approved image guidance."
+        )
+        if row["finished"]["style"]:
+            modules["Lighting"] = (
+                row.get("lighting") or "Follow the approved image where compatible."
+            )
     data = "\n".join(
         k + ": " + json.dumps(v, ensure_ascii=False) for k, v in modules.items()
     )
@@ -974,7 +1023,11 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
                 else "Choose lighting and composition for this shot independently."
             )
         )
-    if not bg and s.get("sources"):
+    if not bg and row.get("finished"):
+        from finished import guidance
+
+        data += "\n" + guidance(row)
+    elif not bg and s.get("sources"):
         from source_review import guidance
 
         limits = guidance(s, row)

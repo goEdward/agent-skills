@@ -511,13 +511,17 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
     )
     refs = [] if route == "B" else [row["source"], *row["roles"]]
     require(
-        all(k.startswith(("self_photos/", "supplier_photos/")) for k in refs),
+        all(
+            k.startswith(("self_photos/", "supplier_photos/"))
+            or k in s.get("finished_paths", {})
+            for k in refs
+        ),
         "competitors are for local analysis only",
     )
     require(not refs or cfg["allow_upload"] is True, "uploads disabled")
     pilot, attach_pilot = (
         (None, False)
-        if original or not refs
+        if original or not refs or row.get("finished")
         else pilot_reference(root, slot, row, name, spec, anchor_cache)
     )
     anchor = pilot if attach_pilot else None
@@ -644,6 +648,13 @@ def _prepare(root, slot, provider, original, anchor_cache, version, cached):
         "origin": spec["base_url"],
         "references": refs,
     }
+    if "finished" in row:
+        info["finished"] = {
+            "binding": digest(row["finished"]),
+            "files": [s["finished_paths"][k] for k in refs],
+            "keep_style": row["finished"]["style"],
+            "edit_base": bool(row["finished"]["edit"] and not row.get("revision")),
+        }
     if version >= 4:
         requested = hd_size(name, spec["model"], ratio) if mask is None else None
         if requested:
@@ -993,11 +1004,15 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     completed = {}
     tokens = []
     waiting = []
+    reuse = False
     if path.exists():
         from providers.preflight import pilot_for
 
         design = read(path)
         pilot = pilot_for(design, slots[0])
+        flags = {"finished" in rows[s.split("~")[0]] for s in slots}
+        require(len(flags) == 1, "preview finished and standard shots separately")
+        reuse = True in flags
         group = "aplus" if pilot.startswith("A-PLUS") else "listing"
         selected = [
             key
@@ -1008,6 +1023,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
         ]
         if (
             mode == "smart"
+            and not reuse
             and selected
             and "use_style" in rows[pilot]
             and slots[0] == pilot
@@ -1018,7 +1034,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     else:
         pilot = slots[0]
         selected = []
-    first_is_pilot = slots[0] == pilot
+    first_is_pilot = not reuse and slots[0] == pilot
     multi_pilot = (
         mode == "smart"
         and first_is_pilot
@@ -1033,7 +1049,12 @@ def series(root, slots, mode="smart", provider=None, submit=None):
     for slot in slots:
         req = prepare(root, slot, provider, **options)
         token = req[0]
-        if mode == "smart" and path.exists() and slot.split("~")[0] != pilot:
+        if (
+            not reuse
+            and mode == "smart"
+            and path.exists()
+            and slot.split("~")[0] != pilot
+        ):
             require(
                 req[1].get("visual_anchor") or req[1].get("pilot_review"),
                 "approve pilot first",

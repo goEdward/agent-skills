@@ -461,6 +461,7 @@ def resume(root, *, checkpoint=False):
             for key, versions in history.items()
             if key in slots
             and key != pilot_for(plan, key)
+            and not plan["shots"][key].get("finished")
             and not versions[-1]["anchor"]
             and not versions[-1]["pilot_review"]
         ],

@@ -10,7 +10,7 @@
 
 ## 请求数和尺寸
 
-用户明确要求制作后，按[模板](../templates/aplus.json)创建计划。默认 `aplus` 等同 `aplus full full full`。三屏首轮 3 次请求、6 个交付文件。先按[接口流程](providers.md)单独确认 A+ 首屏的商品还原和两端构图，再并发其余两屏。与 Listing 共用项目预算，不重置次数、不默认增费。后续修改沿用原计划，按图位操作。基础版可用 `aplus --tier basic header three overlay`。发布前核对目标站点的实际模块要求。
+用户明确要求制作后，按[模板](../templates/aplus.json)创建计划。默认 `aplus` 等同 `aplus full full full`。三屏首轮 3 次请求、6 个交付文件。常规制作先按[接口流程](providers.md)单独确认 A+ 首屏的商品还原和两端构图，再并发其余两屏。使用[已确认成图](finished.md)追加 A+ 时用 reuse --aplus，按已授权范围直接做指定屏，仍检查两端裁切。与 Listing 共用项目预算，不重置次数、不默认增费。后续修改沿用原计划，按图位操作。基础版可用 `aplus --tier basic header three overlay`。发布前核对目标站点的实际模块要求。
 
 | 类型 | 用途 | 桌面 | 手机 | 生图画幅 |
 |---|---|---|---|---|

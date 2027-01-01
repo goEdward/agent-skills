@@ -74,7 +74,7 @@ def api_plan(root, slots):
         row.update(
             route="C",
             use_style=False,
-            use_product_pilot=True,
+            use_product_pilot="finished" not in row,
             priority="standard",
             edit="Preserve the product shown in the verified references.",
         )
@@ -117,7 +117,12 @@ def api_series(root, args):
         all(pilot_for(design, s) == pilot for s in slots),
         "preview each group separately",
     )
-    if slots[0] != pilot:
+    reuse = all("finished" in design["shots"][s] for s in slots)
+    require(
+        reuse or not any("finished" in design["shots"][s] for s in slots),
+        "preview finished and standard shots separately",
+    )
+    if slots[0] != pilot and not reuse:
         from recovery import optional
 
         group = "aplus" if pilot.startswith("A-PLUS") else "listing"
@@ -154,7 +159,7 @@ def api_series(root, args):
         alt, alt_spec = profile(fallback)
         require(
             len(slots) == 1
-            and (slots == [pilot] or design["shots"][slots[0]].get("revision"))
+            and (reuse or slots == [pilot] or design["shots"][slots[0]].get("revision"))
             and spec["base_url"] == alt_spec["base_url"]
             and (name, spec["model"]) != (alt, alt_spec["model"]),
             "fallback requires a single pilot or revision on the same relay",
@@ -296,7 +301,7 @@ def api_series(root, args):
         result,
         review_mode=review_mode,
         scope=scope,
-        pilot=pilot,
+        pilot=None if reuse else pilot,
         provider=name,
         model=spec["model"],
         connect_seconds=10,
@@ -525,6 +530,10 @@ def run(args):
                 )
             elif cmd == "scan":
                 result = scan(root)
+            elif cmd == "reuse":
+                from finished import bind
+
+                result = bind(root, args)
             elif cmd == "plan":
                 require(
                     args.kinds
@@ -708,6 +717,7 @@ def run(args):
                     "reserve-switch",
                     "acknowledge",
                     "plan",
+                    "reuse",
                     "aplus",
                     "deliver",
                 ):
@@ -747,6 +757,7 @@ def main(argv=None):
         "scan",
         "status",
         "plan",
+        "reuse",
         "links",
         "ingest",
         "aplus",
@@ -890,6 +901,36 @@ def main(argv=None):
             p.add_argument("slot")
         if cmd in ("review", "repair", "feedback"):
             p.add_argument("version")
+        if cmd == "reuse":
+            target = p.add_mutually_exclusive_group(required=True)
+            target.add_argument(
+                "--kind",
+                nargs="+",
+                choices=(
+                    "main",
+                    "main_lifestyle",
+                    "white",
+                    "lifestyle",
+                    "feature",
+                    "detail",
+                    "dimensions",
+                    "contents",
+                    "comparison",
+                    "interaction",
+                ),
+            )
+            target.add_argument("--aplus", nargs="*", metavar="MODULE")
+            p.add_argument("--tier", choices=("premium", "basic"), default="premium")
+            target.add_argument("--slots", nargs="+")
+            p.add_argument(
+                "--ref", action="append", required=True, metavar="TOKEN_OR_FILE"
+            )
+            p.add_argument("--evidence", required=True)
+            p.add_argument("--upload-to", required=True)
+            p.add_argument("--visible", action="append", default=[])
+            p.add_argument("--new-style", action="store_true")
+            p.add_argument("--native", action="store_true")
+            p.add_argument("--edit")
         if cmd == "plan":
             p.add_argument("kinds", nargs="*")
             p.add_argument("--sequence", action="store_true")

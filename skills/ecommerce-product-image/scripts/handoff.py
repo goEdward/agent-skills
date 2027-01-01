@@ -74,13 +74,20 @@ def storyboard(root, plan, requests):
         inputs = []
         if req.get("edit_source"):
             inputs.append([req["edit_source"]["file"], "edit source"])
-        for key in req["references"]:
+        for index, key in enumerate(req["references"]):
             role = (
                 row.get("source_role", "product identity")
                 if key == row["source"]
                 else row["roles"][key]
             )
-            inputs.append(["input/" + key, role])
+            inputs.append(
+                [
+                    req["finished"]["files"][index]
+                    if req.get("finished")
+                    else "input/" + key,
+                    role,
+                ]
+            )
         if req.get("visual_anchor"):
             anchor = req["visual_anchor"]
             role = {
@@ -98,6 +105,7 @@ def storyboard(root, plan, requests):
                 "scene": row["scene"],
                 "layout": row["layout"],
                 "inputs": inputs,
+                **({"finished": req["finished"]} if req.get("finished") else {}),
                 **({"artwork": req["artwork"]} if req.get("artwork") else {}),
                 **(
                     {"whole_variant_references": req["whole_variant_references"]}
@@ -268,6 +276,10 @@ def handoff(root, tokens, *, confirmation=None, mobile_focus=None, desktop_focus
             )
         # Bind the requested checks to the actual render, even after a plan edit.
         checks = artwork_checks(entry.get("artwork", []))
+        if entry.get("finished"):
+            checks.append(
+                "compare visible product to approved finished references only"
+            )
         if mode == "standard":
             if row["kind"] in ("main", "white", "main_lifestyle", "contents"):
                 checks.append("product, quantity and background")

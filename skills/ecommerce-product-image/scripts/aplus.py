@@ -32,7 +32,7 @@ RATIOS = {
 }
 
 
-def module_plan(root, modules=(), tier="premium", *, separate=False):
+def module_plan(root, modules=(), tier="premium", *, separate=False, append=False):
     catalog = read(HOME / "templates/aplus.json")[tier]
     modules = modules or (
         ["full"] * 3 if tier == "premium" else ["header", "three", "overlay"]
@@ -45,14 +45,18 @@ def module_plan(root, modules=(), tier="premium", *, separate=False):
         "profile changed; review listing before adding A+",
     )
     require(
-        not any(r["kind"] == "a-plus" for r in plan["shots"].values()),
+        append or not any(r["kind"] == "a-plus" for r in plan["shots"].values()),
         "edit existing A+ slots",
     )
     added = {}
     from source_review import primary_sources
 
     sources = primary_sources(s)
-    for group, name in enumerate(modules, 1):
+    prior = {k: r for k, r in plan["shots"].items() if r["kind"] == "a-plus"}
+    require(all(r.get("tier") == tier for r in prior.values()), "keep the same A+ tier")
+    offset = max((int(k[-2:]) for k in prior), default=0)
+    first = 1 + max((r["group"] for r in prior.values()), default=0)
+    for group, name in enumerate(modules, first):
         require(name in catalog, "unknown module for tier")
         tpl = catalog[name]
         shared = not separate and "mobile" in tpl
@@ -61,7 +65,7 @@ def module_plan(root, modules=(), tier="premium", *, separate=False):
                 if device not in tpl or (shared and device == "mobile"):
                     continue
                 size = tpl[device]
-                slot = valid_slot(f"A-PLUS-{len(added) + 1:02}")
+                slot = valid_slot(f"A-PLUS-{offset + len(added) + 1:02}")
                 added[slot] = {
                     "kind": "a-plus",
                     "tier": tier,
@@ -130,6 +134,7 @@ def mobile_only(root, slot):
             "headline",
             "body",
             "alt",
+            "finished",
             "artwork",
             "fact_keys",
             "priority_reference",

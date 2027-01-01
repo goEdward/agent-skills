@@ -97,7 +97,9 @@ Gemini 生成和编辑均走 `/v1beta/models/{model}:generateContent`。Gemini 3
 
 ## 首样复用
 
-Listing 与 A+ 分组确认。新计划默认 `use_product_pilot=true`、`use_style=false`。首样用一至三张获准的商品参考图，优先实拍。余图用一至两张对应原始商品素材，最后附加用户确认的首样。首样用于保持产品外观，不决定商品事实。原始证据和用户更正优先。光线、背景、机位、排版和场景独立设计。仅用户有统一风格要求时给对应余图设置 `use_style=true`。
+[成图复用](finished.md)请求已按图位绑定用户认可的外观。此时 pilot 为空，预览核对 finished.files 顺序和授权，跳过普通首样门槛。提交仍校验完整的请求、来源、版本、授权范围与费用。普通请求和成图复用请求分批执行。
+
+常规制作的 Listing 与 A+ 分组确认。新计划默认 `use_product_pilot=true`、`use_style=false`。首样用一至三张获准的商品参考图，优先实拍。余图用一至两张对应原始商品素材，最后附加用户确认的首样。首样用于保持产品外观，不决定商品事实。原始证据和用户更正优先。光线、背景、机位、排版和场景独立设计。仅用户有统一风格要求时给对应余图设置 `use_style=true`。
 
 - **已获准复用**。在首次核对任务授权时说明选定的首样会发往原服务。用户确认外观且许可覆盖时执行 `confirm-pilot TOKEN --evidence "用户选片与许可依据" --upload-to 原请求的完整HTTPS源站`。命令只登记。预览核对 visual_anchor 的文件、哈希、用途和实际顺序，product 表示外观，product_and_style 兼顾布光。
 - **仅确认或拒绝复用**。用 `confirm-pilot TOKEN --evidence "用户选片依据"` 只登记认可。需要复用的图会在预览时拦截。仅当用户不复用或该图不宜带首样时，给对应余图设 `use_product_pilot=false` 和 `use_style=false`，核对变化后的授权范围。此时 pilot_review 只记标识和哈希。不要把认可画面视为外发许可。

@@ -180,11 +180,22 @@ def validate_batch(root, requests, entries, parallel):
             and info["references"]
             and all(
                 k.startswith(("self_photos/", "supplier_photos/"))
+                or (info.get("finished") and k.startswith("finished/"))
                 for k in info["references"]
             ),
-            "original product photos required",
+            "original product photos required"
+            if "finished" not in row
+            else "verified finished references required",
         )
-        if slot == pilot or (base == pilot and "use_style" in row):
+        if "finished" in row:
+            require(
+                info.get("finished", {}).get("binding") == digest(row["finished"])
+                and all(k.startswith("finished/") for k in info["references"])
+                and not info.get("visual_anchor")
+                and not info.get("pilot_review"),
+                "missing confirmed finished images",
+            )
+        elif slot == pilot or (base == pilot and "use_style" in row):
             declared = [
                 pilot,
                 *[f"{pilot}~{i}" for i in range(2, len(row.get("variants") or []) + 1)],

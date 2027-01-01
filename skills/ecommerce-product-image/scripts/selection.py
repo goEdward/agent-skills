@@ -21,8 +21,9 @@ def recipe(root, plan, slot, token, info):
                 "edit_source",
                 "edit_mask",
                 "artwork",
+                "finished",
             )
-            if k != "artwork" or k in info
+            if k not in ("artwork", "finished") or k in info
         },
         "shot": shot,
         "profile": plan["profile"],
@@ -98,7 +99,13 @@ def verify_selection(root, token, entries, plan, cache):
         mask = row["edit_mask"]
         require(sha(mask_path(root, mask["file"])) == mask["sha256"], "mask changed")
     pilot = entry.get("visual_anchor") or entry.get("pilot_review")
-    if slot != current["pilot"]:
+    if "finished" in row:
+        require(
+            entry.get("finished", {}).get("binding") == digest(row["finished"])
+            and not pilot,
+            "approved source binding changed",
+        )
+    elif slot != current["pilot"]:
         require(pilot, "unconfirmed legacy selection")
     for link in (pilot, entry.get("edit_source")):
         if not link:

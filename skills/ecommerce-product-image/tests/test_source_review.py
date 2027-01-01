@@ -345,6 +345,262 @@ class SourceReview(unittest.TestCase):
             self.assertEqual(len(z.namelist()), 2)
         self.assertEqual(self.send.call_count, 2)
 
+    def reuse(self, ref, *target):
+        return self.cli(
+            "reuse",
+            "--ref",
+            str(ref),
+            "--evidence",
+            "approved appearance private note",
+            "--upload-to",
+            ORIGIN,
+            *target,
+        )
+
+    def empty_reuse(self):
+        for key in (OWN, REF, SIDE):
+            (self.root / "input" / key).unlink()
+        path = self.root.parent / "finished.png"
+        Image.new("RGB", (750, 720), "purple").save(path)
+        return path
+
+    def shoot_reuse(self, slots):
+        for slot in slots:
+            self.t.edit(slot, ready=True, scene="approved view", alt="display")
+        provider = self.profile.return_value[0]
+        self.t.approve_scope(provider, self.spec)
+        args = ["series", *slots, "--provider", provider]
+        peek = self.cli(*args)
+        self.assertIsNone(peek["pilot"])
+        self.assertEqual(len(peek["requests"]), len(slots))
+        for card in read(self.root / peek["storyboard"]):
+            self.assertIn("user-approved finished images", card["prompt"])
+            self.assertNotIn("approved appearance private note", card["prompt"])
+            self.assertTrue(all((self.root / k).is_file() for k, _ in card["inputs"]))
+        return self.cli(*args, "--submit", peek["preview"])["results"]
+
+    def test_reuse_external_gpt_edit_no_photos(self):
+        path = self.empty_reuse()
+        self.profile.return_value = ("gpt_image", self.spec)
+        result = self.reuse(
+            path, "--kind", "lifestyle", "--edit", "replace backdrop with blue"
+        )
+        self.send.assert_not_called()
+        slot = result["slots"][0]
+        self.assertEqual(snapshot(self.root)["facts"], {})
+        row = self.shoot_reuse([slot])[slot]
+        self.assertEqual(self.send.call_args.args[1], "/v1/images/edits")
+        self.assertEqual(self.send.call_args.args[2].count(b'name="image[]"'), 1)
+        self.assertIn(b"replace backdrop with blue", self.send.call_args.args[2])
+        self.assertIn("approved finished", str(row["ready"]["checks_requested"]))
+        self.assertEqual(self.send.call_count, 1)
+
+    def test_reuse_listing_aplus_listing_keeps_previous_recipes(self):
+        self.prepare(own=True)
+        listing = self.design()
+        token = self.pilot(listing)
+        old = read(self.t.file)["shots"]
+        added = self.reuse(token, "--aplus")["slots"]
+        self.assertEqual(len(added), 3)
+        buf = io.BytesIO()
+        Image.new("RGB", (1536, 864), "blue").save(buf, "PNG")
+        inline = self.send.return_value["candidates"][0]["content"]["parts"][0][
+            "inlineData"
+        ]
+        old_payload = inline["data"]
+        inline["data"] = base64.b64encode(buf.getvalue()).decode()
+        result = self.shoot_reuse(added)
+        for slot in added:
+            self.assertEqual(result[slot]["ready"]["mobile"]["size"], [600, 450])
+        source = result[added[1]]["token"]
+        more = self.reuse(source, "--native", "--kind", "main", "detail")["slots"]
+        self.assertEqual(more, ["MAIN", "PT03"])
+        inline["data"] = old_payload
+        other = self.shoot_reuse(more)
+        ledger = read(self.root / "logs/live.json")
+        self.assertEqual(
+            ledger[other["MAIN"]["token"]]["finished"]["files"],
+            [ledger[source]["native_file"]],
+        )
+        self.assertEqual(self.send.call_count, 6)
+        for slot, previous in old.items():
+            self.assertEqual(read(self.t.file)["shots"][slot], previous)
+        archive = handoff(
+            self.root,
+            [token, source, other["PT03"]["token"]],
+            confirmation="user selected",
+        )
+        self.assertTrue(Path(archive["archive"]).is_file())
+        self.assertEqual(self.cli("resume")["unanchored"], [])
+        self.assertEqual(self.reuse(token, "--aplus", "full")["slots"], ["A-PLUS-04"])
+        self.assertEqual(read(self.t.file)["shots"]["A-PLUS-04"]["group"], 4)
+
+    def test_reuse_rechecks_approval_and_candidate(self):
+        self.prepare(own=True)
+        token = self.pilot(self.design())
+        slot = self.reuse(token, "--kind", "white")["slots"][0]
+        self.t.edit(slot, ready=True)
+        self.t.approve_scope("gemini", self.spec)
+        preview = self.cli("generate", slot)
+        self.assertEqual(len(preview["requests"][0]["references"]), 1)
+        decide(self.root, token, "revise", "wrong count")
+        with self.assertRaisesRegex(ValueError, "rejected"):
+            live.series(self.root, [slot], submit=preview["preview"])
+        self.assertEqual(self.send.call_count, 1)
+
+    def test_reuse_rejects_wrong_grant_and_tampered_external(self):
+        path = self.empty_reuse()
+        self.blocked_cli(
+            "confirmation",
+            "reuse",
+            "--ref",
+            str(path),
+            "--evidence",
+            " ",
+            "--upload-to",
+            ORIGIN,
+            "--kind",
+            "main",
+        )
+        self.blocked_cli(
+            "distinct",
+            "reuse",
+            "--ref",
+            str(path),
+            "--ref",
+            str(path),
+            "--evidence",
+            "selected",
+            "--upload-to",
+            ORIGIN,
+            "--kind",
+            "main",
+        )
+        result = self.reuse(path, "--kind", "white", "--new-style")
+        slot = result["slots"][0]
+        self.t.edit(slot, ready=True)
+        self.spec["base_url"] = "https://different.invalid"
+        with self.assertRaisesRegex(ValueError, "consent"):
+            live.prepare(self.root, slot)
+        self.spec["base_url"] = ORIGIN
+        req = live.prepare(self.root, slot)
+        self.assertNotIn("photographic style", req[6])
+        (self.root / req[1]["finished"]["files"][0]).write_bytes(b"altered")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            live.prepare(self.root, slot)
+        self.send.assert_not_called()
+
+    def test_reuse_respects_direction_and_budget(self):
+        path = self.empty_reuse()
+        result = self.reuse(
+            path,
+            "--kind",
+            "detail",
+            "--visible",
+            "pattern",
+            "--visible",
+            "print_direction",
+        )
+        slot = result["slots"][0]
+        self.t.edit(
+            slot,
+            ready=True,
+            artwork=[
+                {
+                    "region": "surface",
+                    "motif": "star",
+                    "source": result["references"][0],
+                    "source_view": "applied",
+                    "target_view": "applied",
+                }
+            ],
+        )
+        self.assertFalse(live.prepare(self.root, slot)[1]["artwork"][0]["mirror"])
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 0
+        save(self.root / "settings.json", cfg)
+        with self.assertRaisesRegex(ValueError, "budget"):
+            live.series(self.root, [slot])
+        self.send.assert_not_called()
+
+    def test_reuse_orders_three_images_and_limits_artwork_to_named_image(self):
+        path = self.empty_reuse()
+        paths = [path.with_name(f"input-{i}.png") for i in (1, 2)]
+        for i, file in enumerate(paths):
+            Image.new("RGB", (640, 640), (15, 10, i)).save(file)
+        result = self.reuse(
+            path,
+            "--ref",
+            str(paths[0]),
+            "--ref",
+            str(paths[1]),
+            "--visible",
+            "2.pattern",
+            "--aplus",
+            "full",
+        )
+        slot = result["slots"][0]
+        item = {
+            "region": "front",
+            "motif": "star",
+            "source": result["references"][0],
+            "source_view": "original",
+            "target_view": "original",
+        }
+        self.t.edit(slot, ready=True, artwork=[item])
+        with self.assertRaisesRegex(ValueError, "trusted exact pattern"):
+            live.prepare(self.root, slot)
+        item["source"] = result["references"][1]
+        self.t.edit(slot, artwork=[item])
+        req = live.prepare(self.root, slot)
+        self.assertEqual(req[1]["artwork"][0]["image"], 2)
+        self.assertEqual(
+            [sha(self.root / k) for k in req[1]["finished"]["files"]],
+            [sha(path), sha(paths[0]), sha(paths[1])],
+        )
+        mobile = self.cli("aplus", "--mobile-only", slot)[0]
+        self.t.edit(mobile, ready=True)
+        self.assertEqual(
+            live.prepare(self.root, mobile)[1]["references"], result["references"]
+        )
+        self.send.assert_not_called()
+
+    def test_reuse_does_not_override_other_shots_or_ordinary_pilot(self):
+        self.prepare(own=True)
+        slots = self.design()
+        path = self.root.parent / "external.png"
+        Image.new("RGB", (512, 512), "teal").save(path)
+        extra = self.reuse(path, "--kind", "detail")["slots"][0]
+        self.t.edit(extra, ready=True)
+        self.blocked_cli("approve pilot", "generate", slots[1])
+        self.blocked_cli("separately", "series", slots[0], extra)
+        self.reuse(path, "--slots", slots[1])
+        self.t.edit(slots[1], ready=True)
+        self.assertFalse(read(self.t.file)["shots"][slots[1]]["use_product_pilot"])
+        self.assertNotIn("finished", read(self.t.file)["shots"][slots[0]])
+        self.send.assert_not_called()
+
+    def test_reuse_basic_and_external_competitor_copy(self):
+        path = self.empty_reuse()
+        slots = self.reuse(path, "--tier", "basic", "--aplus", "header")["slots"]
+        self.assertEqual(read(self.t.file)["shots"][slots[0]]["size"], [970, 600])
+        competitor = self.root / "input/competitor_refs/layout.png"
+        competitor.write_bytes(path.read_bytes())
+        scan(self.root)
+        self.blocked_cli(
+            "competitor or blocked",
+            "reuse",
+            "--ref",
+            str(path),
+            "--evidence",
+            "looks good",
+            "--upload-to",
+            ORIGIN,
+            "--kind",
+            "white",
+        )
+        self.send.assert_not_called()
+
     def demand_project(self):
         cfg = read(self.root / "settings.json")
         cfg["budget"]["max_images_per_task"] = None
