@@ -47,11 +47,10 @@ def shared_reference_slots(shots, requests):
     ]
 
 
-def module_plan(root, modules=(), tier="premium", *, separate=False, append=False):
-    catalog = read(HOME / "templates/aplus.json")[tier]
-    modules = modules or (
-        ["full"] * 3 if tier == "premium" else ["header", "three", "overlay"]
-    )
+def module_plan(root, modules=(), tier="premium", *, separate=False, append=False, outline=False):
+    from aplus_design import design
+
+    items = design(root, modules, tier, separate=separate, outline=outline)
     s = snapshot(root)
     path = root / "analysis/image_plan.json"
     plan = read(path) if path.exists() else {"profile": plan_profile(s), "shots": {}}
@@ -71,10 +70,7 @@ def module_plan(root, modules=(), tier="premium", *, separate=False, append=Fals
     require(all(r.get("tier") == tier for r in prior.values()), "keep the same A+ tier")
     offset = max((int(k[-2:]) for k in prior), default=0)
     first = 1 + max((r["group"] for r in prior.values()), default=0)
-    for group, name in enumerate(modules, first):
-        require(name in catalog, "unknown module for tier")
-        tpl = catalog[name]
-        shared = not separate and "mobile" in tpl
+    for group, (name, tpl, shared, card) in enumerate(items, first):
         for panel in range(1, tpl["count"] + 1):
             for device in ("desktop", "mobile"):
                 if device not in tpl or (shared and device == "mobile"):
@@ -94,8 +90,11 @@ def module_plan(root, modules=(), tier="premium", *, separate=False, append=Fals
                     "route": "E",
                     "source": sources[0] if len(sources) == 1 else "",
                     "roles": {},
-                    "objective": "Show a distinct, verified product benefit.",
-                    "scene": "",
+                    "objective": card.get("takeaway", "Show a distinct, verified product benefit."),
+                    "scene": card.get("visual", ""),
+                    **({"design_layout": card["layout"], "people": card.get("people", "unknown")} if card else {}),
+                    **({"question": card["question"], "evidence": card["evidence"]} if card else {}),
+                    **({"motifs": card["motifs"], "repeat_reason": card.get("repeat_reason", "")} if card.get("motifs") else {}),
                     "layout": s["brief"]["layout"],
                     "mode": "Strict",
                     "edit": "Preserve product geometry and finish.",
@@ -152,6 +151,8 @@ def mobile_only(root, slot):
             "finished",
             "artwork",
             "fact_keys",
+            "design_layout",
+            "people",
             "priority_reference",
             "source_role",
         )

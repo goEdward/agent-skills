@@ -553,20 +553,25 @@ def run(args):
                 result = cache_status(root, links(root, args.urls))
             elif cmd == "ingest":
                 result = ingest(root)
+            elif cmd == "aplus" and args.estimate:
+                from aplus_design import estimate
+
+                require(not args.mobile_only, "estimate new modules only")
+                result = estimate(root, args.modules, args.tier, separate=args.separate, outline=args.outline)
             elif cmd == "aplus":
                 if args.mobile_only:
                     from aplus import mobile_only
 
                     require(
                         not args.modules
-                        and not args.separate
+                        and not args.separate and not args.outline
                         and args.tier == "premium",
                         "choose only one mobile replacement",
                     )
                     slots = mobile_only(root, args.mobile_only)
                 else:
                     slots = module_plan(
-                        root, args.modules, args.tier, separate=args.separate
+                        root, args.modules, args.tier, separate=args.separate, outline=args.outline
                     )
                 result = api_plan(root, slots)
             elif cmd == "proof":
@@ -948,7 +953,10 @@ def main(argv=None):
             p.add_argument("--sequence", action="store_true")
         if cmd == "links":
             p.add_argument("urls", nargs="+")
+        if cmd in ("aplus", "reuse"):
+            p.add_argument("--outline", action="store_true")
         if cmd == "aplus":
+            p.add_argument("--estimate", action="store_true")
             p.add_argument("--tier", choices=("premium", "basic"), default="premium")
             p.add_argument("modules", nargs="*")
             p.add_argument("--separate", action="store_true")

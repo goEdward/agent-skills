@@ -227,7 +227,7 @@ class SourceReview(unittest.TestCase):
     def shared_design(self, *modules):
         self.prepare(own=True)
         self.spec["model"] = "gemini-nano-banana-3"
-        slots = self.cli("aplus", *modules)
+        slots = self.cli("aplus", *(modules or ("full", "full", "full")))
         for slot in slots:
             self.t.edit(slot, ready=True, scene="table", alt="item on table")
         self.t.edit(slots[0], approved_labels=["MATCHING MOMENTS"])
@@ -436,7 +436,7 @@ class SourceReview(unittest.TestCase):
         listing = self.design()
         token = self.pilot(listing)
         old = read(self.t.file)["shots"]
-        added = self.reuse(token, "--aplus")["slots"]
+        added = self.reuse(token, "--aplus", "full", "full", "full")["slots"]
         self.assertEqual(len(added), 3)
         buf = io.BytesIO()
         Image.new("RGB", (1536, 864), "blue").save(buf, "PNG")

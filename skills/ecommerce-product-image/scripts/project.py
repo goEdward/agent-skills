@@ -995,6 +995,32 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
             data += "\nVerified product identity: " + json.dumps(
                 core, ensure_ascii=False
             )
+    if row.get("design_layout"):
+        data += (
+            f"\nA+ layout: {row['design_layout']}. Make the benefit visible, preserve exact variety and quantity."
+            " Never clone motifs as filler. Repeat only to show a verified pairing or quantity."
+        )
+        if not row.get("shared_mobile"):
+            data += (" Recompose for mobile with a clear focal point. Stack steps or use a compact grid. Keep labels large."
+                     if row["device"] == "mobile" else
+                     " Use the wide desktop frame with large evidence and short readable labels.")
+            data += " Keep all key content inside the center 90% of both dimensions."
+        if row.get("motifs"):
+            data += "\nShow exactly these listed motifs, each once unless the verified repetition below applies: " + json.dumps(row["motifs"], ensure_ascii=False) + "."
+            if row.get("repeat_reason"):
+                data += " Verified repetition: " + row["repeat_reason"] + "."
+    if row.get("design_layout"):
+        data += (
+            f"\nA+ layout: {row['design_layout']}. Make the benefit visible, preserve exact variety and quantity."
+            " Never clone motifs as filler. Repeat only to show a verified pairing or quantity."
+        )
+        if not row.get("shared_mobile"):
+            data += (
+                " Recompose for mobile with a clear focal point. Stack steps or use a compact grid. Keep labels large."
+                if row["device"] == "mobile"
+                else " Use the wide desktop frame with large evidence and short readable labels."
+            )
+            data += " Keep all key content inside the center 90% of both dimensions."
     if row.get("shared_mobile"):
         data += (
             "\nCreate one premium 16:9 A+ master image for both the 1464x600 desktop crop and 600x450 mobile crop."

@@ -116,6 +116,7 @@ def bind(root, args):
     from source_review import VISIBLE
 
     require(args.evidence.strip(), "record user confirmation of finished appearance")
+    require(not args.outline or args.aplus is not None, "use outline with --aplus")
     require(1 <= len(args.ref) <= 3, "select one to three finished images")
     visible = [[] for _ in args.ref]
     for item in args.visible:
@@ -138,6 +139,7 @@ def bind(root, args):
         args.tier == "premium" or args.aplus is not None,
         "choose an A+ tier only for A+ modules",
     )
+    require(not args.outline or args.aplus is not None, "use outline with --aplus")
     valid_origin(args.upload_to)
     refs = [register(root, ref, args.upload_to, args.native) for ref in args.ref]
     keys = ["finished/" + item["sha256"] for item in refs]
@@ -162,7 +164,7 @@ def bind(root, args):
     else:
         bootstrap(root)
         if args.aplus is not None:
-            slots = module_plan(root, args.aplus, args.tier, append=True)
+            slots = module_plan(root, args.aplus, args.tier, append=True, outline=args.outline)
         else:
             slots = plan(root, args.kind, append=True)
         api_plan(root, slots)

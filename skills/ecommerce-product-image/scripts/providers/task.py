@@ -235,6 +235,7 @@ def usage(root):
         "used": len(entries),
         "limit": limit,
         "remaining": max(0, min(remaining)) if remaining else None,
+        "available": max(0, min(remaining)) if remaining else (None if mode in ("on_demand", "legacy_unlimited") else 0),
         "unknown": unknown,
     }
 

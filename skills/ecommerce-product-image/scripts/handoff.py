@@ -312,6 +312,11 @@ def handoff(
                 "format": fmt,
                 "quality": quality,
                 "sha256": sha(out),
+                **(
+                    {"amazon_ai_people_label": "Select Amazon A+ AI-generated people disclosure"}
+                    if row.get("people") == "synthetic"
+                    else {}
+                ),
             }
         )
         files[-1].update(

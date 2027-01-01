@@ -1449,6 +1449,50 @@ class Studio(unittest.TestCase):
         self.assertEqual(plan(self.root, ["main"]), ["MAIN"])
         self.assertIn(slots[0], read(self.file)["shots"])
 
+    def test_aplus_default_four_and_local_estimate(self):
+        from aplus_design import estimate
+
+        self.bind()
+        self.assertEqual(estimate(self.root, [], "premium")["requests_by_module"], [1] * 4)
+        result = estimate(self.root, ["full", "full", "full"], "premium", separate=True)
+        self.assertEqual(result["first_pass_requests"], 6)
+        self.assertEqual(result["files"], 6)
+        self.assertFalse(result["submitted"])
+        self.assertNotIn("A-PLUS-01", read(self.file)["shots"])
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 2
+        save(self.root / "settings.json", cfg)
+        short = estimate(self.root, ["full", "full", "full"], "premium")
+        self.assertEqual(short["gap"], 1)
+        self.assertFalse(short["submitted"])
+
+    def test_aplus_outline_recomposes_risky_panels_and_checks_motifs(self):
+        from aplus import module_plan
+
+        self.bind()
+        rows = [
+            {"question": "What is included?", "takeaway": "Five different items",
+             "evidence": "approved five-item photo", "visual": "spread of five designs",
+             "layout": "spread", "motifs": ["heart", "bow", "puppy", "camera", "strawberry"]},
+            {"question": "How to apply?", "takeaway": "Four simple steps",
+             "evidence": "verified application instructions", "visual": "numbered steps",
+             "layout": "steps", "people": "none"},
+        ]
+        save(self.root / "analysis/aplus-outline.json", rows)
+        slots = module_plan(self.root, outline=True)
+        self.assertEqual(len(slots), 4)
+        plan_data = read(self.file)["shots"]
+        self.assertEqual([plan_data[s]["device"] for s in slots], ["desktop", "mobile", "desktop", "mobile"])
+        self.assertTrue(all(not plan_data[s].get("shared_mobile") for s in slots))
+        self.edit(slots[0], ready=True, alt="five distinct motifs")
+        text = prompt(self.root, slots[0], *job(self.root, slots[0]))
+        self.assertIn("Never clone motifs as filler", text)
+        self.assertIn("strawberry", text)
+        rows[0]["motifs"][-1] = "heart"
+        save(self.root / "analysis/aplus-outline.json", rows)
+        with self.assertRaisesRegex(ValueError, "repeated motifs"):
+            module_plan(self.root, outline=True, append=True)
+
     def test_live_variants_multi_photo_wide(self):
         import base64
         import json

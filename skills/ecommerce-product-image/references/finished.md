@@ -15,7 +15,7 @@
 
 | 需求 | 子命令示例 |
 |---|---|
-| 用认可的主图做高级 A+ 三屏 | `reuse --ref TOKEN --aplus --evidence "用户已确认这张商品外观" --upload-to ORIGIN` |
+| 用认可的主图做高级 A+ 四屏 | `reuse --ref TOKEN --aplus --evidence "用户已确认这张商品外观" --upload-to ORIGIN` |
 | 用认可的 A+ 原生画面补两张副图 | `reuse --ref TOKEN --native --kind lifestyle detail --evidence "用户确认完整母图" --upload-to ORIGIN` |
 | 用外部成图只替换背景 | `reuse --ref FILE --kind lifestyle --edit "Replace the background with pale linen" --evidence "用户指定该成图为准确底图" --upload-to ORIGIN` |
 | 为尚未提交的单屏另选两张图 | `reuse --ref FILE1 --ref FILE2 --slots A-PLUS-02 --visible 2.pattern --evidence "两张均为已认可同款" --upload-to ORIGIN` |
