@@ -94,6 +94,50 @@ class ProductFlow(unittest.TestCase):
         with self.assertRaises(ValueError):
             note_image(self.root, key, ["shape=round"], [], "front")
 
+    def test_on_demand_shared_grant_honors_local_limits_and_stop(self):
+        from providers.preflight import within_budget
+
+        child = self.root / "versions" / "r2" / self.root.name
+        init(child)
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            task.set_on_demand(self.root, " ")
+        with self.assertRaisesRegex(ValueError, "original project"):
+            task.set_on_demand(child, "child")
+        self.assertEqual(task.usage(child)["budget_mode"], "unconfirmed")
+        task.set_on_demand(self.root, "one project without a count cap")
+        self.assertFalse(read(self.root / "settings.json")["allow_upload"])
+        self.assertTrue(within_budget(child, 100))
+        task.check_batch(child, [("a", {"slot": "PT01"})])
+        task.account(child, persist=True)
+        cfg = read(child / "settings.json")
+        cfg["budget"]["max_images_per_task"] = 1
+        save(child / "settings.json", cfg)
+        self.assertEqual(task.usage(child)["remaining"], 1)
+        self.assertFalse(within_budget(child, 2))
+        with self.assertRaisesRegex(ValueError, "version request budget"):
+            task.check_batch(child, [(k, {"slot": "PT01"}) for k in "ab"])
+        task.set_on_demand(self.root, None)
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            task.check_batch(child, [("a", {"slot": "PT01"})])
+
+    def test_on_demand_never_supersedes_money_or_shared_count_limit(self):
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_cost_per_task"] = 1
+        save(self.root / "settings.json", cfg)
+        with self.assertRaisesRegex(ValueError, "monetary"):
+            task.set_on_demand(self.root, "test")
+        child = self.root / "versions" / "r2" / self.root.name
+        init(child)
+        with self.assertRaisesRegex(ValueError, "monetary"):
+            task.check_batch(child, [("t", {"slot": "MAIN"})])
+        cfg["budget"].update(max_images_per_task=1, max_cost_per_task=None)
+        save(self.root / "settings.json", cfg)
+        task.account(child, persist=True)
+        cfg["budget"]["max_images_per_task"] = None
+        save(self.root / "settings.json", cfg)
+        with self.assertRaisesRegex(ValueError, "fixed request limit"):
+            task.set_on_demand(self.root, "test")
+
     def test_parent_and_ledger_cannot_raise_each_other(self):
         parent = self.root
         cfg = read(parent / "settings.json")

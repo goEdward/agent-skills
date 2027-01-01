@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from project import asset, config, digest, job, prompt, read, require, save, sha
 
 from providers import image_budget, masks
-from providers.task import account, check_batch, task_lock
+from providers.task import account, check_batch, check_cost_limits, task_lock
 
 PRIVATE = Path.home() / ".config" / "agent-secrets" / "ecommerce-product-image"
 
@@ -739,6 +739,10 @@ def execute(root, request, *, permit=None):
         result["action"] = (
             "STOP: verify receipt and charges before continuing; do not replay"
         )
+        if isinstance(exc, ProviderError) and exc.args[0] == 402:
+            result["action"] = (
+                "STOP: check provider balance and billing before any new request. Do not replay."
+            )
         if isinstance(exc, ProviderError) and exc.args[0] == 413:
             result["action"] = (
                 "STOP: provider HTTP 413; check billing and lower the encoded body limit"
@@ -814,8 +818,8 @@ def dispatch(root, requests, entries, parallel):
             )
     from providers.preflight import validate_batch
 
-    validate_batch(root, requests, entries, parallel)
     with task_lock(root):
+        validate_batch(root, requests, entries, parallel)
         check_batch(root, requests)
         plan_path = root / "analysis/image_plan.json"
         if plan_path.exists():
@@ -839,10 +843,7 @@ def dispatch(root, requests, entries, parallel):
 def _run_waves(root, requests, entries, parallel, *, permit=None):
     require(permit is _CHECKED, "batch preflight required")
     cfg = config(root)["budget"]
-    require(
-        all(cfg[k] is None for k in ("max_cost_per_image", "max_cost_per_task")),
-        "cannot guarantee monetary limits",
-    )
+    check_cost_limits(cfg)
     limit = cfg["max_images_per_task"]
     require(
         limit is None or len(entries) + len(requests) <= limit, "image budget exhausted"
@@ -1046,7 +1047,7 @@ def series(root, slots, mode="smart", provider=None, submit=None):
 
     require(
         within_budget(root, len(entries) + len(pending)),
-        "set sufficient image budget including reserve",
+        "image budget not authorized or exhausted including reserve. Stop and report the gap",
     )
     check_batch(root, pending)
     parallel, reasons = image_budget.batch_width(pending, entries, parallel)

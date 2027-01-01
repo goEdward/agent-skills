@@ -4,7 +4,7 @@ import base64
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -153,6 +153,126 @@ class SourceReview(unittest.TestCase):
         return self.cli("series", *slots, "--submit", first["preview"])["results"][
             slots[0]
         ]["token"]
+
+    def blocked_cli(self, message, *args):
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as stop,
+        ):
+            product.main(["-p", str(self.root), *args])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn(message, err.getvalue())
+        return json.loads(out.getvalue()) if out.getvalue() else None
+
+    def demand_project(self):
+        cfg = read(self.root / "settings.json")
+        cfg["budget"]["max_images_per_task"] = None
+        save(self.root / "settings.json", cfg)
+        self.prepare()
+        self.classify()
+        slot = self.design()[0]
+        first = self.cli("resume")["first_pass"]
+        self.assertEqual(first["recommended"], "on_demand")
+        self.assertEqual(first["fixed_options"], [2, 4])
+        self.blocked_cli("budget", "generate", slot)
+        result = self.cli("on-demand", "--evidence", "explicit uncapped project only")
+        self.assertEqual(result["budget_mode"], "on_demand")
+        self.assertIsNone(self.cli("resume")["first_pass"])
+        self.send.assert_not_called()
+        return slot
+
+    def test_on_demand_requires_exact_user_batch_and_survives_revisions(self):
+        slot = self.demand_project()
+        approval = self.t.a / "approval.json"
+        for index in range(3):
+            if index:
+                self.t.edit(
+                    slot, scene=f"new view {index}", redesign_reason="user requested"
+                )
+            self.t.approve_scope("gemini", self.spec)
+            batch = self.cli("series", slot, "--brief")
+            self.assertIsNone(batch["after_batch_remaining"])
+            self.assertEqual(batch["task"]["used"], index)
+            self.assertEqual(batch["requested_tokens"], [batch["requests"][0]["token"]])
+            base = read(approval)
+            save(approval, dict(base, requested_tokens=batch["requested_tokens"]))
+            self.blocked_cli(
+                "explicit user request", "series", slot, "--submit", batch["preview"]
+            )
+            save(
+                approval,
+                dict(base, user_request="one picture", requested_tokens=["wrong"]),
+            )
+            self.blocked_cli(
+                "explicitly requested", "series", slot, "--submit", batch["preview"]
+            )
+            self.assertEqual(self.send.call_count, index)
+            save(
+                approval,
+                dict(
+                    base,
+                    user_request="one picture",
+                    requested_tokens=batch["requested_tokens"],
+                ),
+            )
+            result = self.cli("series", slot, "--submit", batch["preview"])
+            self.assertEqual(result["results"][slot]["status"], "candidate")
+            self.assertNotIn("explicit uncapped project", str(self.send.call_args))
+            self.assertNotIn("one picture", str(self.send.call_args))
+        self.t.edit(slot, scene="another shot")
+        self.blocked_cli("reached 3", "generate", slot)
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_on_demand_stop_invalidates_pending_approval_even_after_reactivation(self):
+        slot = self.demand_project()
+        self.t.approve_scope("gemini", self.spec)
+        batch = self.cli("generate", slot)
+        approval = self.t.a / "approval.json"
+        save(
+            approval,
+            dict(
+                read(approval),
+                user_request="make one",
+                requested_tokens=batch["requested_tokens"],
+                unlimited_requests="legacy",
+            ),
+        )
+        self.assertEqual(self.cli("on-demand", "--stop")["budget_mode"], "stopped")
+        self.assertIn("stop paid", self.cli("resume")["next"])
+        self.blocked_cli("budget", "generate", slot)
+        self.cli("on-demand", "--evidence", "re-authorized uncapped project")
+        self.blocked_cli(
+            "confirm product", "generate", slot, "--submit", batch["preview"]
+        )
+        self.send.assert_not_called()
+
+    def test_on_demand_preserves_fixed_limits_and_stops_on_payment_error(self):
+        self.blocked_cli(
+            "fixed request limit", "on-demand", "--evidence", "never raise the cap"
+        )
+        self.assertEqual(
+            read(self.root / "settings.json")["budget"]["max_images_per_task"], 10
+        )
+        slot = self.demand_project()
+        self.t.approve_scope("gemini", self.spec)
+        batch = self.cli("generate", slot)
+        approval = self.t.a / "approval.json"
+        save(
+            approval,
+            dict(
+                read(approval),
+                user_request="make one",
+                requested_tokens=batch["requested_tokens"],
+            ),
+        )
+        self.send.side_effect = live.ProviderError(402, "payment required")
+        result = self.blocked_cli("", "generate", slot, "--submit", batch["preview"])
+        self.assertIn("balance", result["results"][slot]["action"])
+        self.assertEqual(result["task"]["unknown"], 1)
+        self.t.edit(slot, scene="new view")
+        self.blocked_cli("reconcile", "generate", slot)
+        self.assertEqual(self.send.call_count, 1)
 
     def test_artwork_uses_evidence_and_render_checks_survive_revisions(self):
         self.prepare()

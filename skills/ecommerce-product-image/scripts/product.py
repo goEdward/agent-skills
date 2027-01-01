@@ -19,7 +19,7 @@ from providers.live import (
     reserve_switch,
     series,
 )
-from providers.task import usage
+from providers.task import demand_grant, set_on_demand, usage
 from references_inbox import cache_status, ingest, links
 from studio import check, render
 from workflow import best, export, repair, review_version, simulate
@@ -280,6 +280,10 @@ def api_series(root, args):
                 row["handoff_error"] = str(exc)
     task = usage(root)
     if result.get("requests"):
+        if demand_grant(root):
+            result["requested_tokens"] = [row["token"] for row in result["requests"]]
+            if backup:
+                result["fallback_requested_tokens"] = [backup["request"]["token"]]
         count = len(result["requests"])
         remaining = task["remaining"]
         result["after_batch_remaining"] = (
@@ -417,7 +421,9 @@ def run(args):
         require(state["sku"] == root.name, "SKU mismatch")
         key = getattr(args, "slot", getattr(args, "version", "project"))
         try:
-            if cmd == "resume":
+            if cmd == "on-demand":
+                result = set_on_demand(root, args.evidence)
+            elif cmd == "resume":
                 from recovery import resume
 
                 result = resume(root)
@@ -697,6 +703,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd in (
         "init",
+        "on-demand",
         "resume",
         "restore",
         "preview",
@@ -732,6 +739,17 @@ def main(argv=None):
         "feedback",
     ):
         p = sub.add_parser(cmd)
+        if cmd == "on-demand":
+            action = p.add_mutually_exclusive_group(required=True)
+            action.add_argument(
+                "--evidence",
+                help="Explicit user consent for this project without a request cap",
+            )
+            action.add_argument(
+                "--stop",
+                action="store_true",
+                help="Stop on-demand generation for all versions",
+            )
         if cmd == "restore":
             p.add_argument("token")
         if cmd == "resume":

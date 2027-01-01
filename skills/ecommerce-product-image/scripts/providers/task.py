@@ -4,6 +4,7 @@ import os
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from project import config, read, require, save
 
@@ -32,6 +33,71 @@ def task_lock(root):
         yield
     finally:
         path.unlink(missing_ok=True)
+
+
+def demand_grant(root):
+    """Only the original project owns the grant. Versions never copy it."""
+    parent = task_root(root)
+    path = parent / "analysis/on_demand.json"
+    if not path.exists():
+        return None
+    grant = read(path)
+    require(
+        isinstance(grant, dict)
+        and grant.get("sku") == parent.name
+        and isinstance(grant.get("id"), str)
+        and grant["id"].strip()
+        and type(grant.get("active")) is bool
+        and isinstance(grant.get("evidence"), str)
+        and grant["evidence"].strip(),
+        "invalid project budget authorization",
+    )
+    return grant
+
+
+def set_on_demand(root, evidence=None):
+    """Record explicit consent or stop, without changing existing limits or rights."""
+    require(root == task_root(root), "manage budget in the original project")
+    with task_lock(root):
+        previous = demand_grant(root)
+        if evidence is None:
+            require(previous and previous["active"], "no active on-demand grant")
+            grant = dict(previous, active=False)
+        else:
+            require(evidence.strip(), "record explicit project consent")
+            require(not previous or not previous["active"], "already on demand")
+            _, limit = account(root)
+            require(limit is None, "keep existing fixed request limit")
+            check_cost_limits(config(root)["budget"])
+            grant = {
+                "sku": root.name,
+                "id": uuid4().hex,
+                "active": True,
+                "evidence": evidence.strip(),
+            }
+        save(root / "analysis/on_demand.json", grant)
+    return usage(root)
+
+
+def check_cost_limits(*budgets):
+    require(
+        all(
+            b.get(k) is None
+            for b in budgets
+            for k in ("max_cost_per_image", "max_cost_per_task")
+        ),
+        "cannot guarantee monetary limits",
+    )
+
+
+def unlimited_allowed(root):
+    grant = demand_grant(root)
+    if grant is not None:
+        return grant["active"]
+    # Legacy permission is local to the version in which it was granted.
+    path = root / "analysis/approval.json"
+    reason = read(path).get("unlimited_requests") if path.is_file() else None
+    return isinstance(reason, str) and bool(reason.strip())
 
 
 def position(root, slot):
@@ -152,7 +218,17 @@ def usage(root):
         for n, used in ((limit, len(entries)), (local, local_used))
         if n is not None
     ]
+    grant = demand_grant(root)
+    if grant and not grant["active"]:
+        mode = "stopped"
+    elif remaining:
+        mode = "fixed"
+    elif grant:
+        mode = "on_demand"
+    else:
+        mode = "legacy_unlimited" if unlimited_allowed(root) else "unconfirmed"
     return {
+        "budget_mode": mode,
         "version_limit": local,
         "version_used": local_used,
         "request_timing": timing,
@@ -166,7 +242,11 @@ def usage(root):
 def check_batch(root, requests):
     entries, limit = account(root)
     cfg = config(root)
-    budgets = (cfg["budget"], config(task_root(root))["budget"])
+    parent_cfg = config(task_root(root))
+    budgets = (cfg["budget"], parent_cfg["budget"])
+    check_cost_limits(*budgets)
+    grant = demand_grant(root)
+    require(not grant or grant["active"], "on-demand generation stopped")
     reserves = [b.get("reserve_images", 0) for b in budgets]
     require(all(type(n) is int and n >= 0 for n in reserves), "invalid reserve")
     reserve = max(reserves)
@@ -179,16 +259,14 @@ def check_batch(root, requests):
             "version request budget exhausted",
         )
     if limit is None and task_root(root) != root:
-        approval = task_root(root) / "analysis/approval.json"
         require(
-            approval.exists()
-            and str(read(approval).get("unlimited_requests") or "").strip(),
+            unlimited_allowed(task_root(root)),
             "set an explicit shared task limit before creating a new version",
         )
     require(
         limit is None
         or (type(limit) is int and len(entries) + len(requests) + reserve <= limit),
-        f"shared request budget {len(entries)}/{limit}; check outstanding charges before extending",
+        f"shared request budget {len(entries)}/{limit}. Stop and report the gap",
     )
     require(
         not any(
@@ -208,7 +286,10 @@ def check_batch(root, requests):
         if r.get("status") == "candidate"
     )
     cap = 1 + min(
-        2, cfg.get("max_rework", 2), cfg["budget"].get("max_retries_per_image", 2)
+        2,
+        cfg.get("max_rework", 2),
+        parent_cfg.get("max_rework", 2),
+        *(b.get("max_retries_per_image", 2) for b in budgets),
     )
     grants = {r.get("edit_grant") for r in entries.values()}
     for token, info, *_ in requests:

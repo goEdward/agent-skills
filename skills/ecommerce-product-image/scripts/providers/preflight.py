@@ -4,6 +4,8 @@ import re
 
 from project import config, digest, read, require
 
+from providers.task import demand_grant, unlimited_allowed
+
 
 def scope(root, name, spec):
     plan = read(root / "analysis/image_plan.json")
@@ -16,6 +18,9 @@ def scope(root, name, spec):
         spec["base_url"],
         cfg["budget"],
     ]
+    grant = demand_grant(root)
+    if grant:
+        data.append(["on_demand", grant["id"], grant["active"]])
     if "max_request_bytes" in cfg:
         data.append(
             [
@@ -91,11 +96,7 @@ def within_budget(root, total):
         return total + reserve <= limit
     if limit is not None:
         return False
-    permission = root / "analysis/approval.json"
-    if not permission.is_file():
-        return False
-    reason = read(permission).get("unlimited_requests")
-    return isinstance(reason, str) and bool(reason.strip())
+    return unlimited_allowed(root)
 
 
 def validate_batch(root, requests, entries, parallel):
@@ -120,15 +121,24 @@ def validate_batch(root, requests, entries, parallel):
     approval_file = root / "analysis/approval.json"
     require(approval_file.exists(), "missing approval")
     approval = read(approval_file)
+    grant = demand_grant(root)
+    if grant:
+        basis = approval.get("user_request")
+        require(
+            grant["active"] and isinstance(basis, str) and basis.strip(),
+            "record the explicit user request for this batch",
+        )
+        tokens = [r[0] for r in requests]
     cache = {}
     for req in requests:
         token, info, spec, endpoint, _, size, text, _ = req
         name, current = profile(selector(info))
+        current_scope = scope(root, name, current)
         require(
             (
-                approval.get("scope") == scope(root, name, current)
+                approval.get("scope") == current_scope
                 or (
-                    approval.get("fallback_scope") == scope(root, name, current)
+                    approval.get("fallback_scope") == current_scope
                     and approval.get("fallback_consent")
                     and len(requests) == 1
                     and approval.get("fallback_preview")
@@ -151,6 +161,16 @@ def validate_batch(root, requests, entries, parallel):
             ),
             "approval changed",
         )
+        if grant:
+            key = (
+                "requested_tokens"
+                if approval.get("scope") == current_scope
+                else "fallback_requested_tokens"
+            )
+            require(
+                approval.get(key) == tokens,
+                "submit only the explicitly requested images",
+            )
         slot = info["slot"]
         base = slot.split("~")[0]
         row = plan["shots"][base]

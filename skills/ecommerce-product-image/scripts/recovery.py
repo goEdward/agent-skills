@@ -412,6 +412,11 @@ def resume(root, *, checkpoint=False):
     from providers.task import usage
 
     task = usage(root)
+    if next_action == "check approval before generation":
+        if task["budget_mode"] == "stopped" or task["remaining"] == 0:
+            next_action = "stop paid requests and report remaining work"
+        elif task["budget_mode"] == "on_demand":
+            next_action = "check only the requested images and existing permissions"
     planned = sum(len(directions(row)) for row in plan.get("shots", {}).values())
     summary = {
         "preview_budget": preview_usage(root),
@@ -420,10 +425,10 @@ def resume(root, *, checkpoint=False):
         "reconfirm_pilots": reconfirm,
         "first_pass": {
             "planned": planned,
-            "suggested_total": planned,
-            "optional_with_two_shared_revisions": planned + 2,
+            "recommended": "on_demand",
+            "fixed_options": [planned, planned + 2],
         }
-        if not task["used"] and planned
+        if not task["used"] and planned and task["budget_mode"] == "unconfirmed"
         else None,
         "task": task,
         "working": working,
