@@ -997,10 +997,20 @@ def prompt(root, slot, s, row, *, resolved_copy=None):
             )
     if row.get("shared_mobile"):
         data += (
-            "\nCreate ONE continuous 16:9 photograph. It must work as both a 1464x600 desktop crop and a 600x450 mobile crop."
-            " Keep the product, interaction and essential details within the central 70% of width and 68% of height."
-            " Extend the setting naturally to every edge. No panels, crop marks, borders or added text."
+            "\nCreate one premium 16:9 A+ master image for both the 1464x600 desktop crop and 600x450 mobile crop."
+            " Compose an editorial product campaign, with one dominant visual idea, deliberate depth, confident scale and polished art direction."
+            " Make the benefit visible in the product arrangement or action. Respect verified quantities and variety."
+            " Do not fill space by cloning samples or inventing variants. Repeat only to demonstrate a supported quantity or pairing."
+            " Keep the complete visual evidence within the central 70% of width and 68% of height."
+            " Extend color and atmosphere to every edge. Avoid mockup frames, crop marks and generic stock scenes."
         )
+        if labels:
+            data += (
+                " Typeset only the approved labels once each. Preserve spelling and punctuation."
+                " Keep all words inside the central 60% width and 55% height, beside the evidence, away from the top and bottom."
+            )
+        elif not row.get("revision"):
+            data += " Do not add text, watermark or overlays."
     if labels:
         from market_units import market_code
 

@@ -235,6 +235,12 @@ def api_series(root, args):
         from handoff import storyboard
 
         result["storyboard"] = storyboard(root, design, result["requests"])
+        if reuse and not args.submit:
+            from aplus import shared_reference_slots
+
+            repeated = shared_reference_slots(design["shots"], result["requests"])
+            if repeated:
+                result["aplus_reference_review"] = repeated
     if result.get("requests") and getattr(args, "brief", False):
         local = "prompts/series-" + result["preview"] + ".json"
         save(root / local, result["requests"])

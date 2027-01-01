@@ -230,6 +230,7 @@ class SourceReview(unittest.TestCase):
         slots = self.cli("aplus", *modules)
         for slot in slots:
             self.t.edit(slot, ready=True, scene="table", alt="item on table")
+        self.t.edit(slots[0], approved_labels=["MATCHING MOMENTS"])
         self.t.approve_scope("gemini", self.spec)
         buf = io.BytesIO()
         frame = Image.new("RGB", (1920, 1080), "green")
@@ -251,6 +252,9 @@ class SourceReview(unittest.TestCase):
         self.assertEqual(preview["new_requests_this_wave"], 1)
         request = read(self.root / preview["storyboard"])[0]
         self.assertIn("central 70%", request["prompt"])
+        self.assertIn("premium 16:9 A+ master image", request["prompt"])
+        self.assertIn("one dominant visual idea", request["prompt"])
+        self.assertIn("MATCHING MOMENTS", request["prompt"])
         self.assertEqual(request["requested_size"], [2720, 1530])
         self.assertEqual(request["mobile_target"], [600, 450])
         first = self.cli("series", *slots, "--submit", preview["preview"])["results"][
@@ -383,6 +387,29 @@ class SourceReview(unittest.TestCase):
             self.assertNotIn("approved appearance private note", card["prompt"])
             self.assertTrue(all((self.root / k).is_file() for k, _ in card["inputs"]))
         return self.cli(*args, "--submit", peek["preview"])["results"]
+
+    def test_review_one_reference_across_aplus_modules(self):
+        slots = self.reuse(self.empty_reuse(), "--aplus", *["full"] * 4)["slots"]
+        for slot in slots:
+            self.t.edit(slot, ready=True, scene="product view", alt="display")
+        preview = self.cli("series", *slots)
+        self.assertEqual(preview["aplus_reference_review"], [slots])
+        for card in read(self.root / preview["storyboard"]):
+            self.assertNotIn("tattoo", card["prompt"].lower())
+            self.assertIn("cloning samples", card["prompt"])
+            self.assertNotIn("approved headline", card["prompt"])
+        self.assertNotIn("aplus_reference_review", self.cli("series", slots[0]))
+        self.send.assert_not_called()
+
+    def test_same_module_frames_do_not_trigger_reference_review(self):
+        from aplus import shared_reference_slots
+
+        shots = {s: {"kind": "a-plus", "group": 1} for s in ("one", "two")}
+        requests = [{"slot": s, "references": ["shared"]} for s in shots]
+        self.assertEqual(shared_reference_slots(shots, requests), [])
+        shots["two"]["group"] = 2
+        requests[1]["references"] = ["different"]
+        self.assertEqual(shared_reference_slots(shots, requests), [])
 
     def test_reuse_external_gpt_edit_no_photos(self):
         path = self.empty_reuse()

@@ -32,6 +32,21 @@ RATIOS = {
 }
 
 
+def shared_reference_slots(shots, requests):
+    """Flag a single shared input across different modules for offline planning."""
+    groups = {}
+    for req in requests:
+        row = shots[req["slot"].split("~")[0]]
+        refs = req.get("references", [])
+        if row["kind"] == "a-plus" and len(refs) == 1:
+            groups.setdefault(refs[0], {}).setdefault(row["group"], []).append(req["slot"])
+    return [
+        [slot for slots in modules.values() for slot in slots]
+        for modules in groups.values()
+        if len(modules) > 1
+    ]
+
+
 def module_plan(root, modules=(), tier="premium", *, separate=False, append=False):
     catalog = read(HOME / "templates/aplus.json")[tier]
     modules = modules or (
