@@ -275,7 +275,7 @@ class Contracts(unittest.TestCase):
         docs = (root / "references/recovery.md").read_text()
         self.assertEqual(defaults["max_request_bytes"], 12_000_000)
         self.assertEqual(defaults["budget"]["max_parallel_requests"], 8)
-        self.assertEqual(manifest["version"], "0.21.0")
+        self.assertEqual(manifest["version"], "0.22.0")
         self.assertEqual(defaults["review_mode"], "quick")
         self.assertIn("不改动 Codex 全局 Token 设置", docs)
         self.assertIn("20000000", docs)

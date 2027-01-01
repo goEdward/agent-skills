@@ -189,7 +189,15 @@ def crop_copy(root, token, entry, name, device, focus=None):
     return result
 
 
-def handoff(root, tokens, *, confirmation=None, mobile_focus=None, desktop_focus=None):
+def handoff(
+    root,
+    tokens,
+    *,
+    confirmation=None,
+    mobile_focus=None,
+    desktop_focus=None,
+    checks=False,
+):
     """Show exact tokens only. Never infer user approval from a successful render."""
     from selection import pilot_mismatches, verify_selection
 
@@ -198,6 +206,8 @@ def handoff(root, tokens, *, confirmation=None, mobile_focus=None, desktop_focus
     decisions = optional(root, "analysis/decisions.json")
     mode = config(root).get("review_mode", "quick")
     require(mode in ("quick", "standard", "strict"), "invalid review_mode")
+    # A one-off checklist never changes project settings or weakens strict review.
+    review = "standard" if checks and mode == "quick" else mode
     pack = confirmation is not None
     require(not pack or confirmation.strip(), "record user selection first")
     require(not pack or mode != "strict", "strict mode requires board and deliver")
@@ -275,27 +285,29 @@ def handoff(root, tokens, *, confirmation=None, mobile_focus=None, desktop_focus
                 },
             )
         # Bind the requested checks to the actual render, even after a plan edit.
-        checks = artwork_checks(entry.get("artwork", []))
-        if entry.get("finished"):
-            checks.append(
+        requested = (
+            artwork_checks(entry.get("artwork", [])) if review != "quick" else []
+        )
+        if review != "quick" and entry.get("finished"):
+            requested.append(
                 "compare visible product to approved finished references only"
             )
-        if mode == "standard":
+        if review == "standard":
             if row["kind"] in ("main", "white", "main_lifestyle", "contents"):
-                checks.append("product, quantity and background")
+                requested.append("product, quantity and background")
             if row.get("approved_labels") or row["kind"] == "dimensions":
-                checks.append("labels, units and measurements")
+                requested.append("labels, units and measurements")
             if row["kind"] in ("detail", "feature", "comparison", "interaction"):
-                checks.append("visible facts and claims")
-        if mode == "strict":
-            checks.append("full review")
+                requested.append("visible facts and claims")
+        if review == "strict":
+            requested.append("full review")
         files.append(
             {
                 "slot": entry["slot"],
                 "token": token,
                 "file": str(out),
                 "size": entry["size"],
-                "checks_requested": checks,
+                "checks_requested": requested,
                 "bytes": out.stat().st_size,
                 "format": fmt,
                 "quality": quality,
@@ -326,7 +338,8 @@ def handoff(root, tokens, *, confirmation=None, mobile_focus=None, desktop_focus
             files[-1]["mobile"] = crop_copy(
                 root, token, entry, name, "mobile", mobile_focus
             )
-            checks.append("check both crops for product, labels and interaction")
+            if review != "quick":
+                requested.append("check both crops for product, labels and interaction")
         elif pack and row.get("shared_mobile"):
             require(
                 any(plan["shots"][s].get("mobile_for") == slot for s in selected),

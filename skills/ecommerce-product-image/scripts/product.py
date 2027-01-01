@@ -477,6 +477,7 @@ def run(args):
                     root,
                     args.tokens,
                     confirmation=args.pack,
+                    checks=args.checks,
                     mobile_focus=args.mobile_focus,
                     desktop_focus=args.desktop_focus,
                 )
@@ -801,6 +802,11 @@ def main(argv=None):
             p.add_argument("--upload-to")
         if cmd == "handoff":
             p.add_argument("tokens", nargs="+")
+            p.add_argument(
+                "--checks",
+                action="store_true",
+                help="List visual checks for these candidates only. Does not inspect or regenerate them.",
+            )
             p.add_argument("--desktop-focus", nargs=2, type=float, metavar=("X", "Y"))
             p.add_argument("--mobile-focus", nargs=2, type=float, metavar=("X", "Y"))
             p.add_argument(

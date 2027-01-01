@@ -51,14 +51,14 @@ Gemini 生成和编辑均走 `/v1beta/models/{model}:generateContent`。Gemini 3
 
 细节和尺寸分镜的辅助图中只有一张明确标为 exact、detail 的图时，自动优先保留其分辨率。需要指定时，给分镜的 priority_reference 填本次 source 或 roles 中已核实 exact 的文件键。只影响压缩优先级，保持参考顺序和用途。核对 encoded_inputs 中的 priority、size 和 bytes。确认孔位、印字等仍清晰。参考图过多时先调整分工，不能静默丢掉实拍或首样。
 
-每次付费提交前使用[请求卡](production.md#每次付费提交前的请求卡)，核对预览 token、输入图序和用途、当前任务累计数、未知状态数、额度及剩余数。修改任一输入、提示词范围、参考角色或预算后重新预览。
+每次付费提交前在内部使用[请求卡](production.md#每次付费提交前的请求卡)，核对预览 token、输入图序和用途、当前任务累计数、未知状态数、额度及剩余数。修改任一输入、提示词范围、参考角色或预算后重新预览。
 
 ## 授权与首张
 
 1. 默认优先使用已配置的 Gemini。明确传 `--provider gemini` 或 `--provider gpt_image`，后者要求服务支持 /v1/images/edits 多图表单和内嵌结果，不能静默退到纯文字。站点和协议以用户实际配置为准。新配置默认响应超时 120 秒，不覆盖旧配置。确认商业编辑、每个源站的外发范围、预算方式及备用授权，费用未知需说明。不能强制金额上限时不接有硬金额限制的请求。
 2. 获准上传后才在 settings.json 设置 allow_upload。固定上限写入 budget.max_images_per_task，按需项目保留默认 null 并按上节登记，单独的 null 不授权。reserve_images 预留返工，max_parallel_requests 新项目默认 8，保留已有项目设置。首样单独确认后，把已获授权且相互独立的余图放在同一次 series 中，按并发上限分批。单图返工仍逐次验收。并发上限不增加任务额度。批内有失败时收齐在途结果，停止下一批。会话预览仍每批最多两张。rights.json 对每个 source 和 roles 的文件键绑定 sha256 与 upload_to（完整 HTTPS 源站），供应商另核权利。变更权限后重新检查档案与计划。最多三张去元数据参考图，首样和编辑底图均占一个名额。禁发普通竞品参考图、未经许可的文字与隐私信息。逐图授权的编辑底图仅按下节执行。
 3. `series PT01 MAIN PT02 --provider gemini` 仅预览。在 analysis/image_plan.json 顶层用 `"pilots":{"listing":"PT01"}` 明确首张，A+ 另设 aplus。未指定时优先 MAIN；没有 MAIN 时取组内首个 lifestyle，否则取组内第一张。若该批包含首样，实际提交顺序会将首样移到最前，最终交付仍按原图序。首样检查现有商品资料支持的可见特征与画面方向，不推断未展示部位；如最大风险不在主图，显式指定 pilots.listing 或 pilots.aplus 的风险槽位。首样由用户确认，余图默认复用已获准的首样外观。检查 references 中的商品证据图和另列的 visual_anchor、prompt、模型、地址、预算和槽位。单槽也可用 generate，执行相同首图规则。默认每槽一次，hero 和 important 不自动扩张次数。明确授权多候选才写 variants 数组，1–3 条不同镜头方向，分别计费。新计划的首样多候选同批仅生成该槽，不夹带余图。文字按[整图参数](production.md)。实拍按单次请求体预算自适应压缩，可用 reference_edge 控制长边，不上采样。
-4. 用户确认实物和分镜后，宿主记录 analysis/approval.json。scope 用预览值，identity 写用户认可的实物及仍未知处，storyboard 写同意的分镜与差异，consent 记录已获准的站点、模型、实拍范围、费用与适用的任务预算方式。不得虚构批准。设计、底图、参考角色、预算或模型变化会使 scope 失效。按[返工分流](production.md#按缺陷选择修订或重新设计)处理候选，并重新核对上传许可。仅缺少授权时再问。相同命令追加 `--submit <preview>` 才联网。
+4. 商品、制作方向和授权均有明确依据后，宿主记录 analysis/approval.json。用户已明确指定的内容直接按原意登记。后台预览和重新核对无需逐批请用户确认，超出原意或缺许可时除外。scope 用预览值，identity 写用户认可的实物及仍未知处，storyboard 写同意的分镜与差异，consent 记录已获准的站点、模型、实拍范围、费用与适用的任务预算方式。不得虚构批准。设计、底图、参考角色、预算或模型变化会使 scope 失效。按[返工分流](production.md#按缺陷选择修订或重新设计)处理候选，并重新核对上传许可。仅缺少授权时再问。相同命令追加 `--submit <preview>` 才联网。
 5. 先展示首样，由用户判断商品还原是否可以接受。按用户实际选定的版本和[首样复用](#首样复用)记录同站许可，可选本组首样的第 1、2 或 3 稿。每组仅保留一个当前选择。保持首槽不变，再预览同组余图，可只传未完成的子集。禁止绕过首样确认。原生图与裁切结果保留，标明有无放大。
 
 ## 指定底图单次编辑
@@ -86,7 +86,7 @@ Gemini 生成和编辑均走 `/v1beta/models/{model}:generateContent`。Gemini 3
 }
 ```
 
-3. `revise PT01 --licensed` 仅绑定本次授权。用 `generate PT01 --provider gpt_image --brief` 核对实际 endpoint、源站、模型、底图在首位、实拍顺序、提示词及余额。展示请求卡，按已获授权登记 scope，再用同命令加 `--submit` 和预览值提交。一次只发一张，不能附加备用模型。底图仅控制编辑区域和构图，商品事实以实拍为准。无蒙版不承诺像素不变。
+3. `revise PT01 --licensed` 仅绑定本次授权。用 `generate PT01 --provider gpt_image --brief` 核对实际 endpoint、源站、模型、底图在首位、实拍顺序、提示词及余额。内部复核请求卡，按已获授权登记 scope，再用同命令加 `--submit` 和预览值提交。一次只发一张，不能附加备用模型。底图仅控制编辑区域和构图，商品事实以实拍为准。无蒙版不承诺像素不变。
 4. 一份授权只能提交一次，未决也占用。不得修改证据文字或换版本重置次数。新授权不影响原有单图及任务级上限。其他文件仍按原分类限制使用。
 
 ## 提交前核查
@@ -120,7 +120,7 @@ Gemini 生成和编辑均走 `/v1beta/models/{model}:generateContent`。Gemini 3
 - 两种通道在提交 POST 前遇到临时连接故障重连一次。证书或配置错误直接停止。未发送的失败写入 logs/connections，记录为 not_sent，不占次数。任何一个批次失败，停止后续批次，已发出的同批请求只收集结果。
 - 已授权时，单张首样或单张修订使用 `generate PT01 --provider gemini --fallback gemini_2_1` 预检两条路径。别名 gemini_2_1 和 gpt_image_2_5 分别选择同站的 gemini-nano-banana-2.1 和 gpt-image-2.5-sunburst，无需改写私有配置。先核实模型可用。只有获准跨协议时才选择 gpt_image。一次仅绑定一个备用，不循环试错。
 - 使用已有成图时先执行 revise。已锁定首样的余图修订，跨模型复用首样还需根据实际许可在对应 series_reviews.json 记录中填写 edit_models 数组，列出获准的目标模型标识。保留原首样、底图、实拍和修订要求。该许可不适用于新图批次。带硬蒙版时不指定不兼容的备用。
-- 检查主备预览、原图权限、超时和同一中转站，展示同一张请求卡。将备用的 scope 和 preview 分别记为 approval.json 的 fallback_scope、fallback_preview，在 fallback_consent 记录许可。用相同参数和主预览提交。仅主通道连接重试耗尽且确认零发送时自动尝试备用。备用失败即停。已发出的错误按下条处理。
+- 检查主备预览、原图权限、超时和同一中转站，内部核对同一张请求卡。将备用的 scope 和 preview 分别记为 approval.json 的 fallback_scope、fallback_preview，在 fallback_consent 记录许可。用相同参数和主预览提交。仅主通道连接重试耗尽且确认零发送时自动尝试备用。备用失败即停。已发出的错误按下条处理。
 - 发送中或等待响应时超时、断连和返回异常均保留 unknown，停止后续提交，禁止盲重发。明确接受未决费用、保留占位并授权继续新请求时，才在原版本运行 acknowledge 请求哈希 --evidence "确认依据"。保留原状态和额度，禁止重发原请求。只接受从 Gemini 切换 GPT 的授权继续使用 reserve-switch，不扩大范围。只有服务商配置和文档提供已核实的查询方式时才查原请求。
 - status 的 command_seconds 是本地命令时间。task.request_timing 合并并发请求区间，缺记录的时间单独标明。响应记录中的 seconds 是接口批次时间，不是用户看到结果的端到端耗时。对用户汇报时另按[恢复与轻量审阅](recovery.md#保留进度)记录从授权开始到交付回复的墙钟时间，说明计时范围。旧项目只保留 TimeoutError 的记录不能反推为未发送。
 

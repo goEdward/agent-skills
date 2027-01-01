@@ -103,9 +103,17 @@ class LocalCopies(unittest.TestCase):
         self.assertEqual(sha(Path(first["file"])), entry["sha256"])
         self.assertFalse((root / "analysis/decisions.json").exists())
         self.assertRaises(ValueError, handoff, root, [token], confirmation=" ")
+        self.assertTrue(
+            handoff(root, [token], checks=True)["files"][0]["checks_requested"]
+        )
+        self.assertEqual(handoff(root, [token]), show)
         for mode in ("standard", "strict"):
             save(root / "settings.json", dict(cfg, review_mode=mode))
             self.assertTrue(handoff(root, [token])["files"][0]["checks_requested"])
+        self.assertIn(
+            "full review",
+            handoff(root, [token], checks=True)["files"][0]["checks_requested"],
+        )
         with self.assertRaisesRegex(ValueError, "strict"):
             handoff(root, [token], confirmation="selected")
         save(

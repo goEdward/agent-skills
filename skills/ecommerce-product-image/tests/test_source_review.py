@@ -260,6 +260,11 @@ class SourceReview(unittest.TestCase):
         self.assertFalse(first["upscaled"])
         self.assertEqual(first["ready"]["size"], [1464, 600])
         token = first["token"]
+        self.assertEqual(first["ready"]["checks_requested"], [])
+        self.assertIn(
+            "both crops",
+            str(self.cli("handoff", token, "--checks")["files"][0]["checks_requested"]),
+        )
         mobile = first["ready"]["mobile"]
         with Image.open(mobile["file"]) as im:
             self.assertEqual(im.size, (600, 450))
@@ -392,7 +397,11 @@ class SourceReview(unittest.TestCase):
         self.assertEqual(self.send.call_args.args[1], "/v1/images/edits")
         self.assertEqual(self.send.call_args.args[2].count(b'name="image[]"'), 1)
         self.assertIn(b"replace backdrop with blue", self.send.call_args.args[2])
-        self.assertIn("approved finished", str(row["ready"]["checks_requested"]))
+        self.assertEqual(row["ready"]["checks_requested"], [])
+        explicit = self.cli("handoff", row["token"], "--checks")
+        self.assertIn(
+            "approved finished", str(explicit["files"][0]["checks_requested"])
+        )
         self.assertEqual(self.send.call_count, 1)
 
     def test_reuse_listing_aplus_listing_keeps_previous_recipes(self):
@@ -757,7 +766,15 @@ class SourceReview(unittest.TestCase):
         result = self.cli("series", slot, "--submit", preview["preview"])["results"][
             slot
         ]
-        checks = result["ready"]["checks_requested"]
+        self.assertEqual(result["ready"]["checks_requested"], [])
+        settings = read(self.root / "settings.json")
+        checks = self.cli("handoff", result["token"], "--checks")["files"][0][
+            "checks_requested"
+        ]
+        self.assertEqual(read(self.root / "settings.json"), settings)
+        self.assertEqual(
+            self.cli("handoff", result["token"])["files"][0]["checks_requested"], []
+        )
         self.assertEqual(len(checks), 2)
         self.assertIn("水平镜像一次", checks[1])
         token = result["token"]
@@ -791,7 +808,8 @@ class SourceReview(unittest.TestCase):
         self.assertEqual(edit["retired"], ["background"])
         self.t.edit(slot, artwork=[item])
         self.assertEqual(
-            handoff(self.root, [token])["files"][0]["checks_requested"], checks
+            handoff(self.root, [token], checks=True)["files"][0]["checks_requested"],
+            checks,
         )
         self.assertEqual(self.send.call_count, 1)
 
